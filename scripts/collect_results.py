@@ -2,15 +2,22 @@
 
 import argparse
 import csv
+import gzip
+import io
 import json
 from collections import defaultdict
 from pathlib import Path
 from statistics import mean
 
+import numpy as np
+import yaml
+
 from adaptivetokstream.evaluation import bdrate
 from adaptivetokstream.media import write_json
 from adaptivetokstream.metrics import psnr
-from adaptivetokstream.profiling import write_csv
+from adaptivetokstream.profiling import latency_summary, write_csv
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def read_csv(path):
@@ -21,7 +28,7 @@ def read_csv(path):
 def curves(artifacts, results):
     rows = []
     for cohort in ("calibration", "historical", "frozen"):
-        for path in (artifacts / cohort).glob("*/*/*/rd/curve.csv"):
+        for path in sorted((artifacts / cohort).glob("*/*/*/rd/curve.csv")):
             case, video, qp = path.relative_to(artifacts / cohort).parts[:3]
             for row in read_csv(path):
                 rows.append({"cohort": cohort, "case": case, "video": video, "qp": qp,
@@ -35,11 +42,13 @@ def curves(artifacts, results):
     for (cohort, case, qp, stage), sample in by_point.items():
         total = sum(int(r["frames"]) for r in sample)
         stats = {}
-        for key in ("mse", "mean_frame_psnr", "mbps", "wire_mbps_without_hello", "lpips", "dists"):
+        for key in ("mse", "mean_frame_psnr", "mbps", "wire_mbps_without_hello", "bpp", "lpips", "dists"):
             if all(r.get(key) for r in sample):
                 stats[key] = sum(float(r[key]) * int(r["frames"]) for r in sample) / total
         pooled.append({"cohort": cohort, "case": case, "qp": qp, "stage": int(stage), "frames": total,
                        "clips": len(sample), "bytes": sum(int(r["bytes"]) for r in sample),
+                       "wire_bytes_without_hello": sum(int(r["wire_bytes_without_hello"]) for r in sample),
+                       "container_bytes": sum(int(r["container_bytes"]) for r in sample),
                        "closed_reference_chain": sample[0]["closed_reference_chain"],
                        "source_videos": ",".join(sorted(r["video"] for r in sample)),
                        "pooled_psnr": psnr(stats["mse"]), **stats})
@@ -53,27 +62,86 @@ def _rate_comparisons(curves, out):
     for row in curves:
         if row["cohort"] == "historical" and row["frames"] == 174 and row["closed_reference_chain"] == "True":
             by_case[row["case"]].append(row)
-    rows = []
-    for baseline in ("s128", "s96", "native-ld", "native-hts"):
+    by_quality, by_rate = [], []
+    anchors = ("s128", "s96", "native-ld", "native-hts", "ld-a3-l8", "hts-a3-l8")
+    for baseline in anchors:
         for candidate, values in by_case.items():
             if candidate == baseline or baseline not in by_case:
                 continue
             for key in ("pooled_psnr", "lpips", "dists"):
                 base = [(r["wire_mbps_without_hello"], r[key]) for r in by_case[baseline] if key in r]
                 proposed = [(r["wire_mbps_without_hello"], r[key]) for r in values if key in r]
-                report = bdrate(base, proposed, lower_is_better=key != "pooled_psnr")
-                rows.append({"baseline": baseline, "candidate": candidate, "metric": key, **report})
-    write_csv(out / "equal_quality_rates.csv", rows)
+                lower = key != "pooled_psnr"
+                contrast = {"baseline": baseline, "candidate": candidate, "metric": key}
+                by_quality.append({**contrast, **bdrate(base, proposed, lower_is_better=lower)})
+                by_rate.append({**contrast, **_equal_rate(base, proposed, lower)})
+    write_csv(out / "equal_quality_rates.csv", by_quality)
+    write_csv(out / "equal_bytes_quality.csv", by_rate)
+
+
+def _equal_rate(anchor, candidate, lower):
+    """Interpolate at the midpoint in log rate inside the observed operating range."""
+    curves = []
+    best = min if lower else max
+    for points in (anchor, candidate):
+        grouped = defaultdict(list)
+        for rate, quality in points:
+            grouped[rate].append(quality)
+        curves.append(sorted((rate, best(values)) for rate, values in grouped.items()))
+    a, b = curves
+    if min(len(a), len(b)) < 2:
+        return {"status": "N/A", "reason": "fewer than two measured rates"}
+    low, high = max(a[0][0], b[0][0]), min(a[-1][0], b[-1][0])
+    if low >= high:
+        return {"status": "N/A", "reason": "no shared observed rate interval"}
+    target_log = (np.log(low) + np.log(high)) / 2
+    quality = []
+    for curve in curves:
+        rates, values = zip(*curve, strict=True)
+        quality.append(float(np.interp(target_log, np.log(rates), values)))
+    return {"status": "PASS", "shared_rate_mbps_low": low, "shared_rate_mbps_high": high,
+            "equal_rate_mbps": float(np.exp(target_log)), "anchor_quality": quality[0],
+            "candidate_quality": quality[1], "candidate_minus_anchor": quality[1] - quality[0]}
 
 
 def runtime(results):
     rows = []
-    for path in (results / "runtime").glob("*/*/runtime.json"):
+    for path in sorted((results / "runtime").glob("*/*/runtime.json")):
         data = json.loads(path.read_bytes())
+        measurements = read_csv(path.with_suffix(".csv"))
+        uniform = _runtime_windows(measurements)
+        latencies = {f"{key}_{label}": value for key, values in data.items() if key.endswith("_latency_ms")
+                     for label, value in values.items()}
         rows.append({"case": path.parent.parent.name, "mode": path.parent.name,
-                     **{k: v for k, v in data.items() if isinstance(v, (str, int, float)) or v is None}})
+                     **{k: v for k, v in data.items() if isinstance(v, (str, int, float)) or v is None},
+                     **latencies, **uniform})
     write_csv(results / "runtime" / "summary.csv", rows)
     return rows
+
+
+def _runtime_windows(measurements):
+    repeats = defaultdict(list)
+    for row in measurements:
+        repeats[row["repeat"]].append(row)
+    steady = [row for sample in repeats.values() for row in sample[2:]]
+    sessions = {"": steady, "full_timeline_": measurements}
+    summary = {"excluded_warmup_units_per_repeat": 2, "samples": len(steady)}
+    for prefix, rows in sessions.items():
+        frames = sum(int(row["frames"]) for row in rows)
+        summary[f"{prefix}effective_frames"] = frames
+        if not frames:
+            continue
+        for phase in ("encode", "decode", "serial"):
+            cost = [float(row[f"{phase}_ms"]) for row in rows]
+            summary[f"{prefix}{phase}_fps"] = 1000 * frames / sum(cost)
+            for key, value in latency_summary(cost).items():
+                summary[f"{prefix}{phase}_latency_ms_{key}"] = value
+    summary["steady_frames"] = summary["effective_frames"]
+    for key in ("first_display_ms", "capture_wait_ms", "serialize_ms", "native_decode_ms", "ipc_ms"):
+        values = [float(row[key]) for row in steady if row.get(key)]
+        if values:
+            summary.update({f"{key}_{label}": value for label, value in latency_summary(values).items()})
+    return summary
 
 
 def dynamics(roots, results, curves):
@@ -82,14 +150,30 @@ def dynamics(roots, results, curves):
     scales = json.loads(scale_file.read_bytes()) if scale_file.exists() else _scales(calibration)
     output = {}
     for phase in ("dynamic", "ablation"):
-        rows = _read_replays(roots, phase, scales)
+        rows, paths = _read_replays(roots, phase, scales)
         write_csv(results / phase / "summary.csv", rows)
         output[phase] = len(rows)
         if rows:
+            _archive_display(paths, results / phase / "display_by_frame.csv.gz")
             _paired(rows, results / phase / "paired_summary.csv")
+        if phase == "dynamic":
+            _formal_completion(rows, results / "manifests")
     if scales and not scale_file.exists():
         write_json(scale_file, scales)
     return output
+
+
+def _formal_completion(rows, folder):
+    path = folder / "formal_dynamic_plan.json"
+    if not path.is_file():
+        return
+    keys = ("case", "video", "mode", "policy", "trace", "seed", "delay_ms")
+    measured = {tuple(row[key] for key in keys) for row in rows if row["replay_set"] == "formal"}
+    plan = json.loads(path.read_bytes())["conditions"]
+    missing = [condition for condition in plan if tuple(condition[key] for key in keys) not in measured]
+    write_json(folder / "formal_dynamic_completion.json", {
+        "planned": len(plan), "completed": len(plan) - len(missing), "missing": missing,
+    })
 
 
 def _read_replays(roots, phase, scales):
@@ -97,24 +181,46 @@ def _read_replays(roots, phase, scales):
     for root in roots:
         for path in (root / phase).glob("*/*/*/evaluation/evaluation.json"):
             case, video, scenario, _ = path.relative_to(root / phase).parts[:4]
-            group = case, video, scenario
+            group = root.name, case, video, scenario
+            sim = path.parent.parent / "simulation.json"
+            if not sim.is_file():
+                continue
             stats = json.loads(path.read_bytes())
-            log = json.loads((path.parent.parent / "simulation.json").read_bytes())
+            log = json.loads(sim.read_bytes())
+            if stats.get("cache_key") != log.get("cache_key"):
+                continue
             mode, policy, trace, seed, delay = scenario.split("-")
-            selected[group] = {"case": case, "video": video, "mode": mode, "policy": policy,
-                               "trace": trace, "seed": int(seed), "delay_ms": int(delay),
-                               "replay_set": root.name,
+            condition = {"case": case, "video": video, "mode": mode, "policy": policy,
+                         "trace": trace, "seed": int(seed), "delay_ms": int(delay), "replay_set": root.name}
+            selected[group] = (condition, path.parent / "display_metrics.csv",
+                               {**condition,
                                **stats["actual_displayed_quality"],
+                               **{f"on_time_{k}": v for k, v in stats["conditional_on_time_quality"].items()},
                                **{k: v for k, v in stats.items() if isinstance(v, (int, float))},
-                               **log["sender"], **_qoe(stats, scales)}
-    return [selected[k] for k in sorted(selected)]
+                               **log["sender"], **log.get("scheduler", {}), **_qoe(stats, scales)})
+    ordered = [selected[k] for k in sorted(selected)]
+    return [row for _, _, row in ordered], [(condition, path) for condition, path, _ in ordered]
+
+
+def _archive_display(paths, output):
+    if not paths:
+        return
+    keys = [*paths[0][0], "frame", "pts_us", "on_time", "mse", "psnr", "lpips", "dists"]
+    temporary = output.with_suffix(".tmp")
+    with (temporary.open("wb") as raw,
+          gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as archive,
+          io.TextIOWrapper(archive, encoding="utf-8", newline="") as handle):
+        writer = csv.DictWriter(handle, fieldnames=keys)
+        writer.writeheader()
+        for condition, path in paths:
+            for row in read_csv(path):
+                writer.writerow(condition | row)
+    temporary.replace(output)
 
 
 def _paired(rows, path):
-    import numpy as np
-
     by_condition = {
-        (r["case"], r["mode"], r["policy"], r["video"], r["trace"], r["seed"], r["delay_ms"]): r
+        (r["replay_set"], r["case"], r["mode"], r["policy"], r["video"], r["trace"], r["seed"], r["delay_ms"]): r
         for r in rows
     }
     comparisons = []
@@ -122,36 +228,47 @@ def _paired(rows, path):
         ("ld-a3-l8", "joint", "native-ld", "qp_only"),
         ("hts-a3-l16", "joint", "native-hts", "qp_only"),
     ]
+    metrics = ("pooled_psnr", "lpips", "dists", "deadline_miss_rate", "frame_drop_rate",
+               "stall_seconds", "freeze_seconds", "latency_ms_p95", "forward_application_bytes",
+               "psnr_qoe", "perceptual_qoe", "prefix_ms", "qp_ms")
     for case in ("ld-a3-l8", "hts-a3-l16"):
         targets.extend((case, policy, case, "joint") for policy in
                        ("fixed", "qp_only", "prefix_only", "content", "deadline_mpc", "oracle"))
+        targets.extend((case, "joint", anchor, "prefix_only") for anchor in ("s128", "s96"))
     rng = np.random.default_rng(272026)
     for case, policy, control, ctrl_policy in targets:
         groups = defaultdict(list)
         for key, item in by_condition.items():
-            name, mode, method, video, trace, seed, delay = key
-            other = by_condition.get((control, mode, ctrl_policy, video, trace, seed, delay))
+            replay_set, name, mode, method, video, trace, seed, delay = key
+            other = by_condition.get((replay_set, control, mode, ctrl_policy, video, trace, seed, delay))
             if (name, method) == (case, policy) and other is not None:
-                groups[mode, delay, video, trace].append(item["pooled_psnr"] - other["pooled_psnr"])
-        settings = {(mode, delay) for mode, delay, _, _ in groups}
-        for mode, delay in sorted(settings):
-            selected = [(video, trace, float(np.mean(values)))
-                        for (m, d, video, trace), values in groups.items() if (m, d) == (mode, delay)]
-            obs = [score for _, _, score in selected]
-            n_videos = len({video for video, _, _ in selected})
+                groups[replay_set, mode, delay, video, trace].append(
+                    {m: item[m] - other[m] for m in metrics if m in item and m in other}
+                )
+        settings = {(replay_set, mode, delay) for replay_set, mode, delay, _, _ in groups}
+        for replay_set, mode, delay in sorted(settings):
+            selected = [(video, {m: mean(r[m] for r in values if m in r)
+                                 for m in metrics if any(m in r for r in values)})
+                        for (key, m, d, video, trace), values in groups.items()
+                        if (key, m, d) == (replay_set, mode, delay)]
+            videos = sorted({name for name, _ in selected})
+            averages = {f"delta_{metric}": mean(row[metric] for _, row in selected if metric in row)
+                        for metric in metrics if any(metric in row for _, row in selected)}
             result = {"case": case, "policy": policy, "control": control, "control_policy": ctrl_policy,
-                      "mode": mode, "delay_ms": delay, "video_trace_pairs": len(obs), "videos": n_videos,
-                      "delta_display_psnr_db": float(np.mean(obs))}
-            if len(obs) >= 6 and n_videos >= 3:
-                lo, hi = np.percentile(np.mean(rng.choice(obs, (5000, len(obs)), replace=True), axis=1), [2.5, 97.5])
+                      "mode": mode, "replay_set": replay_set, "delay_ms": delay,
+                      "video_trace_pairs": len(selected), "videos": len(videos),
+                      "delta_display_psnr_db": averages.pop("delta_pooled_psnr"), **averages}
+            if len(selected) >= 6 and len(videos) >= 3:
+                cluster = [mean(row["pooled_psnr"] for name, row in selected if name == video)
+                           for video in videos]
+                draws = rng.choice(cluster, (5000, len(cluster)), replace=True)
+                lo, hi = np.percentile(np.mean(draws, axis=1), [2.5, 97.5])
                 result.update(ci95_low=float(lo), ci95_high=float(hi))
             comparisons.append(result)
     write_csv(path, comparisons)
 
 
 def _scales(rows):
-    import numpy as np
-
     return {k: list(map(float, np.percentile([r[k] for r in rows if k in r], [10, 90])))
             for k in ("pooled_psnr", "lpips", "dists") if any(k in r for r in rows)}
 
@@ -178,6 +295,88 @@ def _qoe(stats, scales):
     return result
 
 
+def freeze_qoe(results, points, perceptual_roots):
+    folder = results / "manifests"
+    path = folder / "qoe_calibration.json"
+    prior = json.loads(path.read_bytes()) if path.is_file() else {}
+    observed = {}
+    for root in perceptual_roots:
+        for curve in sorted(root.glob("calibration/*/*/*/rd/curve.csv")):
+            case, video, qp = curve.relative_to(root / "calibration").parts[:3]
+            if video == "car-turn" and qp in ("qp32", "native_budget"):
+                observed[case] = [{"case": case, "video": video, "origin": root.name, **r} for r in read_csv(curve)]
+    plan = json.loads((folder / "perceptual_calibration_plan.json").read_bytes())
+    missing = sorted(set(plan["cases"]) - observed.keys())
+    if missing:
+        raise ValueError(f"missing predeclared perceptual Train profiles: {missing}")
+    actual = [row for case in plan["cases"] for row in observed[case]]
+    write_csv(folder / "qoe_perceptual_train_points.csv", actual)
+    metrics = [{k: float(r[k]) for k in ("lpips", "dists")} for r in actual]
+    scales = prior | _scales(metrics)
+    if "pooled_psnr" not in scales:
+        scales.update(_scales([p for p in points if p["cohort"] == "calibration"]))
+    write_json(path, scales)
+    write_json(folder / "qoe_calibration_provenance.json", {
+        "cohort": "train", "method": "10th and 90th percentile, clip to [0, 1]",
+        "psnr_previously_frozen": "pooled_psnr" in prior, "perceptual_points": len(actual),
+        "perceptual_cases": {case: observed[case][0]["origin"] for case in plan["cases"]},
+        "validation_inputs_for_normalization": 0,
+    })
+
+
+def comparison_controls(results, fixed_root, balanced_root):
+    output = results / "static_rd"
+    if fixed_root:
+        rows = []
+        cases = {"pht_ld": "ld-a3-l8", "pht_hts": "hts-a3-l16"}
+        for codec, case in cases.items():
+            path = fixed_root / codec / "comparison.csv"
+            if path.is_file():
+                rows.extend({"case": case, **r} for r in read_csv(path))
+        write_csv(output / "reference_history.csv", rows)
+    if balanced_root:
+        rows = []
+        for path in sorted(balanced_root.glob("historical/*/blackswan/*/rd/curve.csv")):
+            _, case, video, qp = path.relative_to(balanced_root).parts[:4]
+            rows.extend({"case": case, "video": video, "qp": qp, **r} for r in read_csv(path))
+        write_csv(output / "blackswan_qp32_control.csv", rows)
+
+
+def calibration_bandwidths(results, points, plan):
+    table = []
+    cases = plan["cases"]
+    calibration = plan["calibration"]
+    for case in cases:
+        observed = [row for row in points if row["cohort"] == "calibration" and row["case"] == case
+                    and row["clips"] == len(calibration["videos"]) and row["closed_reference_chain"] == "True"]
+        for capacity in calibration["bandwidth_candidates_mbps"]:
+            low_rate = [row for row in observed if row["wire_mbps_without_hello"] <= capacity]
+            best = max(low_rate, key=lambda row: row["pooled_psnr"], default=None)
+            note = "within_measured_budget" if best else "no_measured_closed_loop_point"
+            if not observed:
+                note = "calibration_incomplete"
+            row = {"case": case, "link_mbps": capacity, "status": note, "physical_points": len(observed)}
+            if best:
+                for k in ("qp", "stage", "frames", "wire_mbps_without_hello", "pooled_psnr"):
+                    row[k] = best[k]
+            table.append(row)
+    write_csv(results / "manifests/calibration_bandwidths.csv", table)
+
+
+def export_replay_provenance(roots, artifacts, results):
+    rows = []
+    for cohort in ("calibration", "historical", "frozen"):
+        for path in sorted((artifacts / cohort).glob("*/*/manifest.json")):
+            rows.append({"artifact": str(path.relative_to(artifacts)), "provenance": json.loads(path.read_bytes())})
+    for directory in roots:
+        for phase in ("dynamic", "ablation"):
+            for path in sorted((directory / phase).glob("*/*/*-request.json")):
+                request = json.loads(path.read_bytes())
+                rows.append({"artifact": str(path.relative_to(directory)), "replay_set": directory.name,
+                             "request": request})
+    write_json(results / "manifests/experiment_runs.json", rows)
+
+
 def sockets(results):
     rows = []
     archives = [(path.parent.parent.name, path.parent.name, json.loads(path.read_bytes()))
@@ -185,6 +384,8 @@ def sockets(results):
     cross_host = results / "socket/e3/cross_host.json"
     if cross_host.is_file():
         archives.append(("s128", "cross-host", json.loads(cross_host.read_bytes())))
+    for path in sorted((results / "socket/e3").glob("*/cross_host.json")):
+        archives.append((path.parent.name, "cross-host", json.loads(path.read_bytes())))
     for case, mode, report in archives:
         sender = report["sender"]
         names = ("forward_application_bytes", "forward_control_bytes", "codec_payload_bytes",
@@ -194,6 +395,7 @@ def sockets(results):
         rx = report["receiver"]
         rows.append({"case": case, "mode": mode, "frames": rx["frames"],
                      "frame_drops": rx["frame_drops"], "deadline_misses": rx["deadline_misses"],
+                     "reconstruction_format": rx.get("reconstruction_format", "NUT/ffv1"),
                      "byte_difference": report["byte_difference"], "independent_processes": True,
                      "independent_hosts": report.get("independent_hosts", False), **data})
     write_csv(results / "socket" / "summary.csv", rows)
@@ -205,10 +407,20 @@ def main():
     p.add_argument("--artifacts", type=Path, required=True)
     p.add_argument("--results", type=Path, required=True)
     p.add_argument("--replays", type=Path, action="append")
+    p.add_argument("--fixed-reference", type=Path)
+    p.add_argument("--balanced", type=Path)
+    p.add_argument("--perceptual-calibration", type=Path, action="append")
+    p.add_argument("--plan", type=Path, default=ROOT / "configs/experiments/unified.yaml")
     args = p.parse_args()
     points = curves(args.artifacts, args.results)
+    calibration_bandwidths(args.results, points, yaml.safe_load(args.plan.read_text()))
+    if args.perceptual_calibration:
+        freeze_qoe(args.results, points, args.perceptual_calibration)
+    comparison_controls(args.results, args.fixed_reference, args.balanced)
     timing = runtime(args.results)
-    dynamic = dynamics(args.replays or [args.artifacts], args.results, points)
+    roots = args.replays or [args.artifacts]
+    dynamic = dynamics(roots, args.results, points)
+    export_replay_provenance(roots, args.artifacts, args.results)
     socket = sockets(args.results)
     write_json(args.results / "manifests/available_evidence.json",
                {"rd_points": len(points), "runtime_runs": len(timing), "socket_sessions": len(socket),

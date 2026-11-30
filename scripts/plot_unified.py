@@ -13,6 +13,7 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+from matplotlib.ticker import FuncFormatter, NullFormatter
 
 mpl.rcParams.update({
     "font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
@@ -23,7 +24,8 @@ mpl.rcParams.update({
     "figure.dpi": 120, "savefig.dpi": 450,
 })
 
-PALETTE = ["#23658c", "#d48b28", "#53786f", "#766aa3", "#ac5960", "#7c7f85"]
+PALETTE = ["#23658c", "#b67120", "#53786f", "#766aa3", "#ac5960",
+           "#666971", "#2a897e", "#9a4b80", "#57749d", "#6f743b"]
 LABELS = {
     "s128": "AdapTok-S128", "s96": "AdapTok-S96",
     "ld-a3-l8": "PHT-LD A3 L8", "hts-a3-l16": "PHT-HT-S A3 L16",
@@ -122,7 +124,8 @@ def draw_curve(ax, points, x, y, index, label):
     pairs = sorted((float(r[x]), float(r[y])) for r in points if r.get(x) and r.get(y))
     if pairs:
         xx, yy = zip(*pairs, strict=True)
-        ax.plot(xx, yy, marker="o", markersize=3.6, linewidth=1.05,
+        ax.plot(xx, yy, marker=("o", "s", "^", "D")[index % 4], markersize=3.6, linewidth=1.05,
+                linestyle=("-", "--", "-.")[index // 4 % 3],
                 color=PALETTE[index % len(PALETTE)], label=label)
 
 
@@ -174,7 +177,8 @@ def speed(rows):
 
 
 def delay_plot(rows):
-    selected = [r for r in rows if r["trace"] == "stable" and r.get("psnr_qoe")]
+    selected = [r for r in rows if r["trace"] == "stable" and r.get("psnr_qoe")
+                and r["replay_set"] == "matched"]
     if not selected:
         return None
     fig, axes_ = axes(2, height=3.3)
@@ -194,28 +198,57 @@ def delay_plot(rows):
     return fig
 
 
-def dynamic_plot(rows, kind):
-    if kind == "system":
-        rows = [r for r in rows if r["trace"] != "stable" and r["mode"] == "live"]
-        keys, xk = ("pooled_psnr", "deadline_miss_rate", "freeze_seconds"), "trace"
-    else:
-        rows = [r for r in rows if r.get("psnr_qoe") and r["mode"] == "vod"]
-        keys, xk = ("psnr_qoe", "deadline_miss_rate"), "policy"
+def dynamic_plot(rows):
+    delays = {"live": "500", "vod": "1000"}
+    rows = [r for r in rows if r["delay_ms"] == delays[r["mode"]] and r["replay_set"] == "formal"]
     if not rows:
         return None
-    fig, aa = axes(len(keys), height=3.9)
-    for a, metric in zip(aa, keys, strict=True):
-        categories = list(groups(rows, xk))
-        for i, (case, items) in enumerate(groups(rows, "case").items()):
-            grouped = groups(items, xk)
-            xx = [categories.index(key) for key in grouped]
-            yy = [float(np.mean([float(p[metric]) for p in grouped[key]])) for key in grouped]
-            a.plot(xx, yy, "o-", markersize=3, linewidth=.9,
-                   color=PALETTE[i % len(PALETTE)], label=LABELS.get(case, case))
-        a.set_ylabel(metric.replace("_", " ").capitalize())
-        a.set_xticks(range(len(categories)), [x.replace("_", " ") for x in categories],
-                      rotation=34, ha="right", rotation_mode="anchor")
-    fig.subplots_adjust(bottom=0.36)
+    observed = groups(rows, "mode")
+    fig, aa = plt.subplots(len(observed), 3, figsize=(7.08, 2.4 * len(observed) + .7), squeeze=False)
+    fig.subplots_adjust(left=0.085, right=0.98, bottom=0.20, top=0.77, wspace=0.42, hspace=0.80)
+    identifiers = list(groups(rows, "case"))
+    traces = {"stable": "Stable", "post_encode_drop": "Post-encode drop"}
+    for panels, (mode, subset) in zip(aa, observed.items(), strict=True):
+        loss = ("freeze_seconds", "Freeze (s)") if mode == "live" else ("stall_seconds", "Stalls (s)")
+        keys = (("pooled_psnr", "Displayed PSNR (dB)"), ("deadline_miss_rate", "Miss rate"), loss)
+        for panel, (metric, label) in zip(panels, keys, strict=True):
+            for case, values in groups(subset, "case").items():
+                by_trace = groups(values, "trace")
+                x = [list(traces).index(trace) for trace in by_trace]
+                y = [mean_float(group, metric) for group in by_trace.values()]
+                i = identifiers.index(case)
+                panel.plot(x, y, "o-", markersize=3, linewidth=.9,
+                           color=PALETTE[i], label=LABELS.get(case, case))
+            panel.set(xticks=list(range(len(traces))), xticklabels=list(traces.values()), ylabel=label)
+            panel.tick_params(axis="x", labelrotation=18)
+        panels[1].set_title(f"{mode.upper()} · {delays[mode]} ms", pad=7)
+    panel_labels(aa.ravel())
+    _legend(fig, list(aa[0]))
+    return fig
+
+
+def mean_float(rows, metric):
+    return float(np.mean([float(row[metric]) for row in rows]))
+
+
+def ablation_plot(rows):
+    sample = [r for r in rows if r.get("psnr_qoe")]
+    if not sample:
+        return None
+    fig, aa = axes(2, height=3.7)
+    allowed = ["fixed", "qp_only", "prefix_only", "joint", "content", "deadline_mpc", "oracle"]
+    labels = ["Fixed", "QP", "Prefix", "Joint", "Content", "MPC", "Oracle"]
+    for a, mode in zip(aa, ("live", "vod"), strict=True):
+        active = [r for r in sample if r["mode"] == mode]
+        for i, (case, items) in enumerate(groups(active, "case").items()):
+            by_policy = groups(items, "policy")
+            xx = [allowed.index(policy) for policy in by_policy]
+            yy = [float(np.mean([float(row["psnr_qoe"]) for row in by_policy[policy]]))
+                  for policy in by_policy]
+            a.scatter(xx, yy, s=22, color=PALETTE[i], label=LABELS.get(case, case))
+        a.set_xticks(range(len(allowed)), labels, rotation=34, ha="right", rotation_mode="anchor")
+        a.set(ylabel="PSNR-oriented QoE", title=mode.upper())
+    fig.subplots_adjust(bottom=.25)
     panel_labels(aa)
     _legend(fig, aa)
     return fig
@@ -239,19 +272,29 @@ def reference_histories(rows):
 def byte_composition(rows):
     if not rows:
         return None
-    fig, ax = plt.subplots(figsize=(7.08, max(2.8, len(rows) * .33 + 1.0)))
-    fig.subplots_adjust(left=.29, right=.98, top=.79, bottom=.16)
-    keys = ("codec_payload_bytes", "data_framing_bytes", "forward_control_bytes", "reverse_application_bytes")
-    names = ("Codec bytes", "Data framing", "Forward control", "Reverse feedback")
-    left = np.zeros(len(rows))
+    fig, (volumes, overhead) = plt.subplots(1, 2, sharey=True, figsize=(7.08, max(2.8, len(rows) * .26 + 1.2)))
+    fig.subplots_adjust(left=.29, right=.98, top=.79, bottom=.16, wspace=.22)
     y = np.arange(len(rows))
-    for i, (key, name) in enumerate(zip(keys, names, strict=True)):
+    codec = [("codec_payload_bytes", "Codec bytes"),
+             ("codec_container_bytes_at_sent_boundaries", "Codec container")]
+    wire = [("data_framing_bytes", "Data framing"), ("forward_control_bytes", "Forward control"),
+            ("reverse_application_bytes", "Reverse feedback")]
+    container = np.array([int(r[codec[1][0]]) / 1000 for r in rows])
+    payload = np.array([int(r[codec[0][0]]) / 1000 for r in rows]) - container
+    volumes.barh(y, payload, height=.60, color=PALETTE[0], label=codec[0][1])
+    volumes.barh(y, container, left=payload, height=.60, color=PALETTE[1], label=codec[1][1])
+    left = np.zeros(len(rows))
+    for i, (key, label) in enumerate(wire, start=2):
         values = np.array([int(r[key]) / 1000 for r in rows])
-        ax.barh(y, values, left=left, height=.60, color=PALETTE[i], label=name)
+        overhead.barh(y, values, left=left, height=.60, color=PALETTE[i], label=label)
         left += values
-    ax.set(yticks=y, yticklabels=[LABELS.get(r["case"], r["case"]) + " " + r["mode"].upper() for r in rows],
-           xlabel="Application bytes (kB)")
-    _legend(fig, [ax])
+    volumes.set(yticks=y, yticklabels=[LABELS.get(r["case"], r["case"]) + " " + r["mode"].upper()
+                                      for r in rows], xlabel="Codec bytes (kB)")
+    overhead.set_xlabel("Application protocol (kB)")
+    handles = [item for ax in (volumes, overhead) for item in ax.get_legend_handles_labels()[0]]
+    labels = [label for _, label in codec + wire]
+    fig.legend(handles, labels, loc="upper center", ncol=3, bbox_to_anchor=(0.60, 0.99))
+    panel_labels([volumes, overhead])
     return fig
 
 
@@ -325,6 +368,8 @@ def reconstruction(prepared, reconstructed):
     original = read_prepared(prepared)
     with av.open(str(reconstructed)) as file:
         frame = next(file.decode(video=0))
+        if round(frame.pts * frame.time_base * 1_000_000) != original.pts_us[0]:
+            raise ValueError("representative reconstruction PTS differs from source")
         pixel = frame.to_ndarray(format="rgb24")
     source = original.frames[0].transpose(1, 2, 0)
     if source.shape != pixel.shape:
@@ -343,6 +388,10 @@ def reconstruction(prepared, reconstructed):
 
 
 def save(fig, path, qa_tools):
+    for ax in fig.axes:
+        if ax.get_xscale() == "log":
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _pos: f"{x:g}"))
+            ax.xaxis.set_minor_formatter(NullFormatter())
     if qa_tools is not None:
         sys.path.insert(0, str(qa_tools))
         from audit_panel_alignment import require_matplotlib_panel_alignment
@@ -372,7 +421,7 @@ def main():
     planned = [
         architecture(), rate_curves(rd), progressive(rd), reference_histories(fixed),
         speed(read(root / "runtime/summary.csv")), delay_plot(dyn), decisions(args.timeline),
-        dynamic_plot(dyn, "system"), dynamic_plot(read(root / "ablation/summary.csv"), "ablation"),
+        dynamic_plot(dyn), ablation_plot(read(root / "ablation/summary.csv")),
         byte_composition(read(root / "socket/summary.csv")), latency(args.timeline),
         reconstruction(args.prepared, args.reconstruction),
     ]

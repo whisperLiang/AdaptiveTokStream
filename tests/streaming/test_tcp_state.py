@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
 import av
+import pytest
 
 from adaptivetokstream.asset import encode_video
 from adaptivetokstream.buffer import ProgressiveReceiver
@@ -10,17 +11,22 @@ from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
 from adaptivetokstream.estimator import StagePriorEstimator
 from adaptivetokstream.protocol import Hello, read_hello
 from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
+from adaptivetokstream.simulator import simulate
 from adaptivetokstream.socket_runtime import Channel, ReceiverRuntime, SenderRuntime, _wait_hello
 from adaptivetokstream.streaming import StreamSender
 
 
-def test_event_protocol_matches_real_tcp_state_and_byte_accounting(tmp_path, fake_backend, prepared):
+@pytest.mark.parametrize("mode", ["vod", "live"])
+def test_event_protocol_matches_real_tcp_state_and_byte_accounting(tmp_path, fake_backend, prepared, mode):
     codec = fake_backend(8)
-    asset = encode_video(prepared, codec, tmp_path / "asset", qp=None, gop_frames=0, effective={})
+    asset = None
+    if mode == "vod":
+        asset = encode_video(prepared, codec, tmp_path / "asset", qp=None, gop_frames=0, effective={})
+    delay = 100 if asset else 500
     hello = Hello(1, codec.identity, codec.capabilities, 16, 12, Fraction(30),
-                  prepared.pts_us, "vod", 100)
+                  prepared.pts_us, mode, delay)
     cfg = Config(network=NetworkConfig(bandwidth_mbps=100, rtt_ms=0),
-                 streaming=StreamingConfig(policy="fixed", delay_ms=100, max_units=2))
+                 streaming=StreamingConfig(mode=mode, policy="fixed", delay_ms=delay, max_units=2))
     prior = StagePriorEstimator()
     schedule = AdaptiveScheduler(Policy.FIXED, prior, prior)
     rx = ProgressiveReceiver(codec.create_decoder(), codec.identity, codec.capabilities, max_units=2)
@@ -38,8 +44,10 @@ def test_event_protocol_matches_real_tcp_state_and_byte_accounting(tmp_path, fak
 
             task = executor.submit(receive)
             tx = StreamSender(hello, cfg, schedule)
+            video = None if asset else prepared
+            encoder = None if asset else codec.create_encoder()
             result = SenderRuntime(cfg, Channel(sender_conn, 5), tx, asset=asset,
-                                   video=None, encoder=None, timeout=5,
+                                   video=video, encoder=encoder, timeout=5,
                                    output=tmp_path / "sender").run()
             decoded = task.result(timeout=5)
     assert decoded["frame_drops"] == 0
@@ -47,6 +55,11 @@ def test_event_protocol_matches_real_tcp_state_and_byte_accounting(tmp_path, fak
     assert decoded["forward_application_bytes"] == result["forward_application_bytes"]
     assert decoded["reverse_application_bytes"] == result["reverse_application_bytes"]
     assert [row["stage"] for row in decoded["playback"]] == [3] * len(prepared.pts_us)
+    replay = simulate(cfg, codec, tmp_path / "simulation", asset_path=asset.path if asset else None,
+                      video=None if asset else prepared)
+    for key in ("frame", "pts_us", "unit_id", "stage", "displayed_from"):
+        assert [row[key] for row in decoded["playback"]] == [row[key] for row in replay["playback"]]
+    assert replay["sender"]["codec_payload_bytes"] == result["codec_payload_bytes"]
     with av.open(str(tmp_path / "receiver/reconstruction.nut")) as archive:
         assert archive.streams.video[0].codec_context.name == "rawvideo"
         frames = list(archive.decode(video=0))

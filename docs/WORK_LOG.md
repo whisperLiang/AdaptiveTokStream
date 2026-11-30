@@ -44,3 +44,16 @@
 - Cleanup removed only generated mutation/source bytecode caches: [{'path': 'mutants', 'bytes': 529737}, {'path': 'third_party/swift/streamer/__pycache__', 'bytes': 698}]. Models, source video, encoded assets, reconstruction files and all evidence logs retained.
 - Follow-up user request: push the implementation to a remote. Created private GitHub repository https://github.com/whisperLiang/AdaptiveTokStream under the active account and configured origin. Pushed the five existing commits; main now tracks origin/main. Verified the remote main SHA equals local HEAD (469273e684b9afc6c774e2fc576ea728b6d88721) and GitHub reports the repository as private.
 - Updated the delivery report for the remote status. This follow-up changes documentation only; the validated implementation, tests, model weights and local experimental artifacts are unchanged.
+
+## 2026-11-30 至 2026-12-01（Asia/Shanghai）
+
+- 从 `4ba56750e6209da1db800d4cbe11974828c9247e` 建立任务分支。固定两份 CP-AdapTok 源码、原版模型子模块、Swift Trace、模型与 CUDA 扩展哈希。
+- 冻结上游原始数据身份，按 Train、已观测 174 帧和 189 帧长队列导出 RGB/PTS。给封存名单增加像素访问回归。用齐全旧素材在第二台工作站将指定基线复跑至 101 项全过。
+- 先以 PCU、非法前缀、CRC、PTS 和 reference-stage 的失败用例固定行为，再把三个渐进后端和两个官方对照接入同一 CLI、字节缓冲、调度和播放。删除旧 Token 专用编解码入口。
+- AdapTok 保留上游 Tile、官方 ID 与 Mask。用两种步长和 17 帧真 1080p 检查所有预算并保存差异。定位原始浮点前向的 straight-through 舍入，复跑确定性对照后记录实际误差。
+- Ordered 复用真实增量 rANS。以动态 QP、缺失参考及后续独立 I 帧测试参考闭环。用同批数据和双实现实测 PHT 适配开销。
+- 复现 Native LD 与 HT-S 同进程 TensorPool 交叉干扰。用独立工作进程隔离，随后把跨进程大像素移动到共享内存，再次通过原生接收端逐像素对照。
+- 为播放定时器迟醒、迟到基档和迟到增强补充失败用例。修正逐帧截止时间和真实发送确认，追踪实际收包、解码提交、播放和恢复。
+- 针对旧 96 帧反馈事件重做二进制序列化和账本。用独立进程、真实 `tc/netem` 命名空间与第二台工作站验证 TCP 的实际字节与重建。测量同步 FFV1 存档代价，改用 RGB24/NUT，并验证 RGB/PTS 等价。
+- 补齐回放输入身份和落盘提交标识，避免半完成的缓存或变更网络、先验、模型后复用旧结果。量化 QP 与前缀决策的 CPU 耗时。统一以真实序列化字节和两次编码单元预热计算比较表。
+- 保留历史单帧非单调、固定参考与闭环差异、独立显示时间轴与三种感知或像素指标。统一结果从真实观察重画并执行字体、面板对齐和碰撞审计。详细证据见 `results/unified/`。
