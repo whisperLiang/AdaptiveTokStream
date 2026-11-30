@@ -49,17 +49,7 @@ def _arguments(cmd: argparse.ArgumentParser, name: str) -> None:
     if name in ("profile-codec", *_MODES):
         cmd.add_argument("--asset", type=Path, required=name == "profile-codec")
     if name in _MODES:
-        cmd.add_argument("--mode", choices=("vod", "live"))
-        cmd.add_argument("--policy", choices=[x.value for x in Policy])
-        cmd.add_argument("--trace", type=Path)
-        cmd.add_argument("--bandwidth-mbps", type=float)
-        cmd.add_argument("--rtt-ms", type=float)
-        cmd.add_argument("--initial-estimate-mbps", type=float)
-        cmd.add_argument("--delay-ms", type=int)
-        cmd.add_argument("--fixed-stage", type=int)
-        cmd.add_argument("--prior", type=Path)
-        cmd.add_argument("--rd", type=Path)
-        cmd.add_argument("--save-video", action="store_true")
+        _stream_arguments(cmd)
     if name in ("encode-video", "benchmark", *_MODES):
         cmd.add_argument("--qp", type=int)
     if name in ("profile-codec", "evaluate", "experiments"):
@@ -70,17 +60,35 @@ def _arguments(cmd: argparse.ArgumentParser, name: str) -> None:
     if name == "evaluate":
         cmd.add_argument("--reconstruction", type=Path, required=True)
         cmd.add_argument("--log", type=Path)
+    _endpoint_arguments(cmd, name)
+    if name == "experiments":
+        cmd.add_argument("--cohort", choices=("calibration", "historical", "frozen"), required=True)
+        cmd.add_argument("--bench", action="store_true")
+        cmd.add_argument("--dynamics", action="store_true")
+    cmd.add_argument("--seed", type=int)
+
+
+def _endpoint_arguments(cmd: argparse.ArgumentParser, name: str) -> None:
     if name in ("run-sender", "run-receiver", "socket-demo"):
         cmd.add_argument("--host", default="127.0.0.1")
         cmd.add_argument("--port", type=int, default=8765)
         cmd.add_argument("--timeout", type=float, default=300)
     if name == "run-receiver":
         cmd.add_argument("--ready-file", type=Path)
-    if name == "experiments":
-        cmd.add_argument("--cohort", choices=("calibration", "historical", "frozen"), required=True)
-        cmd.add_argument("--bench", action="store_true")
-        cmd.add_argument("--dynamics", action="store_true")
-    cmd.add_argument("--seed", type=int)
+
+
+def _stream_arguments(cmd: argparse.ArgumentParser) -> None:
+    cmd.add_argument("--mode", choices=("vod", "live"))
+    cmd.add_argument("--policy", choices=[x.value for x in Policy])
+    cmd.add_argument("--trace", type=Path)
+    cmd.add_argument("--bandwidth-mbps", type=float)
+    cmd.add_argument("--rtt-ms", type=float)
+    cmd.add_argument("--initial-estimate-mbps", type=float)
+    cmd.add_argument("--delay-ms", type=int)
+    cmd.add_argument("--fixed-stage", type=int)
+    cmd.add_argument("--prior", type=Path)
+    cmd.add_argument("--rd", type=Path)
+    cmd.add_argument("--save-video", action="store_true")
 
 
 def configuration(args):
@@ -132,14 +140,29 @@ def execute(args):
         from .socket_runtime import run_command
 
         return run_command(args, cfg)
-    from .asset import VideoAsset, encode_video
+    return _run_codec(args, cfg, cmd)
+
+
+def _run_codec(args, cfg, cmd):
+    from .media import read_prepared
 
     _seed(cfg.seed)
     backend = build_backend(cfg.codec)
     qp = cfg.streaming.qp if cfg.streaming.qp is not None else (
         32 if backend.capabilities.supports_qp else None
     )
+    if cmd == "experiments":
+        from .experiments import verify_source_metadata
+        from .media import read_prepared_metadata
+
+        verify_source_metadata(read_prepared_metadata(args.prepared), args.cohort)
     video = read_prepared(args.prepared) if getattr(args, "prepared", None) else None
+    return _codec_action(cmd, args, cfg, backend, qp, video)
+
+
+def _codec_action(cmd, args, cfg, backend, qp, video):
+    from .asset import VideoAsset, encode_video
+
     if cmd == "encode-video":
         return encode_video(video, backend, args.output, qp=qp, gop_frames=cfg.streaming.gop_frames,
                             effective=cfg.to_dict()["codec"]).metadata
@@ -212,7 +235,7 @@ def main() -> None:
     args = p.parse_args()
     try:
         value = execute(args)
-    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
         p.exit(2, f"adaptivetokstream: {exc}\n")
     if getattr(args, "output", None) and args.command not in ("doctor", "prepare-video"):
         print(json.dumps({"command": args.command, "output": str(args.output.resolve())}, ensure_ascii=False))

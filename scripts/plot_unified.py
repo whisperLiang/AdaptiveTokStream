@@ -110,7 +110,7 @@ def rate_curves(rows):
     for a, metric in zip(aa, available, strict=True):
         for i, (case, points) in enumerate(groups(sample, "case").items()):
             pp = [r for r in points if r.get(metric)]
-            full = [r for r in pp if int(r["stage"]) == max(int(q["stage"]) for q in points)]
+            full = [r for r in pp if case.startswith("s") or int(r["stage"]) == max(int(q["stage"]) for q in points)]
             draw_curve(a, full or pp, "wire_mbps_without_hello", metric, i, LABELS.get(case, case))
         a.set(xscale="log", xlabel="Application rate (Mbit/s)", ylabel=METRICS[metric])
     panel_labels(aa)
@@ -134,36 +134,30 @@ def _legend(fig, aa):
         fig.subplots_adjust(top=0.76 if len(labels) > 4 else 0.80)
 
 
-def progressive(rows, closure):
+def progressive(rows):
     sample = [r for r in rows if r["cohort"] == "historical" and r["frames"] == "174"
               and r["qp"] in ("qp32", "native_budget")]
     if not sample:
-        sample = [r for r in rows if r["cohort"] == "calibration" and r["qp"] in ("qp32", "native_budget")]
-    sample = [r for r in sample if r["case"] in ("s128", "s96", "ld-a3-l8", "hts-a3-l16")]
-    if not sample or (closure and not any(r["case"].startswith(("ld-", "hts-")) for r in sample)):
         return None
-    fig, aa = axes(2 if closure else 1)
+    sample = [r for r in sample if r["case"] in ("s128", "s96", "ld-a3-l8", "hts-a3-l16")]
+    if not sample:
+        return None
+    fig, aa = axes()
     for i, (case, points) in enumerate(groups(sample, "case").items()):
-        if closure:
-            if not case.startswith(("ld-", "hts-")):
-                continue
-            for a, flag in zip(aa, ("False", "True"), strict=True):
-                draw_curve(a, [r for r in points if r["closed_reference_chain"] == flag],
-                           "bytes", "pooled_psnr", i, LABELS[case])
-        else:
-            draw_curve(aa[0], points, "bytes", "pooled_psnr", i, LABELS[case])
-    for a in aa:
-        a.set(xscale="log", xlabel="Cumulative codec bytes", ylabel="Pooled PSNR (dB)")
-    if closure:
-        aa[0].set_title("Below the reference cut", fontsize=8)
-        aa[1].set_title("Reference chain maintained", fontsize=8)
-    panel_labels(aa)
+        draw_curve(aa[0], points, "bytes", "pooled_psnr", i, LABELS[case])
+    aa[0].set(xscale="log", xlabel="Cumulative codec bytes", ylabel="Pooled PSNR (dB)")
     _legend(fig, aa)
     return fig
 
 
 def speed(rows):
-    sample = [r for r in rows if r["mode"] == "direct"]
+    compiled = {}
+    for result in rows:
+        if result["mode"] in ("direct", "shared"):
+            case = result["case"]
+            if case not in compiled or result["mode"] == "shared":
+                compiled[case] = result
+    sample = list(compiled.values())
     if not sample:
         return None
     fig, aa = plt.subplots(figsize=(7.08, 4.3))
@@ -179,39 +173,64 @@ def speed(rows):
     return fig
 
 
-def dynamic_plot(rows, kind):
-    if not rows:
+def delay_plot(rows):
+    selected = [r for r in rows if r["trace"] == "stable" and r.get("psnr_qoe")]
+    if not selected:
         return None
-    if kind == "delay":
-        rows = [r for r in rows if r["trace"] == "stable" and r.get("psnr_qoe")]
-        keys, xk = ("psnr_qoe",), "delay_ms"
-    elif kind == "system":
+    fig, axes_ = axes(2, height=3.3)
+    for panel, mode in zip(axes_, ("vod", "live"), strict=True):
+        for i, (case, values) in enumerate(groups(selected, "case").items()):
+            subset = [r for r in values if r["mode"] == mode]
+            lines = groups(subset, "delay_ms")
+            points = sorted((int(delay), float(np.mean([float(v["psnr_qoe"]) for v in line])))
+                            for delay, line in lines.items())
+            if points:
+                xx, yy = zip(*points, strict=True)
+                panel.plot(xx, yy, "o-", markersize=3, linewidth=.9, color=PALETTE[i % len(PALETTE)],
+                           label=LABELS.get(case, case))
+        panel.set(xlabel="Playback delay (ms)", ylabel="PSNR-oriented QoE", title=mode.upper())
+    panel_labels(axes_)
+    _legend(fig, axes_)
+    return fig
+
+
+def dynamic_plot(rows, kind):
+    if kind == "system":
         rows = [r for r in rows if r["trace"] != "stable" and r["mode"] == "live"]
         keys, xk = ("pooled_psnr", "deadline_miss_rate", "freeze_seconds"), "trace"
     else:
-        rows = [r for r in rows if r.get("psnr_qoe")]
+        rows = [r for r in rows if r.get("psnr_qoe") and r["mode"] == "vod"]
         keys, xk = ("psnr_qoe", "deadline_miss_rate"), "policy"
     if not rows:
         return None
-    fig, aa = axes(len(keys), height=3.3)
+    fig, aa = axes(len(keys), height=3.9)
     for a, metric in zip(aa, keys, strict=True):
+        categories = list(groups(rows, xk))
         for i, (case, items) in enumerate(groups(rows, "case").items()):
             grouped = groups(items, xk)
-            xx = list(grouped)
-            yy = [float(np.mean([float(p[metric]) for p in grouped[key]])) for key in xx]
-            if xk == "delay_ms":
-                xx, yy = zip(*sorted((int(x), y) for x, y in zip(xx, yy, strict=True)), strict=True)
+            xx = [categories.index(key) for key in grouped]
+            yy = [float(np.mean([float(p[metric]) for p in grouped[key]])) for key in grouped]
             a.plot(xx, yy, "o-", markersize=3, linewidth=.9,
                    color=PALETTE[i % len(PALETTE)], label=LABELS.get(case, case))
         a.set_ylabel(metric.replace("_", " ").capitalize())
-        if xk != "delay_ms":
-            a.tick_params(axis="x", rotation=35)
-            for label in a.get_xticklabels():
-                label.set_horizontalalignment("right")
-                label.set_rotation_mode("anchor")
-            fig.subplots_adjust(bottom=0.36)
-        else:
-            a.set_xlabel("Playback delay (ms)")
+        a.set_xticks(range(len(categories)), [x.replace("_", " ") for x in categories],
+                      rotation=34, ha="right", rotation_mode="anchor")
+    fig.subplots_adjust(bottom=0.36)
+    panel_labels(aa)
+    _legend(fig, aa)
+    return fig
+
+
+def reference_histories(rows):
+    if not rows:
+        return None
+    cases = groups(rows, "case")
+    fig, aa = axes(len(cases), height=3.2)
+    for a, (case, items) in zip(aa, cases.items(), strict=True):
+        for i, (history, trace) in enumerate(groups(items, "reference_history").items()):
+            draw_curve(a, trace, "mbps", "pooled_psnr", i, history.replace("_", " ").capitalize())
+        a.set(xlabel="Codec rate (Mbit/s)", ylabel="Pooled PSNR (dB)", xscale="log",
+              title=LABELS[case])
     panel_labels(aa)
     _legend(fig, aa)
     return fig
@@ -242,16 +261,20 @@ def decisions(path):
     data = json.loads(path.read_bytes())
     if "trace" not in data or not data.get("sender_events"):
         return None
-    fig, a = plt.subplots(2, 1, figsize=(6.7, 4.0), sharex=True)
-    fig.subplots_adjust(left=.13, right=.96, top=.92, bottom=.16, hspace=.37)
+    qps = [e for e in data["events"] if e["kind"] == "ENCODE_START" and e.get("qp") is not None]
+    fig, a = plt.subplots(3 if qps else 2, 1, figsize=(6.7, 4.6), sharex=True)
+    fig.subplots_adjust(left=.15, right=.96, top=.92, bottom=.16, hspace=.37)
     trace = data["trace"]
     a[0].step(trace["time_seconds"], trace["mbps"], where="pre", color=PALETTE[0])
     a[0].set_ylabel("Link rate (Mbit/s)")
+    if qps:
+        a[1].step([e["time"] for e in qps], [e["qp"] for e in qps], color=PALETTE[1], where="post")
+        a[1].set_ylabel("Native QP")
     stages = [e for e in data["sender_events"] if e["kind"] == "PACKET_ENQUEUED"]
-    a[1].plot([e["time"] for e in stages], [e["selected_stage"] for e in stages],
-              "o", color=PALETTE[2], markersize=2.8)
-    a[1].set(xlabel="Session time (s)", ylabel="Selected prefix stage",
-             xlim=(0, stages[-1]["time"] * 1.05 + 0.1))
+    a[-1].plot([e["time"] for e in stages], [e["selected_stage"] for e in stages],
+               "o", color=PALETTE[2], markersize=2.8)
+    a[-1].set(xlabel="Session time (s)", ylabel="Selected prefix stage",
+              xlim=(0, stages[-1]["time"] * 1.05 + 0.1))
     panel_labels(a)
     return fig
 
@@ -261,11 +284,24 @@ def latency(path):
         return None
     raws = json.loads(path.read_bytes())
     events = raws.get("events", [])
-    capture = [e["capture_wait_ms"] for e in events if e["kind"] == "UNIT_READY"]
-    enc = [e["encode_ms"] for e in events if e["kind"] == "ENCODE_DONE" and "encode_ms" in e]
-    dec = [e["decode_ms"] for e in events if e["kind"] == "DECODE_DONE"]
-    samples = [(k, v) for k, v in zip(("Capture wait", "Encode", "Decode"),
-                                      (capture, enc, dec), strict=True) if v]
+    fields = (
+        ("Capture wait", "UNIT_READY", "capture_wait_ms"),
+        ("Encode queue", "ENCODE_START", "encode_queue_ms"),
+        ("Encoding", "ENCODE_DONE", "encode_ms"),
+        ("Network service", "PACKET_ARRIVED", "network_service_ms"),
+        ("Propagation", "PACKET_ARRIVED", "propagation_ms"),
+        ("Decode queue", "DECODE_START", "decode_queue_ms"),
+        ("Decoding", "DECODE_DONE", "decode_ms"),
+    )
+    samples = [(label, [e[field] for e in events if e["kind"] == event and e.get(field) is not None])
+               for label, event, field in fields]
+    samples = [(label, values) for label, values in samples if values]
+    displays = raws.get("playback", [])
+    if displays:
+        pts = displays[0]["pts_us"]
+        samples.append(("Source to display", [
+            (r["displayed_at"] - (r["pts_us"] - pts) / 1e6) * 1000 for r in displays
+        ]))
     if not samples:
         return None
     fig, aa = axes()
@@ -332,9 +368,10 @@ def main():
     root = args.results
     rd = read(root / "static_rd/curves.csv")
     dyn = read(root / "dynamic/summary.csv")
+    fixed = read(root / "static_rd/reference_history.csv")
     planned = [
-        architecture(), rate_curves(rd), progressive(rd, False), progressive(rd, True),
-        speed(read(root / "runtime/summary.csv")), dynamic_plot(dyn, "delay"), decisions(args.timeline),
+        architecture(), rate_curves(rd), progressive(rd), reference_histories(fixed),
+        speed(read(root / "runtime/summary.csv")), delay_plot(dyn), decisions(args.timeline),
         dynamic_plot(dyn, "system"), dynamic_plot(read(root / "ablation/summary.csv"), "ablation"),
         byte_composition(read(root / "socket/summary.csv")), latency(args.timeline),
         reconstruction(args.prepared, args.reconstruction),

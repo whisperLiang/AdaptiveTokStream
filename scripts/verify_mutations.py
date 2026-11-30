@@ -23,6 +23,7 @@ CASES = {
     "ignore_exact_reference_stage": ("buffer.py", "0 < state.descriptor.reference_stage <= result.stage",
                                      "state.descriptor.reference_stage > 0"),
     "old_session_enhancement": ("buffer.py", "unit_id < self.last_started", "False"),
+    "backfill_expired_frame": ("playback.py", "self.advance(nextafter(now, -inf))", "pass"),
     "future_frames_into_encoder": ("media.py", "plan[1] > captured_frames", "False"),
     "decode_before_completion": ("simulator.py", "self.now + result.cost.elapsed_ms / 1000",
                                 "self.now"),
@@ -30,7 +31,7 @@ CASES = {
                                   "False"),
 }
 TESTS = ("tests/test_protocol.py", "tests/test_buffer.py", "tests/test_media.py", "tests/test_scheduler.py",
-         "tests/test_simulator.py", "tests/contracts", "tests/streaming")
+         "tests/test_simulator.py", "tests/test_playback.py", "tests/contracts", "tests/streaming")
 
 
 def run(root, copied):

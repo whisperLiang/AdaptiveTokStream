@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import lru_cache
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -16,7 +18,7 @@ from numpy.typing import NDArray
 from typing_extensions import Self
 
 from .backends.contracts import CodecCapabilities, FrameBatch
-from .backends.upstream import sha256
+from .backends.upstream import checkout, sha256
 
 TIME_BASE = Fraction(1, 1_000_000)
 
@@ -41,12 +43,40 @@ class PreparedVideo:
         return FrameBatch(self.frames[start:stop], tuple(range(start, stop)), self.pts_us[start:stop])
 
 
-def read_prepared(path: Path) -> PreparedVideo:
+@lru_cache(maxsize=4)
+def _sealed_sources(manifest: Path, data_root: Path) -> tuple[Path, ...]:
+    if not manifest.is_file():
+        return ()
+    records = json.loads(manifest.read_bytes())["records"]
+    paths = [Path(row["path"]) for row in records]
+    relocated = [data_root / str(p).rsplit("/data/", 1)[1] for p in paths if "/data/" in str(p)]
+    return tuple(path.resolve() for path in (*paths, *relocated))
+
+
+def _check_pixel_path(source: Path) -> None:
+    upstream = checkout("ordered")
+    data = Path(os.environ.get("CP_ADAPTOK_DATA_ROOT", upstream / "data"))
+    sealed = _sealed_sources(upstream / "data/manifests/cpat_test.json", data)
+    if any(source.resolve().is_relative_to(path) for path in sealed):
+        raise PermissionError("Test pixels are sealed")
+
+
+def read_prepared_metadata(path: Path) -> dict[str, Any]:
     meta = json.loads((path / "video.json").read_bytes())
+    if meta.get("split") == "test":
+        raise PermissionError("Test pixels are sealed")
+    if meta.get("source"):
+        _check_pixel_path(Path(meta["source"]))
+    return meta
+
+
+def read_prepared(path: Path) -> PreparedVideo:
+    meta = read_prepared_metadata(path)
     pts = tuple(meta["pts_us"])
     shape = (len(pts), 3, meta["height"], meta["width"])
     storage = meta.get("storage", "frames.npy")
     pixels = path / storage
+    _check_pixel_path(pixels)
     if storage == "frames.npy":
         frames = np.load(pixels, mmap_mode="c", allow_pickle=False)
     elif storage == "frames.rgb":
@@ -63,6 +93,7 @@ def read_prepared(path: Path) -> PreparedVideo:
 
 def prepare_video(source: Path, directory: Path, limit_frames: int | None = None,
                   fps_override: str | None = None, *, start: int = 0) -> dict:
+    _check_pixel_path(source)
     if limit_frames is not None and limit_frames < 1 or start < 0:
         raise ValueError("invalid source frame range")
     directory.mkdir(parents=True, exist_ok=True)

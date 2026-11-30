@@ -13,8 +13,8 @@ from .media import write_json
 from .profiling import benchmark, freeze_prior, profile_codec
 
 
-def _verify_source(video, cohort: str) -> None:
-    if video is None or (video.width, video.height) != (1920, 1080):
+def verify_source_metadata(metadata: dict, cohort: str) -> None:
+    if (metadata.get("width"), metadata.get("height")) != (1920, 1080):
         raise ValueError("experiments require a prepared native 1920×1080 source")
     plans = read_json(checkout("ordered") / "configs/sequence_manifest.json")
     allowed = {
@@ -22,7 +22,7 @@ def _verify_source(video, cohort: str) -> None:
         "historical": plans["validation"],
         "frozen": plans["long_validation"],
     }[cohort]
-    if not any(all(video.metadata.get(key) == value for key, value in row.items()) for row in allowed):
+    if not any(all(metadata.get(key) == value for key, value in row.items()) for row in allowed):
         raise ValueError(f"{cohort} source does not match an audited upstream clip")
 
 
@@ -38,7 +38,7 @@ def _identity(config, backend, video, args, schema):
 
 
 def run_experiments(config, backend, video, args):
-    _verify_source(video, args.cohort)
+    verify_source_metadata(video.metadata, args.cohort)
     base = args.output
     report = base / "manifest.json"
     identity = _identity(config, backend, video, args, 2)

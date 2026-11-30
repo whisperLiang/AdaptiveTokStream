@@ -105,22 +105,23 @@ class ReceiverRuntime:
         self.start = time.monotonic()
         self.feedback = FeedbackState(cfg.streaming.feedback_ms / 1000, measured_link=False)
         self.peak_reserved = 0
+        self.future: Future[tuple[DecodeResult, float]] | None = None
 
     def now(self) -> float:
         return time.monotonic() - self.start
 
     def run(self, hello_bytes: int) -> dict:
         self.ledger.forward(HELLO, b"", hello_bytes)
-        with (VideoWriter(self.output / "reconstruction.nut", self.hello.width,
-                          self.hello.height, self.hello.fps) as writer,
-              ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-rx") as pool):
-            playback = Playback(self.hello, self.receiver, writer.write)
-            try:
+        try:
+            with (VideoWriter(self.output / "reconstruction.nut", self.hello.width,
+                              self.hello.height, self.hello.fps) as writer,
+                  ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-rx") as pool):
+                playback = Playback(self.hello, self.receiver, writer.write)
                 self._loop(playback, pool)
-            finally:
-                if self.receiver.in_flight is not None:
-                    self.receiver.fail_decode(self.receiver.in_flight)
-        self.receiver.close()
+        finally:
+            if self.receiver.in_flight is not None:
+                self.receiver.fail_decode(self.receiver.in_flight)
+            self.receiver.close()
         result = {**playback.report(), **self.ledger.report(), "model_load_ms": self.model_load_ms,
                   "clock": "receiver monotonic since negotiated HELLO", "elapsed_seconds": self.now(),
                   "peak_receive_reserved_bytes": self.peak_reserved}
@@ -130,16 +131,10 @@ class ReceiverRuntime:
         return result
 
     def _loop(self, playback: Playback, pool: ThreadPoolExecutor) -> None:
-        future: Future[tuple[DecodeResult, float]] | None = None
         while self.now() < self.timeout:
             now = self.now()
-            if future is not None and future.done():
-                self._decoded(playback, *future.result())
-                future = None
-            playback.advance(now)
-            if future is None and (new_job := playback.decode_ready(now)) is not None:
-                future = pool.submit(self._execute_decode, new_job)
-            finished = playback.eos and playback.done and future is None
+            self._process_decoder(playback, pool, now)
+            finished = playback.eos and playback.done and self.future is None
             for wire in self.feedback.messages(playback, now, final=finished):
                 self._send(wire)
             if finished:
@@ -150,6 +145,14 @@ class ReceiverRuntime:
             if self.channel.closed:
                 raise ConnectionError("sender disconnected before end of stream")
         raise TimeoutError("receiver deadline elapsed before playback drained")
+
+    def _process_decoder(self, playback: Playback, pool: ThreadPoolExecutor, now: float) -> None:
+        if self.future is not None and self.future.done():
+            self._decoded(playback, *self.future.result())
+            self.future = None
+        playback.advance(now)
+        if self.future is None and (job := playback.decode_ready(now)) is not None:
+            self.future = pool.submit(self._execute_decode, job)
 
     def _execute_decode(self, job: DecodeJob) -> tuple[DecodeResult, float]:
         result = job.run(self.receiver.decoder)

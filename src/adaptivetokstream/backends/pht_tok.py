@@ -134,8 +134,10 @@ class PHTDecoder:
             parsed = time.perf_counter()
             rgb = b.color.ycbcr2rgb(b.torch.cat(session.reconstruct()) + 0.5).float() if render else None
             self.lane.stream.synchronize()
+        completed = time.perf_counter()
         return DecodeResult(descriptor.unit_id, stage, rgb, session.reference_committed,
-                            DecodeCost((time.perf_counter() - began) * 1000, (parsed - began) * 1000))
+                            DecodeCost((completed - began) * 1000, (parsed - began) * 1000,
+                                       (completed - parsed) * 1000))
 
     def _append(self, descriptor: UnitDescriptor, offset: int, payload: bytes) -> Any:
         if offset == 0:

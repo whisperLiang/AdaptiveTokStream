@@ -124,9 +124,13 @@ class AdaptiveScheduler:
     def _fit_deadline(self, choices: tuple[Decision, ...], deadline: float,
                       existing: int, floor: int) -> tuple[Decision, ...]:
         on_time = tuple(opt for opt in choices if opt.finish <= deadline)
-        if on_time:
-            reference_ready = tuple(opt for opt in on_time if opt.stage >= floor)
-            return reference_ready or on_time
+        if not on_time:
+            return self._late_reference(choices, existing, floor)
+        reference_ready = tuple(opt for opt in on_time if opt.stage >= floor)
+        return reference_ready or on_time
+
+    def _late_reference(self, choices: tuple[Decision, ...], existing: int,
+                        floor: int) -> tuple[Decision, ...]:
         if floor > existing:
             return tuple(opt for opt in choices if opt.stage == floor)
         return choices[:1] if self.vod else ()

@@ -199,11 +199,20 @@ class Simulation:
         self._offer_vod()
         self._encode_ready()
         if self.forward.available_at <= self.now and (wire := self.tx.message(self.now, self.forward.available_at)):
-            self.tx.sent(wire)
-            transfer = self.forward.send(len(wire), self.now)
-            self.push(transfer.delivery, "FORWARD", (wire, transfer))
-            if transfer.service_end > self.now:
-                self.push(transfer.service_end, "PULSE")
+            self._enqueue_forward(wire)
+
+    def _enqueue_forward(self, wire: bytes) -> None:
+        self.tx.sent(wire)
+        transfer = self.forward.send(len(wire), self.now)
+        self.push(transfer.delivery, "FORWARD", (wire, transfer))
+        if wire[4:5] == DATA:
+            self.tx.events[-1].update(
+                network_queue_ms=(transfer.service_start - self.now) * 1000,
+                network_transfer_ms=(transfer.service_end - transfer.service_start) * 1000,
+                propagation_ms=(transfer.delivery - transfer.service_end) * 1000,
+            )
+        if transfer.service_end > self.now:
+            self.push(transfer.service_end, "PULSE")
 
     def _arrive(self, wire: bytes, transfer: Transfer) -> None:
         kind, body = wire[4:5], wire[5:]

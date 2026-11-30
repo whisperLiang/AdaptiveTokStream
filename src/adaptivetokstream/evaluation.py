@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from itertools import pairwise
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -87,10 +88,14 @@ def bdrate(anchor: list[tuple[float, float]], candidate: list[tuple[float, float
     from scipy.interpolate import PchipInterpolator
 
     def curve(samples):
-        valid = sorted({((-q if lower_is_better else q), rate) for rate, q in samples if rate > 0})
+        best_rate: dict[float, float] = {}
+        for rate, quality in samples:
+            if rate > 0 and isfinite(rate) and isfinite(quality):
+                q = -quality if lower_is_better else quality
+                best_rate[q] = min(rate, best_rate.get(q, rate))
         non_dominated = []
         best = float("inf")
-        for q, rate in reversed(valid):
+        for q, rate in sorted(best_rate.items(), reverse=True):
             if rate < best:
                 non_dominated.append((q, rate))
                 best = rate

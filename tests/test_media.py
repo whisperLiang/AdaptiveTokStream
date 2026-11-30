@@ -35,3 +35,11 @@ def test_fps_override_and_offset_preserve_original_samples(tmp_path):
     meta = prepare_video(path, tmp_path / "prepared", 2, "20", start=1)
     assert meta["source_pts_us"] == [41_000, 81_000]
     assert meta["pts_us"] == [41_000, 91_000]
+
+
+def test_audited_test_split_is_rejected_before_opening_pixel_storage(tmp_path):
+    import pytest
+
+    (tmp_path / "video.json").write_text('{"split": "test"}')
+    with pytest.raises(PermissionError, match="sealed"):
+        read_prepared(tmp_path)

@@ -42,3 +42,39 @@ def test_received_frames_are_not_displayable_before_decode_completion(tmp_path, 
     assert run["stall_seconds"] > 0 and run["frame_drops"] == 0
     first = next(e for e in run["events"] if e["kind"] == "DECODE_DONE")
     assert run["playback"][0]["displayed_at"] >= first["time"]
+
+
+def test_receive_credit_bounds_long_replay(tmp_path, prepared, fake_backend):
+    from dataclasses import replace
+
+    import numpy as np
+
+    count = 1_024
+    frames = np.resize(prepared.frames[:, :, :2, :2], (count, 3, 2, 2))
+    source = replace(prepared, frames=frames,
+                     pts_us=tuple(round(i * 1e6 / 30) for i in range(count)))
+    b = fake_backend(1, decode_ms=1)
+    cfg = Config(streaming=StreamingConfig(max_units=3, max_bytes=24, delay_ms=150))
+    asset = encode_video(source, b, tmp_path / "asset", qp=None, gop_frames=0, effective={})
+    report = simulate(cfg, b, tmp_path / "run", asset_path=asset.path)
+    assert report["frames"] == count
+    assert report["frame_drops"] == 0
+    assert report["peak_receive_reserved_bytes"] <= 18
+
+
+def test_shared_gpu_serializes_live_encode_and_decode_jobs(tmp_path, prepared, fake_backend):
+    codec = fake_backend(1, decode_ms=85)
+    cfg = Config(streaming=StreamingConfig(mode="live", policy="fixed",
+                                            delay_ms=2000, shared_gpu=True))
+    report = simulate(cfg, codec, tmp_path, video=prepared)
+    active = None
+    for event in report["events"]:
+        kind = event["kind"]
+        if kind in ("ENCODE_START", "DECODE_START"):
+            assert active is None
+            active = kind.replace("_START", "_DONE")
+        elif kind in ("ENCODE_DONE", "DECODE_DONE"):
+            assert kind == active
+            active = None
+    assert active is None
+    assert report["frames"] == 19

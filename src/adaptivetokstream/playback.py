@@ -82,6 +82,8 @@ class Playback:
         self.duplicate_bytes += arrived.duplicate_bytes
         if unit is not None:
             before = unit.descriptor.stage_for_bytes(previous)
+            if arrived.received_stage > before:
+                unit.prefix_ready_at = now
             self.container_bytes += (
                 unit.descriptor.container_bytes(arrived.received_stage)
                 - unit.descriptor.container_bytes(before)
@@ -110,7 +112,8 @@ class Playback:
             target = min(state.received_stage, state.descriptor.reference_stage) if state.display_frozen else state.received_stage
             if target > state.decoded_stage and rx.reference_ready(state):
                 job = rx.prepare_decode(unit, target, render=not state.display_frozen)
-                self.log("DECODE_START", now, unit=unit, stage=target, render=job.render)
+                self.log("DECODE_START", now, unit=unit, stage=target, render=job.render,
+                         decode_queue_ms=max(0.0, now - state.prefix_ready_at) * 1000)
                 return job
         return None
 

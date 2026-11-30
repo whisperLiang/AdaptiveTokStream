@@ -76,29 +76,38 @@ def runtime(results):
     return rows
 
 
-def dynamics(artifacts, results, curves):
+def dynamics(roots, results, curves):
     calibration = [p for p in curves if p["cohort"] == "calibration"]
-    scales = _scales(calibration)
+    scale_file = results / "manifests/qoe_calibration.json"
+    scales = json.loads(scale_file.read_bytes()) if scale_file.exists() else _scales(calibration)
     output = {}
     for phase in ("dynamic", "ablation"):
-        rows = []
-        for path in (artifacts / phase).glob("*/*/*/evaluation/evaluation.json"):
-            case, video, scenario, _ = path.relative_to(artifacts / phase).parts[:4]
-            mode, policy, trace, seed, delay = scenario.split("-")
-            stats = json.loads(path.read_bytes())
-            log = json.loads((path.parent.parent / "simulation.json").read_bytes())
-            rows.append({"case": case, "video": video, "mode": mode, "policy": policy,
-                         "trace": trace, "seed": int(seed), "delay_ms": int(delay),
-                         **stats["actual_displayed_quality"],
-                         **{k: v for k, v in stats.items() if isinstance(v, (int, float))},
-                         **log["sender"], **_qoe(stats, scales)})
+        rows = _read_replays(roots, phase, scales)
         write_csv(results / phase / "summary.csv", rows)
         output[phase] = len(rows)
         if rows:
             _paired(rows, results / phase / "paired_summary.csv")
-    if scales:
-        write_json(results / "manifests/qoe_calibration.json", scales)
+    if scales and not scale_file.exists():
+        write_json(scale_file, scales)
     return output
+
+
+def _read_replays(roots, phase, scales):
+    selected = {}
+    for root in roots:
+        for path in (root / phase).glob("*/*/*/evaluation/evaluation.json"):
+            case, video, scenario, _ = path.relative_to(root / phase).parts[:4]
+            group = case, video, scenario
+            stats = json.loads(path.read_bytes())
+            log = json.loads((path.parent.parent / "simulation.json").read_bytes())
+            mode, policy, trace, seed, delay = scenario.split("-")
+            selected[group] = {"case": case, "video": video, "mode": mode, "policy": policy,
+                               "trace": trace, "seed": int(seed), "delay_ms": int(delay),
+                               "replay_set": root.name,
+                               **stats["actual_displayed_quality"],
+                               **{k: v for k, v in stats.items() if isinstance(v, (int, float))},
+                               **log["sender"], **_qoe(stats, scales)}
+    return [selected[k] for k in sorted(selected)]
 
 
 def _paired(rows, path):
@@ -171,17 +180,22 @@ def _qoe(stats, scales):
 
 def sockets(results):
     rows = []
-    for path in (results / "socket").glob("*/*/socket.json"):
-        report = json.loads(path.read_bytes())
+    archives = [(path.parent.parent.name, path.parent.name, json.loads(path.read_bytes()))
+                for path in (results / "socket").glob("*/*/socket.json")]
+    cross_host = results / "socket/e3/cross_host.json"
+    if cross_host.is_file():
+        archives.append(("s128", "cross-host", json.loads(cross_host.read_bytes())))
+    for case, mode, report in archives:
         sender = report["sender"]
         names = ("forward_application_bytes", "forward_control_bytes", "codec_payload_bytes",
                  "codec_container_bytes_at_sent_boundaries", "data_framing_bytes",
                  "reverse_application_bytes")
         data = {k: sender[k] for k in names}
         rx = report["receiver"]
-        rows.append({"case": path.parent.parent.name, "mode": path.parent.name,
-                     "frames": rx["frames"], "frame_drops": rx["frame_drops"],
-                     "byte_difference": report["byte_difference"], "independent_processes": True, **data})
+        rows.append({"case": case, "mode": mode, "frames": rx["frames"],
+                     "frame_drops": rx["frame_drops"], "deadline_misses": rx["deadline_misses"],
+                     "byte_difference": report["byte_difference"], "independent_processes": True,
+                     "independent_hosts": report.get("independent_hosts", False), **data})
     write_csv(results / "socket" / "summary.csv", rows)
     return rows
 
@@ -190,11 +204,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--artifacts", type=Path, required=True)
     p.add_argument("--results", type=Path, required=True)
-    p.add_argument("--replays", type=Path)
+    p.add_argument("--replays", type=Path, action="append")
     args = p.parse_args()
     points = curves(args.artifacts, args.results)
     timing = runtime(args.results)
-    dynamic = dynamics(args.replays or args.artifacts, args.results, points)
+    dynamic = dynamics(args.replays or [args.artifacts], args.results, points)
     socket = sockets(args.results)
     write_json(args.results / "manifests/available_evidence.json",
                {"rd_points": len(points), "runtime_runs": len(timing), "socket_sessions": len(socket),

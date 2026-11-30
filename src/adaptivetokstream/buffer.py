@@ -71,6 +71,7 @@ class UnitState:
     descriptor: UnitDescriptor
     bytes: ByteRanges
     decoded_stage: int = 0
+    prefix_ready_at: float = 0.0
     displayed_stage: int = 0
     reference_committed: bool = False
     display_frozen: bool = False
