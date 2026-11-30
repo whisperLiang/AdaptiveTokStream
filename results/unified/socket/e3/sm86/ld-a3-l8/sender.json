@@ -1,0 +1,375 @@
+{
+  "forward_application_bytes": 192011,
+  "reverse_application_bytes": 1576,
+  "forward_control_bytes": 3697,
+  "codec_payload_bytes": 187322,
+  "codec_container_bytes_at_sent_boundaries": 3392,
+  "data_framing_bytes": 992,
+  "forward_messages": 66,
+  "reverse_messages": 58,
+  "bidirectional_application_bytes": 193587,
+  "events": [
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0008037959923967719,
+      "unit": 0,
+      "offset": 0,
+      "end": 29438,
+      "selected_stage": 1,
+      "qp": 32,
+      "predicted_finish": 0.07948779599239678
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0018134949496015906,
+      "unit": 1,
+      "offset": 0,
+      "end": 9083,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 0.02621749494960159
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0022072430001571774,
+      "unit": 2,
+      "offset": 0,
+      "end": 1864,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 0.007360576333490511
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.002410462941043079,
+      "unit": 3,
+      "offset": 0,
+      "end": 3227,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 0.011198462941043078
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0026431139558553696,
+      "unit": 4,
+      "offset": 0,
+      "end": 2193,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 0.008673780622522036
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0028407589998096228,
+      "unit": 5,
+      "offset": 0,
+      "end": 4005,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 0.013703425666476289
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0030934109818190336,
+      "unit": 6,
+      "offset": 0,
+      "end": 1814,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 0.008113410981819034
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0032798759639263153,
+      "unit": 7,
+      "offset": 0,
+      "end": 4649,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 0.015859875963926313
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.051634532981552,
+      "unit": 8,
+      "offset": 0,
+      "end": 2586,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.069219424947567
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.1175497939111665,
+      "unit": 9,
+      "offset": 0,
+      "end": 5280,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.15088131936514
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.117993023013696,
+      "unit": 10,
+      "offset": 0,
+      "end": 2396,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.1412582288650976
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.1183661120012403,
+      "unit": 11,
+      "offset": 0,
+      "end": 5610,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.152849470142055
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.221389289945364,
+      "unit": 12,
+      "offset": 0,
+      "end": 2886,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.246948881543502
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.2217555509414524,
+      "unit": 13,
+      "offset": 0,
+      "end": 6112,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.260800410450317
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.2222443469800055,
+      "unit": 14,
+      "offset": 0,
+      "end": 3583,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.2507175256003924
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.3257598750060424,
+      "unit": 15,
+      "offset": 0,
+      "end": 6702,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.3723477171942053
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.326245873933658,
+      "unit": 16,
+      "offset": 0,
+      "end": 3747,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.3583374761595426
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.3266496749129146,
+      "unit": 17,
+      "offset": 0,
+      "end": 7005,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.3747239335845194
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.4264609219972044,
+      "unit": 18,
+      "offset": 0,
+      "end": 4225,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.462861748642064
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.4269003429217264,
+      "unit": 19,
+      "offset": 0,
+      "end": 7423,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.4796983034035835
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.4274422079324722,
+      "unit": 20,
+      "offset": 0,
+      "end": 4553,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.465524791893947
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.526580629986711,
+      "unit": 21,
+      "offset": 0,
+      "end": 7543,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.581120538407191
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.5270894329296425,
+      "unit": 22,
+      "offset": 0,
+      "end": 4729,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.566442172047874
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.527527060941793,
+      "unit": 23,
+      "offset": 0,
+      "end": 7680,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.5828063589125247
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.631785443983972,
+      "unit": 24,
+      "offset": 0,
+      "end": 4622,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.6713341072325036
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.6322144489968196,
+      "unit": 25,
+      "offset": 0,
+      "end": 7880,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.6891934915412277
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.632748638978228,
+      "unit": 26,
+      "offset": 0,
+      "end": 4700,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.6727146041251872
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.731897073914297,
+      "unit": 27,
+      "offset": 0,
+      "end": 7578,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.7871772290018004
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.732429987983778,
+      "unit": 28,
+      "offset": 0,
+      "end": 4580,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.7712922002466875
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.7328535129781812,
+      "unit": 29,
+      "offset": 0,
+      "end": 7340,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.786830309028909
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.8323561280267313,
+      "unit": 30,
+      "offset": 0,
+      "end": 4574,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.8710089112947506
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 3.8327741259709,
+      "unit": 31,
+      "offset": 0,
+      "end": 7715,
+      "selected_stage": 8,
+      "qp": 32,
+      "predicted_finish": 3.8882872128751513
+    }
+  ],
+  "effective_config": {
+    "codec": {
+      "backend": "adaptok",
+      "variant": null,
+      "layers": null,
+      "reference_stage": null,
+      "checkpoint": null,
+      "device": "cuda:0",
+      "tile_batch_size": 8
+    },
+    "network": {
+      "bandwidth_mbps": 250.0,
+      "initial_estimate_mbps": 3.0,
+      "rtt_ms": 0.2,
+      "jitter_ms": 0.0,
+      "ewma_alpha": 0.3,
+      "trace_path": null,
+      "swift_path": "/home/whisperliang/AdaptiveTokStream/third_party/swift"
+    },
+    "streaming": {
+      "mode": "vod",
+      "policy": "fixed",
+      "delay_ms": 3000,
+      "fixed_stage": null,
+      "qp": null,
+      "gop_frames": 129,
+      "feedback_ms": 100,
+      "max_units": 8,
+      "max_bytes": 33554432,
+      "horizon_ms": 500,
+      "shared_gpu": true
+    },
+    "seed": 42
+  },
+  "scheduler": {
+    "prefix_calls": 1812,
+    "prefix_ms": 178.110012,
+    "qp_calls": 0,
+    "qp_ms": 0.0
+  },
+  "elapsed_seconds": 4.04501939797774,
+  "pacing": "application-layer trace service over a persistent TCP connection"
+}

@@ -1,0 +1,95 @@
+{
+  "source_sha256": "4be4cd03c13b474f3ea88ff7ef57b411607119779fed176ff1cca719781f93d2",
+  "asset_cache_key": "459bf2d0ec7cbc2bf39ffb6e6946c1b79b53854bf94060905a3a9c8de6eebc2e",
+  "units_file_sha256": "7efaa49e555ad5e044815f805ed270f4ac513a8210f7bfe33a0aada6e8e590c6",
+  "hello_file_sha256": "ee56d560d4457015ff70cac705c787b778effd068179c4a07b99e4369b60b70d",
+  "units": [
+    {
+      "descriptor": {
+        "unit_id": 0,
+        "frame_ids": [
+          0
+        ],
+        "pts_us": [
+          0
+        ],
+        "width": 1920,
+        "height": 1080,
+        "codec": {
+          "backend": "native_ld",
+          "variant": "official",
+          "upstream_commit": "a1c1997c2117321d26ffbedcbe2d433d560904df",
+          "weights_sha256": [
+            "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+            "263172f25e04f3db6fd95487e1895df6f0fc2a5084e6e21d9016934fcdabc799"
+          ],
+          "bitstream_config": "dcvc-uf-nal-s0.15"
+        },
+        "prefixes": [
+          {
+            "stage": 1,
+            "end_offset": 29182,
+            "container_bytes": 12
+          }
+        ],
+        "qp": 32,
+        "reference_version": 0,
+        "reference_stage": 1,
+        "is_intra": true,
+        "dependency": null,
+        "_offsets": [
+          0,
+          29182
+        ]
+      },
+      "unit_message_hex": "0000001d5500000000000000000101200100000000ffffffff000071fe0000000c",
+      "offset": 0,
+      "bytes": 29182
+    },
+    {
+      "descriptor": {
+        "unit_id": 1,
+        "frame_ids": [
+          1
+        ],
+        "pts_us": [
+          33333
+        ],
+        "width": 1920,
+        "height": 1080,
+        "codec": {
+          "backend": "native_ld",
+          "variant": "official",
+          "upstream_commit": "a1c1997c2117321d26ffbedcbe2d433d560904df",
+          "weights_sha256": [
+            "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+            "263172f25e04f3db6fd95487e1895df6f0fc2a5084e6e21d9016934fcdabc799"
+          ],
+          "bitstream_config": "dcvc-uf-nal-s0.15"
+        },
+        "prefixes": [
+          {
+            "stage": 1,
+            "end_offset": 14674,
+            "container_bytes": 5
+          }
+        ],
+        "qp": 32,
+        "reference_version": 0,
+        "reference_stage": 1,
+        "is_intra": false,
+        "dependency": {
+          "unit_id": 0,
+          "version": 0
+        },
+        "_offsets": [
+          0,
+          14674
+        ]
+      },
+      "unit_message_hex": "0000001d5500000001000000010101200100000000000000000000395200000005",
+      "offset": 29182,
+      "bytes": 14674
+    }
+  ]
+}

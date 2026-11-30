@@ -1,0 +1,297 @@
+{
+  "video": "soapbox",
+  "delay_ms": 500,
+  "rtt_ms": 40,
+  "metric_scope": "complete displayed RGB PSNR",
+  "train_warmup": {
+    "video": "car-turn",
+    "qps": [
+      16,
+      32
+    ],
+    "units_per_qp": 2,
+    "outside_online_clock": true
+  },
+  "conditions": [
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "joint",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "dynamic"
+    },
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "joint",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "dynamic"
+    },
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "fixed",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "qp_only",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "prefix_only",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "joint",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "deadline_mpc",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "fixed",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "qp_only",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "prefix_only",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "joint",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "ld-a3-l8",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "deadline_mpc",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "joint",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "dynamic"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "joint",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "dynamic"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "fixed",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "qp_only",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "prefix_only",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "joint",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "deadline_mpc",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "fixed",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "qp_only",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "prefix_only",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "joint",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "hts-a3-l16",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "deadline_mpc",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "ablation"
+    },
+    {
+      "case": "native-ld",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "qp_only",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "dynamic"
+    },
+    {
+      "case": "native-ld",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "qp_only",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "dynamic"
+    },
+    {
+      "case": "native-hts",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "qp_only",
+      "trace": "stable",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "dynamic"
+    },
+    {
+      "case": "native-hts",
+      "video": "soapbox",
+      "mode": "live",
+      "policy": "qp_only",
+      "trace": "post_encode_drop",
+      "seed": 272026,
+      "delay_ms": 500,
+      "phase": "dynamic"
+    }
+  ]
+}

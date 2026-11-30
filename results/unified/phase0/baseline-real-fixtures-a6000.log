@@ -1,0 +1,12 @@
+Cloning into '/tmp/adaptivetokstream-e3.To5JfUvO/baseline'...
+done.
+HEAD is now at 4ba5675 Document private remote publication
+Submodule 'third_party/AdapTok' (https://github.com/VisionXLab/AdapTok.git) registered for path 'third_party/AdapTok'
+Submodule 'third_party/swift' (https://github.com/SINRG-Lab/swift.git) registered for path 'third_party/swift'
+Cloning into '/tmp/adaptivetokstream-e3.To5JfUvO/baseline/third_party/AdapTok'...
+Cloning into '/tmp/adaptivetokstream-e3.To5JfUvO/baseline/third_party/swift'...
+Submodule path 'third_party/AdapTok': checked out 'a72076cf6474f930a181aa78971de70d65289b49'
+Submodule path 'third_party/swift': checked out '622d125e0af04a45622312361a91ee79849d47c6'
+........................................................................ [ 71%]
+.............................                                            [100%]
+101 passed in 33.00s

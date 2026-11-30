@@ -1,0 +1,29 @@
+{
+  "core": {
+    "files": [
+      "src/adaptivetokstream/asset.py",
+      "src/adaptivetokstream/backends/contracts.py",
+      "src/adaptivetokstream/buffer.py",
+      "src/adaptivetokstream/config.py",
+      "src/adaptivetokstream/estimator.py",
+      "src/adaptivetokstream/media.py",
+      "src/adaptivetokstream/network.py",
+      "src/adaptivetokstream/playback.py",
+      "src/adaptivetokstream/protocol.py",
+      "src/adaptivetokstream/scheduler.py",
+      "src/adaptivetokstream/simulator.py",
+      "src/adaptivetokstream/socket_runtime.py",
+      "src/adaptivetokstream/streaming.py",
+      "src/adaptivetokstream/transport.py"
+    ],
+    "statement_count": 2382,
+    "covered_statements": 2237,
+    "percent": 93.91267842149455
+  },
+  "production": {
+    "num_statements": 3705,
+    "covered_lines": 3479,
+    "percent_covered": 93.90013495276654
+  },
+  "scope": "current CPU and byte-identical production files from cross-runtime CUDA runs, plus measured CLI"
+}

@@ -1,0 +1,313 @@
+{
+  "input_sha256": "476af009578a854e2868383698d62767744f3e30d77766de21837e9e36213320",
+  "weights": [
+    "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+    "263172f25e04f3db6fd95487e1895df6f0fc2a5084e6e21d9016934fcdabc799"
+  ],
+  "records": [
+    {
+      "unit": 0,
+      "frames": 1,
+      "qp": 16,
+      "intra": true,
+      "encode_ms": 499.4899380253628,
+      "decode_ms": 172.45346098206937,
+      "native_control": {
+        "encode_ms": 484.92522398009896,
+        "decode_ms": 80.54975501727313
+      },
+      "ipc_ms": 20.869679981842637,
+      "ipc_bytes": 12107,
+      "native_bytes": 11462,
+      "psnr": 30.316200256347656
+    },
+    {
+      "unit": 1,
+      "frames": 1,
+      "qp": 32,
+      "intra": false,
+      "encode_ms": 176.09481001272798,
+      "decode_ms": 92.98233105801046,
+      "native_control": {
+        "encode_ms": 196.55422307550907,
+        "decode_ms": 66.59591698553413
+      },
+      "ipc_ms": 20.440784050151706,
+      "ipc_bytes": 14076,
+      "native_bytes": 13394,
+      "psnr": 30.733930587768555
+    },
+    {
+      "unit": 2,
+      "frames": 1,
+      "qp": 48,
+      "intra": false,
+      "encode_ms": 12.377484003081918,
+      "decode_ms": 24.040675023570657,
+      "native_control": {
+        "encode_ms": 3.1196059426292777,
+        "decode_ms": 3.24309803545475
+      },
+      "ipc_ms": 20.25500894524157,
+      "ipc_bytes": 14070,
+      "native_bytes": 13388,
+      "psnr": 32.004276275634766
+    },
+    {
+      "unit": 3,
+      "frames": 1,
+      "qp": 63,
+      "intra": true,
+      "encode_ms": 16.361658927053213,
+      "decode_ms": 33.60192896798253,
+      "native_control": {
+        "encode_ms": 10.633622063323855,
+        "decode_ms": 12.436439981684089
+      },
+      "ipc_ms": 20.600585034117103,
+      "ipc_bytes": 137143,
+      "native_bytes": 136485,
+      "psnr": 40.3209228515625
+    },
+    {
+      "unit": 4,
+      "frames": 1,
+      "qp": 16,
+      "intra": false,
+      "encode_ms": 7.999042049050331,
+      "decode_ms": 23.740252014249563,
+      "native_control": {
+        "encode_ms": 3.278070013038814,
+        "decode_ms": 3.0053630471229553
+      },
+      "ipc_ms": 20.300211035646498,
+      "ipc_bytes": 6359,
+      "native_bytes": 5677,
+      "psnr": 28.11466407775879
+    },
+    {
+      "unit": 5,
+      "frames": 1,
+      "qp": 32,
+      "intra": false,
+      "encode_ms": 8.449736051261425,
+      "decode_ms": 24.410134996287525,
+      "native_control": {
+        "encode_ms": 2.633300027810037,
+        "decode_ms": 3.7924640346318483
+      },
+      "ipc_ms": 20.129693089984357,
+      "ipc_bytes": 5542,
+      "native_bytes": 4860,
+      "psnr": 28.999019622802734
+    },
+    {
+      "unit": 6,
+      "frames": 1,
+      "qp": 48,
+      "intra": false,
+      "encode_ms": 8.211440988816321,
+      "decode_ms": 23.97646103054285,
+      "native_control": {
+        "encode_ms": 2.755171968601644,
+        "decode_ms": 3.37010296061635
+      },
+      "ipc_ms": 20.101653994061053,
+      "ipc_bytes": 20020,
+      "native_bytes": 19338,
+      "psnr": 31.807796478271484
+    },
+    {
+      "unit": 7,
+      "frames": 1,
+      "qp": 63,
+      "intra": false,
+      "encode_ms": 8.597090025432408,
+      "decode_ms": 24.327383027411997,
+      "native_control": {
+        "encode_ms": 2.701296005398035,
+        "decode_ms": 3.710124990902841
+      },
+      "ipc_ms": 20.136461011134088,
+      "ipc_bytes": 37281,
+      "native_bytes": 36599,
+      "psnr": 33.50967788696289
+    },
+    {
+      "unit": 8,
+      "frames": 1,
+      "qp": 16,
+      "intra": false,
+      "encode_ms": 7.31560296844691,
+      "decode_ms": 23.741974029690027,
+      "native_control": {
+        "encode_ms": 2.6045480044558644,
+        "decode_ms": 2.71735608112067
+      },
+      "ipc_ms": 20.475227967835963,
+      "ipc_bytes": 3695,
+      "native_bytes": 3013,
+      "psnr": 29.326221466064453
+    },
+    {
+      "unit": 9,
+      "frames": 1,
+      "qp": 32,
+      "intra": false,
+      "encode_ms": 7.74134008679539,
+      "decode_ms": 23.283825954422355,
+      "native_control": {
+        "encode_ms": 2.6040669763460755,
+        "decode_ms": 2.8081811033189297
+      },
+      "ipc_ms": 20.08011087309569,
+      "ipc_bytes": 4729,
+      "native_bytes": 4047,
+      "psnr": 29.610355377197266
+    },
+    {
+      "unit": 10,
+      "frames": 1,
+      "qp": 48,
+      "intra": false,
+      "encode_ms": 7.1861520409584045,
+      "decode_ms": 24.09266505856067,
+      "native_control": {
+        "encode_ms": 2.626865985803306,
+        "decode_ms": 3.2056670170277357
+      },
+      "ipc_ms": 20.301465061493218,
+      "ipc_bytes": 20136,
+      "native_bytes": 19453,
+      "psnr": 31.66619873046875
+    },
+    {
+      "unit": 11,
+      "frames": 1,
+      "qp": 63,
+      "intra": false,
+      "encode_ms": 12.034268002025783,
+      "decode_ms": 24.216832942329347,
+      "native_control": {
+        "encode_ms": 2.5992919690907,
+        "decode_ms": 3.5286099882796407
+      },
+      "ipc_ms": 20.12992196250707,
+      "ipc_bytes": 34564,
+      "native_bytes": 33881,
+      "psnr": 34.080204010009766
+    },
+    {
+      "unit": 12,
+      "frames": 1,
+      "qp": 16,
+      "intra": false,
+      "encode_ms": 11.930427979677916,
+      "decode_ms": 23.39459490031004,
+      "native_control": {
+        "encode_ms": 2.6075340574607253,
+        "decode_ms": 2.7463670121505857
+      },
+      "ipc_ms": 20.15291980933398,
+      "ipc_bytes": 3967,
+      "native_bytes": 3284,
+      "psnr": 29.3546085357666
+    },
+    {
+      "unit": 13,
+      "frames": 1,
+      "qp": 32,
+      "intra": false,
+      "encode_ms": 12.095956946723163,
+      "decode_ms": 23.304024012759328,
+      "native_control": {
+        "encode_ms": 2.58174492046237,
+        "decode_ms": 2.843022928573191
+      },
+      "ipc_ms": 20.034403074532747,
+      "ipc_bytes": 4972,
+      "native_bytes": 4289,
+      "psnr": 29.31999397277832
+    },
+    {
+      "unit": 14,
+      "frames": 1,
+      "qp": 48,
+      "intra": false,
+      "encode_ms": 7.164000067859888,
+      "decode_ms": 24.086385034024715,
+      "native_control": {
+        "encode_ms": 2.6000809157267213,
+        "decode_ms": 3.3978730207309127
+      },
+      "ipc_ms": 20.183123066090047,
+      "ipc_bytes": 20200,
+      "native_bytes": 19517,
+      "psnr": 31.811538696289062
+    },
+    {
+      "unit": 15,
+      "frames": 1,
+      "qp": 63,
+      "intra": false,
+      "encode_ms": 8.353980956599116,
+      "decode_ms": 24.322633049450815,
+      "native_control": {
+        "encode_ms": 2.5872100377455354,
+        "decode_ms": 3.641190007328987
+      },
+      "ipc_ms": 20.176935009658337,
+      "ipc_bytes": 36054,
+      "native_bytes": 35371,
+      "psnr": 33.56108093261719
+    },
+    {
+      "unit": 16,
+      "frames": 1,
+      "qp": 16,
+      "intra": false,
+      "encode_ms": 7.80013098847121,
+      "decode_ms": 23.382273968309164,
+      "native_control": {
+        "encode_ms": 2.598738996312022,
+        "decode_ms": 2.809548983350396
+      },
+      "ipc_ms": 20.08915599435568,
+      "ipc_bytes": 4868,
+      "native_bytes": 4185,
+      "psnr": 28.427562713623047
+    },
+    {
+      "unit": 17,
+      "frames": 1,
+      "qp": 32,
+      "intra": false,
+      "encode_ms": 10.131632909178734,
+      "decode_ms": 24.60935607086867,
+      "native_control": {
+        "encode_ms": 2.5864519411697984,
+        "decode_ms": 3.9173989789560437
+      },
+      "ipc_ms": 20.24172304663807,
+      "ipc_bytes": 5562,
+      "native_bytes": 4879,
+      "psnr": 28.79399871826172
+    },
+    {
+      "unit": 18,
+      "frames": 1,
+      "qp": 48,
+      "intra": false,
+      "encode_ms": 8.174623944796622,
+      "decode_ms": 24.033710011281073,
+      "native_control": {
+        "encode_ms": 2.6308130472898483,
+        "decode_ms": 3.357194014824927
+      },
+      "ipc_ms": 20.17999009694904,
+      "ipc_bytes": 21794,
+      "native_bytes": 21111,
+      "psnr": 31.915197372436523
+    }
+  ]
+}

@@ -1,0 +1,169 @@
+{
+  "forward_application_bytes": 676526,
+  "reverse_application_bytes": 647,
+  "forward_control_bytes": 1904,
+  "codec_payload_bytes": 674250,
+  "codec_container_bytes_at_sent_boundaries": 330,
+  "data_framing_bytes": 372,
+  "forward_messages": 20,
+  "reverse_messages": 21,
+  "bidirectional_application_bytes": 677173,
+  "events": [
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0025373889366164804,
+      "unit": 0,
+      "offset": 0,
+      "end": 65536,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.30246938893661646
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.004705575993284583,
+      "unit": 0,
+      "offset": 65536,
+      "end": 112375,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.12979224265995123
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.006351322983391583,
+      "unit": 16,
+      "offset": 0,
+      "end": 65536,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.30628332298339156
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.00855994294397533,
+      "unit": 16,
+      "offset": 65536,
+      "end": 112375,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.13364660961064198
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.010256916983053088,
+      "unit": 32,
+      "offset": 0,
+      "end": 65536,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.31018891698305306
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.012453777017071843,
+      "unit": 32,
+      "offset": 65536,
+      "end": 112375,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.1375404436837385
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.014086231007240713,
+      "unit": 48,
+      "offset": 0,
+      "end": 65536,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.3140182310072407
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.016305488999933004,
+      "unit": 48,
+      "offset": 65536,
+      "end": 112375,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.14139215566659966
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0180298809427768,
+      "unit": 64,
+      "offset": 0,
+      "end": 65536,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.3179618809427768
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.020260886987671256,
+      "unit": 64,
+      "offset": 65536,
+      "end": 112375,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.1453475536543379
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.02199405897408724,
+      "unit": 80,
+      "offset": 0,
+      "end": 65536,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.3219260589740872
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.024231428978964686,
+      "unit": 80,
+      "offset": 65536,
+      "end": 112375,
+      "selected_stage": 5,
+      "qp": null,
+      "predicted_finish": 0.14931809564563134
+    }
+  ],
+  "effective_config": {
+    "codec": {
+      "backend": "adaptok",
+      "variant": null,
+      "layers": null,
+      "reference_stage": null,
+      "checkpoint": null,
+      "device": "cuda:0",
+      "tile_batch_size": 8
+    },
+    "network": {
+      "bandwidth_mbps": 250.0,
+      "initial_estimate_mbps": 3.0,
+      "rtt_ms": 0.2,
+      "jitter_ms": 0.0,
+      "ewma_alpha": 0.3,
+      "trace_path": null,
+      "swift_path": "/home/whisperliang/AdaptiveTokStream/third_party/swift"
+    },
+    "streaming": {
+      "mode": "vod",
+      "policy": "fixed",
+      "delay_ms": 25000,
+      "fixed_stage": 5,
+      "qp": null,
+      "gop_frames": 129,
+      "feedback_ms": 100,
+      "max_units": 8,
+      "max_bytes": 33554432,
+      "horizon_ms": 500,
+      "shared_gpu": true
+    },
+    "seed": 42
+  },
+  "elapsed_seconds": 29.686441979021765,
+  "pacing": "application-layer trace service over a persistent TCP connection"
+}

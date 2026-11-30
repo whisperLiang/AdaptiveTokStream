@@ -1,0 +1,38 @@
+.........F.............................s................................ [ 72%]
+.........................s..                                             [100%]
+=================================== FAILURES ===================================
+____________________ test_mismatched_native_layout_rejected ____________________
+
+    @pytest.mark.model
+    def test_mismatched_native_layout_rejected():
+        with pytest.raises(ValueError, match="native"):
+>           AdapTokBackend(
+                ROOT / "third_party/AdapTok",
+                ROOT / "artifacts/weights/AdapTok",
+                native_tokens_per_block=256,
+            )
+
+tests/test_codec.py:122:
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <adaptivetokstream.codec.AdapTokBackend object at 0x70493c087c10>
+upstream_path = PosixPath('/home/whisperliang/AdaptiveTokStream/third_party/AdapTok')
+weights = PosixPath('/home/whisperliang/AdaptiveTokStream/artifacts/weights/AdapTok')
+device = 'cuda:0', native_tokens_per_block = 256
+
+    def __init__(self, upstream_path, weights, device="cuda:0", native_tokens_per_block=256):
+        self.weights = Path(weights).resolve()
+        config_path = self.weights / "config.json"
+        weight_path = self.weights / "model.safetensors"
+        if not config_path.is_file() or not weight_path.is_file():
+>           raise FileNotFoundError(
+                f"Missing AdapTok config.json/model.safetensors at {self.weights}. "
+                "Run scripts/fetch_weights.py; never use random weights."
+            )
+E           FileNotFoundError: Missing AdapTok config.json/model.safetensors at /home/whisperliang/AdaptiveTokStream/artifacts/weights/AdapTok. Run scripts/fetch_weights.py; never use random weights.
+
+src/adaptivetokstream/codec.py:39: FileNotFoundError
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_offline_pipeline.py:20: real source video unavailable; supply source from README
+SKIPPED [1] tests/test_socket_e2e.py:21: prepare/encode/profile real sample video first; see README
+1 failed, 97 passed, 2 skipped, 1 deselected in 9.40s

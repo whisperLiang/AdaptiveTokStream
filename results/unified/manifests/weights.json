@@ -1,0 +1,74 @@
+{
+  "codec_weights": {
+    "adaptok-s128": [
+      "be5432949a87dee253c86f7ccb87bb5370b435ed180f8cda546b09d6a63c8cdd"
+    ],
+    "adaptok-s96": [
+      "be5432949a87dee253c86f7ccb87bb5370b435ed180f8cda546b09d6a63c8cdd"
+    ],
+    "native_hts": [
+      "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+      "565607d84943ee79072a5760d34a200d5724b4bb72c6bc24bfab41e8ae4f5f47"
+    ],
+    "native_ld": [
+      "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+      "263172f25e04f3db6fd95487e1895df6f0fc2a5084e6e21d9016934fcdabc799"
+    ],
+    "pht_hts-a3-l16": [
+      "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+      "060eabd98d5bcbb55571343bef3838155b4af857136c22bb8b39ee93ba0c5ed8"
+    ],
+    "pht_hts-a3-l8": [
+      "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+      "060eabd98d5bcbb55571343bef3838155b4af857136c22bb8b39ee93ba0c5ed8"
+    ],
+    "pht_hts-a4-l8": [
+      "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+      "0f46a13c77f6b8ef29cc4b7a0e0e5d75df92af5062eacd91cfb506cf59c49c8b"
+    ],
+    "pht_ld-a3-l16": [
+      "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+      "311e88b80d98b6b35bc8673c9ad2803c6c1a032f1c0be2c719ba73bbdbfbae06"
+    ],
+    "pht_ld-a3-l8": [
+      "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+      "311e88b80d98b6b35bc8673c9ad2803c6c1a032f1c0be2c719ba73bbdbfbae06"
+    ],
+    "pht_ld-a4-l8": [
+      "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+      "f825520985f8fa529f8f676abbe057bddcf9bfc965348235ad6eb344a288309a"
+    ]
+  },
+  "metric_packages": {
+    "lpips": "0.1.4",
+    "DISTS-pytorch": "0.1",
+    "torchvision": "0.24.1+cu130"
+  },
+  "perceptual_weights": {
+    "lpips_alex_linear": {
+      "file": "alex.pth",
+      "sha256": "df73285e35b22355a2df87cdb6b70b343713b667eddbda73e1977e0c860835c0",
+      "bytes": 6009
+    },
+    "dists_calibration": {
+      "file": "weights.pt",
+      "sha256": "f5e65c96230b7f6ca995691647d482237e4cab8a50c5c4a5784f219ef0748218",
+      "bytes": 12288
+    },
+    "alexnet_imagenet": {
+      "file": "alexnet-owt-7be5be79.pth",
+      "sha256": "7be5be791159472b1fbf3c69796f7cb30dca7ad8466c2df70058c37116cdee02",
+      "bytes": 244408911
+    },
+    "vgg16_imagenet": {
+      "file": "vgg16-397923af.pth",
+      "sha256": "397923af8e79cdbb6a7127f12361acd7a2f83e06b05044ddf496e83de57a5bf0",
+      "bytes": 553433881
+    }
+  },
+  "adaptok_official": {
+    "revision": "c514b22615a140c06f4c9792e93cbef9e5c79f32",
+    "config_json_sha256": "7ebf3ed0bb451b39424a2c89154da95f542ce12559175061ef94702e7e01bc4c",
+    "model_safetensors_sha256": "be5432949a87dee253c86f7ccb87bb5370b435ed180f8cda546b09d6a63c8cdd"
+  }
+}

@@ -1,0 +1,224 @@
+{
+  "source_sha256": "4be4cd03c13b474f3ea88ff7ef57b411607119779fed176ff1cca719781f93d2",
+  "asset_cache_key": "e83017f207ae193e291148af2fa576eea9057f8e6443a74fb469bfcd2bf01cb9",
+  "units_file_sha256": "54b823fafc6bc98f6e8dde0cf0f53df60c24440adfcc7faf4eee97bcf0654daa",
+  "hello_file_sha256": "5051e552be7744f6de34791f6338a0c2b8e3e27b129e597ca2e3320b624aeaa4",
+  "units": [
+    {
+      "descriptor": {
+        "unit_id": 0,
+        "frame_ids": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "pts_us": [
+          0,
+          33333,
+          66667,
+          100000,
+          133333,
+          166667,
+          200000,
+          233333,
+          266667,
+          300000,
+          333333,
+          366667,
+          400000,
+          433333,
+          466667,
+          500000
+        ],
+        "width": 1920,
+        "height": 1080,
+        "codec": {
+          "backend": "adaptok",
+          "variant": "s128",
+          "upstream_commit": "a1c1997c2117321d26ffbedcbe2d433d560904df",
+          "weights_sha256": [
+            "7ebf3ed0bb451b39424a2c89154da95f542ce12559175061ef94702e7e01bc4c",
+            "be5432949a87dee253c86f7ccb87bb5370b435ed180f8cda546b09d6a63c8cdd"
+          ],
+          "bitstream_config": "adap-v1-layer-major"
+        },
+        "prefixes": [
+          {
+            "stage": 1,
+            "end_offset": 7043,
+            "container_bytes": 23
+          },
+          {
+            "stage": 2,
+            "end_offset": 14071,
+            "container_bytes": 31
+          },
+          {
+            "stage": 3,
+            "end_offset": 28119,
+            "container_bytes": 39
+          },
+          {
+            "stage": 4,
+            "end_offset": 56207,
+            "container_bytes": 47
+          },
+          {
+            "stage": 5,
+            "end_offset": 112375,
+            "container_bytes": 55
+          },
+          {
+            "stage": 6,
+            "end_offset": 224703,
+            "container_bytes": 63
+          },
+          {
+            "stage": 7,
+            "end_offset": 449351,
+            "container_bytes": 71
+          }
+        ],
+        "qp": null,
+        "reference_version": null,
+        "reference_stage": 0,
+        "is_intra": true,
+        "dependency": null,
+        "_offsets": [
+          0,
+          7043,
+          14071,
+          28119,
+          56207,
+          112375,
+          224703,
+          449351
+        ]
+      },
+      "unit_message_hex": "0000004d5500000000000000001007ff00ffffffffffffffff00001b8300000017000036f70000001f00006dd7000000270000db8f0000002f0001b6f70000003700036dbf0000003f0006db4700000047",
+      "offset": 0,
+      "bytes": 449351
+    },
+    {
+      "descriptor": {
+        "unit_id": 16,
+        "frame_ids": [
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31
+        ],
+        "pts_us": [
+          533333,
+          566667,
+          600000,
+          633333,
+          666667,
+          700000,
+          733333,
+          766667,
+          800000,
+          833333,
+          866667,
+          900000,
+          933333,
+          966667,
+          1000000,
+          1033333
+        ],
+        "width": 1920,
+        "height": 1080,
+        "codec": {
+          "backend": "adaptok",
+          "variant": "s128",
+          "upstream_commit": "a1c1997c2117321d26ffbedcbe2d433d560904df",
+          "weights_sha256": [
+            "7ebf3ed0bb451b39424a2c89154da95f542ce12559175061ef94702e7e01bc4c",
+            "be5432949a87dee253c86f7ccb87bb5370b435ed180f8cda546b09d6a63c8cdd"
+          ],
+          "bitstream_config": "adap-v1-layer-major"
+        },
+        "prefixes": [
+          {
+            "stage": 1,
+            "end_offset": 7043,
+            "container_bytes": 23
+          },
+          {
+            "stage": 2,
+            "end_offset": 14071,
+            "container_bytes": 31
+          },
+          {
+            "stage": 3,
+            "end_offset": 28119,
+            "container_bytes": 39
+          },
+          {
+            "stage": 4,
+            "end_offset": 56207,
+            "container_bytes": 47
+          },
+          {
+            "stage": 5,
+            "end_offset": 112375,
+            "container_bytes": 55
+          },
+          {
+            "stage": 6,
+            "end_offset": 224703,
+            "container_bytes": 63
+          },
+          {
+            "stage": 7,
+            "end_offset": 449351,
+            "container_bytes": 71
+          }
+        ],
+        "qp": null,
+        "reference_version": null,
+        "reference_stage": 0,
+        "is_intra": true,
+        "dependency": null,
+        "_offsets": [
+          0,
+          7043,
+          14071,
+          28119,
+          56207,
+          112375,
+          224703,
+          449351
+        ]
+      },
+      "unit_message_hex": "0000004d5500000010000000101007ff00ffffffffffffffff00001b8300000017000036f70000001f00006dd7000000270000db8f0000002f0001b6f70000003700036dbf0000003f0006db4700000047",
+      "offset": 449351,
+      "bytes": 449351
+    }
+  ]
+}

@@ -1,0 +1,228 @@
+{
+  "frames": 96,
+  "aggregation_ms": 100,
+  "legacy_reverse_application_bytes": 43580,
+  "compact_serialized_bytes": 1997,
+  "reduction_percent": 95.41762276273519,
+  "eos_bytes": 5,
+  "intervals": [
+    {
+      "bucket": 0,
+      "events": 6,
+      "ack_bytes": 45,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 1,
+      "events": 1,
+      "ack_bytes": 15,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 2,
+      "events": 1,
+      "ack_bytes": 15,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 3,
+      "events": 1,
+      "ack_bytes": 15,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 4,
+      "events": 2,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 10,
+      "events": 1,
+      "ack_bytes": 0,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 11,
+      "events": 1,
+      "ack_bytes": 0,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 12,
+      "events": 1,
+      "ack_bytes": 0,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 14,
+      "events": 1,
+      "ack_bytes": 0,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 16,
+      "events": 1,
+      "ack_bytes": 15,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 17,
+      "events": 2,
+      "ack_bytes": 15,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 18,
+      "events": 5,
+      "ack_bytes": 45,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 19,
+      "events": 4,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 20,
+      "events": 4,
+      "ack_bytes": 35,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 21,
+      "events": 3,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 22,
+      "events": 1,
+      "ack_bytes": 15,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 23,
+      "events": 4,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 24,
+      "events": 4,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 25,
+      "events": 3,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 26,
+      "events": 1,
+      "ack_bytes": 15,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 27,
+      "events": 3,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 28,
+      "events": 3,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 29,
+      "events": 4,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 30,
+      "events": 2,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 31,
+      "events": 3,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 32,
+      "events": 3,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 33,
+      "events": 3,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 34,
+      "events": 2,
+      "ack_bytes": 15,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 35,
+      "events": 3,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 36,
+      "events": 3,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 37,
+      "events": 3,
+      "ack_bytes": 25,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 38,
+      "events": 1,
+      "ack_bytes": 15,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 39,
+      "events": 1,
+      "ack_bytes": 0,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 40,
+      "events": 1,
+      "ack_bytes": 0,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 41,
+      "events": 1,
+      "ack_bytes": 0,
+      "status_bytes": 37
+    },
+    {
+      "bucket": 43,
+      "events": 1,
+      "ack_bytes": 0,
+      "status_bytes": 37
+    }
+  ],
+  "scope": "historical control event replay, same timed events and prior block IDs",
+  "input_sha256": "357206e28d564148959d6ad78a9574d3e9fe861cbc2c40ee2afadd2af48fa6d5"
+}

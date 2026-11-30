@@ -1,0 +1,375 @@
+{
+  "forward_application_bytes": 74764,
+  "reverse_application_bytes": 564,
+  "recovery_messages": 1,
+  "receiver": {
+    "mode": "live",
+    "stall_seconds": 0.0,
+    "freeze_seconds": 0.06666633333333333,
+    "deadline_misses": 2,
+    "frame_drops": 2,
+    "frames": 5,
+    "playback": [
+      {
+        "frame": 0,
+        "pts_us": 966667,
+        "nominal": 2.2,
+        "deadline": 2.2,
+        "displayed_at": 2.2000816649524495,
+        "displayed_from": 0,
+        "unit_id": 0,
+        "stage": 1,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 1,
+        "pts_us": 1000000,
+        "nominal": 2.233333,
+        "deadline": 2.233333,
+        "displayed_at": 2.329775194055401,
+        "displayed_from": 1,
+        "unit_id": 1,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 2,
+        "pts_us": 1033333,
+        "nominal": 2.2666660000000003,
+        "deadline": 2.2666660000000003,
+        "displayed_at": 2.329775194055401,
+        "displayed_from": 2,
+        "unit_id": 2,
+        "stage": 1,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 3,
+        "pts_us": 1066667,
+        "nominal": 2.3000000000000003,
+        "deadline": 2.3000000000000003,
+        "displayed_at": 2.329775194055401,
+        "displayed_from": 2,
+        "unit_id": 3,
+        "stage": 0,
+        "missed": true,
+        "freeze_seconds": 0.033333
+      },
+      {
+        "frame": 4,
+        "pts_us": 1100000,
+        "nominal": 2.333333,
+        "deadline": 2.333333,
+        "displayed_at": 2.4129996720002964,
+        "displayed_from": 2,
+        "unit_id": null,
+        "stage": 0,
+        "missed": true,
+        "freeze_seconds": 0.03333333333333333
+      }
+    ],
+    "events": [
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.01931804104242474,
+        "unit": 0,
+        "offset": 0,
+        "payload_bytes": 29411,
+        "received_offset": 29411,
+        "stage": 1,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.019436020054854453,
+        "unit": 0,
+        "stage": 1,
+        "render": true,
+        "decode_queue_ms": 0.1179790124297142
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 0.54808190301992,
+        "unit": 0,
+        "stage": 1,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.54808190301992,
+        "unit": 0,
+        "stage": 1,
+        "decode_ms": 527.9027660144493,
+        "entropy_ms": 500.44183002319187,
+        "reconstruction_ms": 27.46093599125743,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.5868285540491343,
+        "unit": 1,
+        "offset": 0,
+        "payload_bytes": 4546,
+        "received_offset": 4546,
+        "stage": 1,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.5869084929581732,
+        "unit": 1,
+        "stage": 1,
+        "render": true,
+        "decode_queue_ms": 0.07993890903890133
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.7327773659490049,
+        "unit": 1,
+        "stage": 1,
+        "decode_ms": 145.69301099982113,
+        "entropy_ms": 48.76217199489474,
+        "reconstruction_ms": 96.93083900492638,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.8664955530548468,
+        "unit": 1,
+        "offset": 4546,
+        "payload_bytes": 4097,
+        "received_offset": 8643,
+        "stage": 5,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.8665804549818859,
+        "unit": 1,
+        "stage": 5,
+        "render": true,
+        "decode_queue_ms": 0.08490192703902721
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 0.8754570690216497,
+        "unit": 1,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.8754570690216497,
+        "unit": 1,
+        "stage": 5,
+        "decode_ms": 8.749373024329543,
+        "entropy_ms": 7.65719695482403,
+        "reconstruction_ms": 1.0921760695055127,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.9072685709688812,
+        "unit": 1,
+        "offset": 8643,
+        "payload_bytes": 535,
+        "received_offset": 9178,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.9073268390493467,
+        "unit": 1,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 0.058268080465495586
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.9108897539554164,
+        "unit": 1,
+        "stage": 8,
+        "decode_ms": 3.4604440443217754,
+        "entropy_ms": 2.2563060047104955,
+        "reconstruction_ms": 1.20413803961128,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.9703189639840275,
+        "unit": 2,
+        "offset": 0,
+        "payload_bytes": 1117,
+        "received_offset": 1117,
+        "stage": 1,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.9703733150381595,
+        "unit": 2,
+        "stage": 1,
+        "render": true,
+        "decode_queue_ms": 0.05435105413198471
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.9726461609825492,
+        "unit": 3,
+        "offset": 0,
+        "payload_bytes": 3260,
+        "received_offset": 3260,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.9833768520038575,
+        "unit": 2,
+        "stage": 1,
+        "decode_ms": 12.892614933662117,
+        "entropy_ms": 11.685373960062861,
+        "reconstruction_ms": 1.207240973599255,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 2.2000816649524495,
+        "frame": 0,
+        "stage": 1,
+        "deadline": 2.2,
+        "displayed_from": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 2.329775194055401,
+        "frame": 1,
+        "stage": 8,
+        "deadline": 2.233333,
+        "displayed_from": 1
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 2.329775194055401,
+        "frame": 2,
+        "stage": 1,
+        "deadline": 2.2666660000000003,
+        "displayed_from": 2
+      },
+      {
+        "kind": "REFERENCE_RECOVERY",
+        "time": 2.329775194055401,
+        "missing": 2
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 2.329775194055401,
+        "frame": 3,
+        "stage": 0,
+        "deadline": 2.3000000000000003,
+        "displayed_from": 2
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 2.4129996720002964,
+        "frame": 4,
+        "stage": 0,
+        "deadline": 2.333333,
+        "displayed_from": 2
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 2.4606704469770193,
+        "unit": 4,
+        "offset": 0,
+        "payload_bytes": 29992,
+        "received_offset": 29992,
+        "stage": 1,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 2.4607810280285776,
+        "unit": 4,
+        "stage": 1,
+        "render": false,
+        "decode_queue_ms": 0.11058105155825615
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 2.471712084952742,
+        "unit": 4,
+        "stage": 1,
+        "version": 1
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 2.471712084952742,
+        "unit": 4,
+        "stage": 1,
+        "decode_ms": 10.592370992526412,
+        "entropy_ms": 6.6628080094233155,
+        "reconstruction_ms": 3.9295629831030965,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 2.503383310046047,
+        "unit": 1,
+        "offset": 8643,
+        "payload_bytes": 535,
+        "received_offset": 0,
+        "stage": 0,
+        "late_bytes": 535
+      }
+    ],
+    "unique_payload_bytes": 72958,
+    "codec_container_bytes_at_received_boundaries": 356,
+    "duplicate_payload_bytes": 0,
+    "late_enhancement_bytes": 535,
+    "forward_application_bytes": 74764,
+    "reverse_application_bytes": 564,
+    "forward_control_bytes": 1023,
+    "codec_payload_bytes": 73493,
+    "codec_container_bytes_at_sent_boundaries": 0,
+    "data_framing_bytes": 248,
+    "forward_messages": 15,
+    "reverse_messages": 22,
+    "bidirectional_application_bytes": 75328,
+    "model_load_ms": 3094.4051980040967,
+    "clock": "receiver monotonic since negotiated HELLO",
+    "elapsed_seconds": 2.525527960038744,
+    "peak_receive_reserved_bytes": 43645,
+    "decoder_source_pixel_reads": 0,
+    "sender_token_reads": 0,
+    "sender_reference_tensor_reads": 0
+  },
+  "confirmed_reference_ids": [
+    0,
+    1,
+    4
+  ],
+  "sender_plan": "base, exact reference, enhancement, missing reference, independent refresh, late enhancement"
+}

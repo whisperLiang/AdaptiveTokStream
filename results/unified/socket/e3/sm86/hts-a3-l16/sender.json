@@ -1,0 +1,105 @@
+{
+  "forward_application_bytes": 156740,
+  "reverse_application_bytes": 728,
+  "forward_control_bytes": 1553,
+  "codec_payload_bytes": 155032,
+  "codec_container_bytes_at_sent_boundaries": 732,
+  "data_framing_bytes": 155,
+  "forward_messages": 12,
+  "reverse_messages": 26,
+  "bidirectional_application_bytes": 157468,
+  "events": [
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.000766281969845295,
+      "unit": 0,
+      "offset": 0,
+      "end": 29438,
+      "selected_stage": 1,
+      "qp": 32,
+      "predicted_finish": 0.0794502819698453
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0017823699163272977,
+      "unit": 1,
+      "offset": 0,
+      "end": 29604,
+      "selected_stage": 16,
+      "qp": 32,
+      "predicted_finish": 0.08090903658299396
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0028525779489427805,
+      "unit": 9,
+      "offset": 0,
+      "end": 30604,
+      "selected_stage": 16,
+      "qp": 32,
+      "predicted_finish": 0.08464591128227612
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.004025819944217801,
+      "unit": 17,
+      "offset": 0,
+      "end": 33379,
+      "selected_stage": 16,
+      "qp": 32,
+      "predicted_finish": 0.09321915327755113
+    },
+    {
+      "kind": "PACKET_ENQUEUED",
+      "time": 0.0052604039665311575,
+      "unit": 25,
+      "offset": 0,
+      "end": 32007,
+      "selected_stage": 16,
+      "qp": 32,
+      "predicted_finish": 0.09079507063319783
+    }
+  ],
+  "effective_config": {
+    "codec": {
+      "backend": "adaptok",
+      "variant": null,
+      "layers": null,
+      "reference_stage": null,
+      "checkpoint": null,
+      "device": "cuda:0",
+      "tile_batch_size": 8
+    },
+    "network": {
+      "bandwidth_mbps": 250.0,
+      "initial_estimate_mbps": 3.0,
+      "rtt_ms": 0.2,
+      "jitter_ms": 0.0,
+      "ewma_alpha": 0.3,
+      "trace_path": null,
+      "swift_path": "/home/whisperliang/AdaptiveTokStream/third_party/swift"
+    },
+    "streaming": {
+      "mode": "vod",
+      "policy": "fixed",
+      "delay_ms": 3000,
+      "fixed_stage": null,
+      "qp": null,
+      "gop_frames": 129,
+      "feedback_ms": 100,
+      "max_units": 8,
+      "max_bytes": 33554432,
+      "horizon_ms": 500,
+      "shared_gpu": true
+    },
+    "seed": 42
+  },
+  "scheduler": {
+    "prefix_calls": 6,
+    "prefix_ms": 0.329124,
+    "qp_calls": 0,
+    "qp_ms": 0.0
+  },
+  "elapsed_seconds": 4.045182447996922,
+  "pacing": "application-layer trace service over a persistent TCP connection"
+}

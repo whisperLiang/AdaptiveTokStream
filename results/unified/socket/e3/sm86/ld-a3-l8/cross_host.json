@@ -1,0 +1,2300 @@
+{
+  "case": "ld-a3-l8",
+  "mode": "vod",
+  "source": "car-turn",
+  "independent_hosts": true,
+  "clock": "independent endpoint clocks since HELLO",
+  "sender_host": "H100 workstation, transport only",
+  "preencode": "A6000, completed offline",
+  "receiver_host": "A6000 workstation",
+  "byte_difference": 0,
+  "sender": {
+    "forward_application_bytes": 192011,
+    "reverse_application_bytes": 1576,
+    "forward_control_bytes": 3697,
+    "codec_payload_bytes": 187322,
+    "codec_container_bytes_at_sent_boundaries": 3392,
+    "data_framing_bytes": 992,
+    "forward_messages": 66,
+    "reverse_messages": 58,
+    "bidirectional_application_bytes": 193587,
+    "events": [
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 0.0008037959923967719,
+        "unit": 0,
+        "offset": 0,
+        "end": 29438,
+        "selected_stage": 1,
+        "qp": 32,
+        "predicted_finish": 0.07948779599239678
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 0.0018134949496015906,
+        "unit": 1,
+        "offset": 0,
+        "end": 9083,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 0.02621749494960159
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 0.0022072430001571774,
+        "unit": 2,
+        "offset": 0,
+        "end": 1864,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 0.007360576333490511
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 0.002410462941043079,
+        "unit": 3,
+        "offset": 0,
+        "end": 3227,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 0.011198462941043078
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 0.0026431139558553696,
+        "unit": 4,
+        "offset": 0,
+        "end": 2193,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 0.008673780622522036
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 0.0028407589998096228,
+        "unit": 5,
+        "offset": 0,
+        "end": 4005,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 0.013703425666476289
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 0.0030934109818190336,
+        "unit": 6,
+        "offset": 0,
+        "end": 1814,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 0.008113410981819034
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 0.0032798759639263153,
+        "unit": 7,
+        "offset": 0,
+        "end": 4649,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 0.015859875963926313
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.051634532981552,
+        "unit": 8,
+        "offset": 0,
+        "end": 2586,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.069219424947567
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.1175497939111665,
+        "unit": 9,
+        "offset": 0,
+        "end": 5280,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.15088131936514
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.117993023013696,
+        "unit": 10,
+        "offset": 0,
+        "end": 2396,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.1412582288650976
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.1183661120012403,
+        "unit": 11,
+        "offset": 0,
+        "end": 5610,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.152849470142055
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.221389289945364,
+        "unit": 12,
+        "offset": 0,
+        "end": 2886,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.246948881543502
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.2217555509414524,
+        "unit": 13,
+        "offset": 0,
+        "end": 6112,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.260800410450317
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.2222443469800055,
+        "unit": 14,
+        "offset": 0,
+        "end": 3583,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.2507175256003924
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.3257598750060424,
+        "unit": 15,
+        "offset": 0,
+        "end": 6702,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.3723477171942053
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.326245873933658,
+        "unit": 16,
+        "offset": 0,
+        "end": 3747,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.3583374761595426
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.3266496749129146,
+        "unit": 17,
+        "offset": 0,
+        "end": 7005,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.3747239335845194
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.4264609219972044,
+        "unit": 18,
+        "offset": 0,
+        "end": 4225,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.462861748642064
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.4269003429217264,
+        "unit": 19,
+        "offset": 0,
+        "end": 7423,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.4796983034035835
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.4274422079324722,
+        "unit": 20,
+        "offset": 0,
+        "end": 4553,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.465524791893947
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.526580629986711,
+        "unit": 21,
+        "offset": 0,
+        "end": 7543,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.581120538407191
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.5270894329296425,
+        "unit": 22,
+        "offset": 0,
+        "end": 4729,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.566442172047874
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.527527060941793,
+        "unit": 23,
+        "offset": 0,
+        "end": 7680,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.5828063589125247
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.631785443983972,
+        "unit": 24,
+        "offset": 0,
+        "end": 4622,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.6713341072325036
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.6322144489968196,
+        "unit": 25,
+        "offset": 0,
+        "end": 7880,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.6891934915412277
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.632748638978228,
+        "unit": 26,
+        "offset": 0,
+        "end": 4700,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.6727146041251872
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.731897073914297,
+        "unit": 27,
+        "offset": 0,
+        "end": 7578,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.7871772290018004
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.732429987983778,
+        "unit": 28,
+        "offset": 0,
+        "end": 4580,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.7712922002466875
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.7328535129781812,
+        "unit": 29,
+        "offset": 0,
+        "end": 7340,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.786830309028909
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.8323561280267313,
+        "unit": 30,
+        "offset": 0,
+        "end": 4574,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.8710089112947506
+      },
+      {
+        "kind": "PACKET_ENQUEUED",
+        "time": 3.8327741259709,
+        "unit": 31,
+        "offset": 0,
+        "end": 7715,
+        "selected_stage": 8,
+        "qp": 32,
+        "predicted_finish": 3.8882872128751513
+      }
+    ],
+    "effective_config": {
+      "codec": {
+        "backend": "adaptok",
+        "variant": null,
+        "layers": null,
+        "reference_stage": null,
+        "checkpoint": null,
+        "device": "cuda:0",
+        "tile_batch_size": 8
+      },
+      "network": {
+        "bandwidth_mbps": 250.0,
+        "initial_estimate_mbps": 3.0,
+        "rtt_ms": 0.2,
+        "jitter_ms": 0.0,
+        "ewma_alpha": 0.3,
+        "trace_path": null,
+        "swift_path": "/home/whisperliang/AdaptiveTokStream/third_party/swift"
+      },
+      "streaming": {
+        "mode": "vod",
+        "policy": "fixed",
+        "delay_ms": 3000,
+        "fixed_stage": null,
+        "qp": null,
+        "gop_frames": 129,
+        "feedback_ms": 100,
+        "max_units": 8,
+        "max_bytes": 33554432,
+        "horizon_ms": 500,
+        "shared_gpu": true
+      },
+      "seed": 42
+    },
+    "scheduler": {
+      "prefix_calls": 1812,
+      "prefix_ms": 178.110012,
+      "qp_calls": 0,
+      "qp_ms": 0.0
+    },
+    "elapsed_seconds": 4.04501939797774,
+    "pacing": "application-layer trace service over a persistent TCP connection"
+  },
+  "receiver": {
+    "mode": "vod",
+    "stall_seconds": 0.0,
+    "freeze_seconds": 0.0,
+    "deadline_misses": 0,
+    "frame_drops": 0,
+    "frames": 32,
+    "playback": [
+      {
+        "frame": 0,
+        "pts_us": 966667,
+        "nominal": 3.0,
+        "deadline": 3.0,
+        "displayed_at": 3.0000712830005796,
+        "displayed_from": 0,
+        "unit_id": 0,
+        "stage": 1,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 1,
+        "pts_us": 1000000,
+        "nominal": 3.033333,
+        "deadline": 3.033333,
+        "displayed_at": 3.051866591002181,
+        "displayed_from": 1,
+        "unit_id": 1,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 2,
+        "pts_us": 1033333,
+        "nominal": 3.066666,
+        "deadline": 3.066666,
+        "displayed_at": 3.0667496340029174,
+        "displayed_from": 2,
+        "unit_id": 2,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 3,
+        "pts_us": 1066667,
+        "nominal": 3.1,
+        "deadline": 3.1,
+        "displayed_at": 3.1000631429997156,
+        "displayed_from": 3,
+        "unit_id": 3,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 4,
+        "pts_us": 1100000,
+        "nominal": 3.133333,
+        "deadline": 3.133333,
+        "displayed_at": 3.1334477279997373,
+        "displayed_from": 4,
+        "unit_id": 4,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 5,
+        "pts_us": 1133333,
+        "nominal": 3.166666,
+        "deadline": 3.166666,
+        "displayed_at": 3.166731987003004,
+        "displayed_from": 5,
+        "unit_id": 5,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 6,
+        "pts_us": 1166667,
+        "nominal": 3.2,
+        "deadline": 3.2,
+        "displayed_at": 3.200072113002534,
+        "displayed_from": 6,
+        "unit_id": 6,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 7,
+        "pts_us": 1200000,
+        "nominal": 3.233333,
+        "deadline": 3.233333,
+        "displayed_at": 3.2333867510023993,
+        "displayed_from": 7,
+        "unit_id": 7,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 8,
+        "pts_us": 1233333,
+        "nominal": 3.266666,
+        "deadline": 3.266666,
+        "displayed_at": 3.2667850780017034,
+        "displayed_from": 8,
+        "unit_id": 8,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 9,
+        "pts_us": 1266667,
+        "nominal": 3.3,
+        "deadline": 3.3,
+        "displayed_at": 3.300056088999554,
+        "displayed_from": 9,
+        "unit_id": 9,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 10,
+        "pts_us": 1300000,
+        "nominal": 3.333333,
+        "deadline": 3.333333,
+        "displayed_at": 3.333384888002911,
+        "displayed_from": 10,
+        "unit_id": 10,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 11,
+        "pts_us": 1333333,
+        "nominal": 3.366666,
+        "deadline": 3.366666,
+        "displayed_at": 3.366752092002571,
+        "displayed_from": 11,
+        "unit_id": 11,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 12,
+        "pts_us": 1366667,
+        "nominal": 3.4,
+        "deadline": 3.4,
+        "displayed_at": 3.400068579001527,
+        "displayed_from": 12,
+        "unit_id": 12,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 13,
+        "pts_us": 1400000,
+        "nominal": 3.433333,
+        "deadline": 3.433333,
+        "displayed_at": 3.433385858999827,
+        "displayed_from": 13,
+        "unit_id": 13,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 14,
+        "pts_us": 1433333,
+        "nominal": 3.466666,
+        "deadline": 3.466666,
+        "displayed_at": 3.4667801320028957,
+        "displayed_from": 14,
+        "unit_id": 14,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 15,
+        "pts_us": 1466667,
+        "nominal": 3.5,
+        "deadline": 3.5,
+        "displayed_at": 3.5000682980025886,
+        "displayed_from": 15,
+        "unit_id": 15,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 16,
+        "pts_us": 1500000,
+        "nominal": 3.533333,
+        "deadline": 3.533333,
+        "displayed_at": 3.5333896420015662,
+        "displayed_from": 16,
+        "unit_id": 16,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 17,
+        "pts_us": 1533333,
+        "nominal": 3.566666,
+        "deadline": 3.566666,
+        "displayed_at": 3.5667792100030056,
+        "displayed_from": 17,
+        "unit_id": 17,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 18,
+        "pts_us": 1566667,
+        "nominal": 3.6,
+        "deadline": 3.6,
+        "displayed_at": 3.6001107459997,
+        "displayed_from": 18,
+        "unit_id": 18,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 19,
+        "pts_us": 1600000,
+        "nominal": 3.633333,
+        "deadline": 3.633333,
+        "displayed_at": 3.633387396999751,
+        "displayed_from": 19,
+        "unit_id": 19,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 20,
+        "pts_us": 1633333,
+        "nominal": 3.666666,
+        "deadline": 3.666666,
+        "displayed_at": 3.666779408002185,
+        "displayed_from": 20,
+        "unit_id": 20,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 21,
+        "pts_us": 1666667,
+        "nominal": 3.7,
+        "deadline": 3.7,
+        "displayed_at": 3.7001989980017242,
+        "displayed_from": 21,
+        "unit_id": 21,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 22,
+        "pts_us": 1700000,
+        "nominal": 3.733333,
+        "deadline": 3.733333,
+        "displayed_at": 3.7333906880012364,
+        "displayed_from": 22,
+        "unit_id": 22,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 23,
+        "pts_us": 1733333,
+        "nominal": 3.766666,
+        "deadline": 3.766666,
+        "displayed_at": 3.766777718999947,
+        "displayed_from": 23,
+        "unit_id": 23,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 24,
+        "pts_us": 1766667,
+        "nominal": 3.8,
+        "deadline": 3.8,
+        "displayed_at": 3.800174580002931,
+        "displayed_from": 24,
+        "unit_id": 24,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 25,
+        "pts_us": 1800000,
+        "nominal": 3.833333,
+        "deadline": 3.833333,
+        "displayed_at": 3.8333873210031015,
+        "displayed_from": 25,
+        "unit_id": 25,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 26,
+        "pts_us": 1833333,
+        "nominal": 3.866666,
+        "deadline": 3.866666,
+        "displayed_at": 3.8667659250022552,
+        "displayed_from": 26,
+        "unit_id": 26,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 27,
+        "pts_us": 1866667,
+        "nominal": 3.9,
+        "deadline": 3.9,
+        "displayed_at": 3.9001345960023173,
+        "displayed_from": 27,
+        "unit_id": 27,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 28,
+        "pts_us": 1900000,
+        "nominal": 3.933333,
+        "deadline": 3.933333,
+        "displayed_at": 3.933447203002288,
+        "displayed_from": 28,
+        "unit_id": 28,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 29,
+        "pts_us": 1933333,
+        "nominal": 3.966666,
+        "deadline": 3.966666,
+        "displayed_at": 3.9667908340015856,
+        "displayed_from": 29,
+        "unit_id": 29,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 30,
+        "pts_us": 1966667,
+        "nominal": 4.0,
+        "deadline": 4.0,
+        "displayed_at": 4.00012900600268,
+        "displayed_from": 30,
+        "unit_id": 30,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      },
+      {
+        "frame": 31,
+        "pts_us": 2000000,
+        "nominal": 4.033333,
+        "deadline": 4.033333,
+        "displayed_at": 4.0334314450010424,
+        "displayed_from": 31,
+        "unit_id": 31,
+        "stage": 8,
+        "missed": false,
+        "freeze_seconds": 0.0
+      }
+    ],
+    "events": [
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.0021052869997220114,
+        "unit": 0,
+        "offset": 0,
+        "payload_bytes": 29438,
+        "received_offset": 29438,
+        "stage": 1,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.0021318590006558225,
+        "unit": 0,
+        "stage": 1,
+        "render": true,
+        "decode_queue_ms": 0.02657200093381107
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.0028096150017518084,
+        "unit": 1,
+        "offset": 0,
+        "payload_bytes": 9083,
+        "received_offset": 9083,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.0028383960016071796,
+        "unit": 2,
+        "offset": 0,
+        "payload_bytes": 1864,
+        "received_offset": 1864,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.0028489600008470006,
+        "unit": 3,
+        "offset": 0,
+        "payload_bytes": 3227,
+        "received_offset": 3227,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.0028611980014829896,
+        "unit": 4,
+        "offset": 0,
+        "payload_bytes": 2193,
+        "received_offset": 2193,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.005755579000833677,
+        "unit": 5,
+        "offset": 0,
+        "payload_bytes": 4005,
+        "received_offset": 4005,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.00576450300286524,
+        "unit": 6,
+        "offset": 0,
+        "payload_bytes": 1814,
+        "received_offset": 1814,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 0.005770792002294911,
+        "unit": 7,
+        "offset": 0,
+        "payload_bytes": 4649,
+        "received_offset": 4649,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 0.19947385500199744,
+        "unit": 0,
+        "stage": 1,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.19947385500199744,
+        "unit": 0,
+        "stage": 1,
+        "decode_ms": 197.10624499930418,
+        "entropy_ms": 186.57666099898051,
+        "reconstruction_ms": 10.529584000323666,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.20113533900075709,
+        "unit": 1,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 198.32572399900528
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 0.2624917160028417,
+        "unit": 1,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.2624917160028417,
+        "unit": 1,
+        "stage": 8,
+        "decode_ms": 61.22919499830459,
+        "entropy_ms": 58.00073000136763,
+        "reconstruction_ms": 3.228464996936964,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.2630751090000558,
+        "unit": 2,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 260.23671299844864
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 0.27755867000087164,
+        "unit": 2,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.27755867000087164,
+        "unit": 2,
+        "stage": 8,
+        "decode_ms": 14.373706999322167,
+        "entropy_ms": 11.197602001630003,
+        "reconstruction_ms": 3.176104997692164,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.27832893100276124,
+        "unit": 3,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 275.47997100191424
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 0.2908384720030881,
+        "unit": 3,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.2908384720030881,
+        "unit": 3,
+        "stage": 8,
+        "decode_ms": 12.428698999428889,
+        "entropy_ms": 9.268821999285137,
+        "reconstruction_ms": 3.1598770001437515,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.29349803200238966,
+        "unit": 4,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 290.6368340009067
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 0.304851201002748,
+        "unit": 4,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.304851201002748,
+        "unit": 4,
+        "stage": 8,
+        "decode_ms": 11.267666999629,
+        "entropy_ms": 8.092551997833652,
+        "reconstruction_ms": 3.175115001795348,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.30869893400085857,
+        "unit": 5,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 302.9433550000249
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 0.3200817159995495,
+        "unit": 5,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.3200817159995495,
+        "unit": 5,
+        "stage": 8,
+        "decode_ms": 11.300160000246251,
+        "entropy_ms": 8.138760000292677,
+        "reconstruction_ms": 3.1613999999535736,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.3239003449998563,
+        "unit": 6,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 318.1358419969911
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 0.33463090900113457,
+        "unit": 6,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.33463090900113457,
+        "unit": 6,
+        "stage": 8,
+        "decode_ms": 10.662872999091633,
+        "entropy_ms": 7.495830999687314,
+        "reconstruction_ms": 3.1670419994043186,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 0.33910174000266124,
+        "unit": 7,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 333.33094800036633
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 0.35028781900109607,
+        "unit": 7,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 0.35028781900109607,
+        "unit": 7,
+        "stage": 8,
+        "decode_ms": 10.937225000816397,
+        "entropy_ms": 7.775604000926251,
+        "reconstruction_ms": 3.1616209998901468,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.0000712830005796,
+        "frame": 0,
+        "stage": 1,
+        "deadline": 3.0,
+        "displayed_from": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.051866591002181,
+        "frame": 1,
+        "stage": 8,
+        "deadline": 3.033333,
+        "displayed_from": 1
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.0640610650007147,
+        "unit": 8,
+        "offset": 0,
+        "payload_bytes": 2586,
+        "received_offset": 2586,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.064075584003149,
+        "unit": 8,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 0.014519002434099093
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.0667496340029174,
+        "frame": 2,
+        "stage": 8,
+        "deadline": 3.066666,
+        "displayed_from": 2
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.0788504110023496,
+        "unit": 8,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.0788504110023496,
+        "unit": 8,
+        "stage": 8,
+        "decode_ms": 14.694266999867978,
+        "entropy_ms": 11.484361999464454,
+        "reconstruction_ms": 3.2099050004035234,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.1000631429997156,
+        "frame": 3,
+        "stage": 8,
+        "deadline": 3.1,
+        "displayed_from": 3
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.1182549460027076,
+        "unit": 9,
+        "offset": 0,
+        "payload_bytes": 5280,
+        "received_offset": 5280,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.1182716350012925,
+        "unit": 9,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 0.016688998584868386
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.118535644000076,
+        "unit": 10,
+        "offset": 0,
+        "payload_bytes": 2396,
+        "received_offset": 2396,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.118916748000629,
+        "unit": 11,
+        "offset": 0,
+        "payload_bytes": 5610,
+        "received_offset": 5610,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.133105365002848,
+        "unit": 9,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.133105365002848,
+        "unit": 9,
+        "stage": 8,
+        "decode_ms": 14.75412899890216,
+        "entropy_ms": 11.587281998799881,
+        "reconstruction_ms": 3.1668470001022797,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.1334477279997373,
+        "frame": 4,
+        "stage": 8,
+        "deadline": 3.133333,
+        "displayed_from": 4
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.1334477279997373,
+        "unit": 10,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 14.912083999661263
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.1579128340017633,
+        "unit": 10,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.1579128340017633,
+        "unit": 10,
+        "stage": 8,
+        "decode_ms": 14.161162998789223,
+        "entropy_ms": 10.991996998200193,
+        "reconstruction_ms": 3.16916600058903,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.1590391240024474,
+        "unit": 11,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 40.12237600181834
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.166731987003004,
+        "frame": 5,
+        "stage": 8,
+        "deadline": 3.166666,
+        "displayed_from": 5
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.1723960119998083,
+        "unit": 11,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.1723960119998083,
+        "unit": 11,
+        "stage": 8,
+        "decode_ms": 13.266017002024455,
+        "entropy_ms": 10.076454000227386,
+        "reconstruction_ms": 3.189563001797069,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.200072113002534,
+        "frame": 6,
+        "stage": 8,
+        "deadline": 3.2,
+        "displayed_from": 6
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.2219047200014757,
+        "unit": 12,
+        "offset": 0,
+        "payload_bytes": 2886,
+        "received_offset": 2886,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.221920977000991,
+        "unit": 12,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 0.016256999515462667
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.2223052180015657,
+        "unit": 13,
+        "offset": 0,
+        "payload_bytes": 6112,
+        "received_offset": 6112,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.222567151002295,
+        "unit": 14,
+        "offset": 0,
+        "payload_bytes": 3583,
+        "received_offset": 3583,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.2333867510023993,
+        "frame": 7,
+        "stage": 8,
+        "deadline": 3.233333,
+        "displayed_from": 7
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.2365008520027914,
+        "unit": 12,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.2365008520027914,
+        "unit": 12,
+        "stage": 8,
+        "decode_ms": 14.494352002657251,
+        "entropy_ms": 11.062132001825375,
+        "reconstruction_ms": 3.432220000831876,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.24856945600186,
+        "unit": 13,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 26.264238000294426
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.262732129001961,
+        "unit": 13,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.262732129001961,
+        "unit": 13,
+        "stage": 8,
+        "decode_ms": 14.021781000337796,
+        "entropy_ms": 10.850747999938903,
+        "reconstruction_ms": 3.171033000398893,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.263932093999756,
+        "unit": 14,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 41.364942997461185
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.2667850780017034,
+        "frame": 8,
+        "stage": 8,
+        "deadline": 3.266666,
+        "displayed_from": 8
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.277541290000954,
+        "unit": 14,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.277541290000954,
+        "unit": 14,
+        "stage": 8,
+        "decode_ms": 13.458123998134397,
+        "entropy_ms": 10.253622000163887,
+        "reconstruction_ms": 3.2045019979705103,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.300056088999554,
+        "frame": 9,
+        "stage": 8,
+        "deadline": 3.3,
+        "displayed_from": 9
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.3263379500021983,
+        "unit": 15,
+        "offset": 0,
+        "payload_bytes": 6702,
+        "received_offset": 6702,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.3263519860011,
+        "unit": 15,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 0.014035998901817948
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.3266952090016275,
+        "unit": 16,
+        "offset": 0,
+        "payload_bytes": 3747,
+        "received_offset": 3747,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.3271761480027635,
+        "unit": 17,
+        "offset": 0,
+        "payload_bytes": 7005,
+        "received_offset": 7005,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.333384888002911,
+        "frame": 10,
+        "stage": 8,
+        "deadline": 3.333333,
+        "displayed_from": 10
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.342048280999734,
+        "unit": 15,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.342048280999734,
+        "unit": 15,
+        "stage": 8,
+        "decode_ms": 15.59958799771266,
+        "entropy_ms": 12.374898000416579,
+        "reconstruction_ms": 3.224689997296082,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.3482738790007716,
+        "unit": 16,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 21.57866999914404
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.362963461000618,
+        "unit": 16,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.362963461000618,
+        "unit": 16,
+        "stage": 8,
+        "decode_ms": 14.593954001611564,
+        "entropy_ms": 11.426200999267166,
+        "reconstruction_ms": 3.167753002344398,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.3635133300012967,
+        "unit": 17,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 36.3371819985332
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.366752092002571,
+        "frame": 11,
+        "stage": 8,
+        "deadline": 3.366666,
+        "displayed_from": 11
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.3780715620014234,
+        "unit": 17,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.3780715620014234,
+        "unit": 17,
+        "stage": 8,
+        "decode_ms": 14.479270001174882,
+        "entropy_ms": 11.309339002764318,
+        "reconstruction_ms": 3.169930998410564,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.400068579001527,
+        "frame": 12,
+        "stage": 8,
+        "deadline": 3.4,
+        "displayed_from": 12
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.427047069002583,
+        "unit": 18,
+        "offset": 0,
+        "payload_bytes": 4225,
+        "received_offset": 4225,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.4270659200010414,
+        "unit": 18,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 0.018850998458219692
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.4274862380007107,
+        "unit": 19,
+        "offset": 0,
+        "payload_bytes": 7423,
+        "received_offset": 7423,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.4277773360008723,
+        "unit": 20,
+        "offset": 0,
+        "payload_bytes": 4553,
+        "received_offset": 4553,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.433385858999827,
+        "frame": 13,
+        "stage": 8,
+        "deadline": 3.433333,
+        "displayed_from": 13
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.442258737002703,
+        "unit": 18,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.442258737002703,
+        "unit": 18,
+        "stage": 8,
+        "decode_ms": 15.113248999114148,
+        "entropy_ms": 11.931561999517726,
+        "reconstruction_ms": 3.1816869995964225,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.448631989002024,
+        "unit": 19,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 21.14575100131333
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.4631883640031447,
+        "unit": 19,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.4631883640031447,
+        "unit": 19,
+        "stage": 8,
+        "decode_ms": 14.455984997766791,
+        "entropy_ms": 11.289150999800768,
+        "reconstruction_ms": 3.166833997966023,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.464059551999526,
+        "unit": 20,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 36.282215998653555
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.4667801320028957,
+        "frame": 14,
+        "stage": 8,
+        "deadline": 3.466666,
+        "displayed_from": 14
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.477724651002063,
+        "unit": 20,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.477724651002063,
+        "unit": 20,
+        "stage": 8,
+        "decode_ms": 13.563083000917686,
+        "entropy_ms": 10.370076000981499,
+        "reconstruction_ms": 3.1930069999361876,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.5000682980025886,
+        "frame": 15,
+        "stage": 8,
+        "deadline": 3.5,
+        "displayed_from": 15
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.5273452720030036,
+        "unit": 21,
+        "offset": 0,
+        "payload_bytes": 7543,
+        "received_offset": 7543,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.5273614630023076,
+        "unit": 21,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 0.01619099930394441
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.5277806560006866,
+        "unit": 22,
+        "offset": 0,
+        "payload_bytes": 4729,
+        "received_offset": 4729,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.5281723480002256,
+        "unit": 23,
+        "offset": 0,
+        "payload_bytes": 7680,
+        "received_offset": 7680,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.5333896420015662,
+        "frame": 16,
+        "stage": 8,
+        "deadline": 3.533333,
+        "displayed_from": 16
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.543945913999778,
+        "unit": 21,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.543945913999778,
+        "unit": 21,
+        "stage": 8,
+        "decode_ms": 16.47963000141317,
+        "entropy_ms": 13.304001000506105,
+        "reconstruction_ms": 3.1756290009070653,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.548770624001918,
+        "unit": 22,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 20.98996800123132
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.563438371002121,
+        "unit": 22,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.563438371002121,
+        "unit": 22,
+        "stage": 8,
+        "decode_ms": 14.567987000191351,
+        "entropy_ms": 11.397911999665666,
+        "reconstruction_ms": 3.170075000525685,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.564254142002028,
+        "unit": 23,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 36.081794001802336
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.5667792100030056,
+        "frame": 17,
+        "stage": 8,
+        "deadline": 3.566666,
+        "displayed_from": 17
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.5788970579997113,
+        "unit": 23,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.5788970579997113,
+        "unit": 23,
+        "stage": 8,
+        "decode_ms": 14.554705998307327,
+        "entropy_ms": 11.381134001567261,
+        "reconstruction_ms": 3.1735719967400655,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.6001107459997,
+        "frame": 18,
+        "stage": 8,
+        "deadline": 3.6,
+        "displayed_from": 18
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.632365502002358,
+        "unit": 24,
+        "offset": 0,
+        "payload_bytes": 4622,
+        "received_offset": 4622,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.632388529000309,
+        "unit": 24,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 0.0230269979510922
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.6329082600022957,
+        "unit": 25,
+        "offset": 0,
+        "payload_bytes": 7880,
+        "received_offset": 7880,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.6331468320022395,
+        "unit": 26,
+        "offset": 0,
+        "payload_bytes": 4700,
+        "received_offset": 4700,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.633387396999751,
+        "frame": 19,
+        "stage": 8,
+        "deadline": 3.633333,
+        "displayed_from": 19
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.6476476750030997,
+        "unit": 24,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.6476476750030997,
+        "unit": 24,
+        "stage": 8,
+        "decode_ms": 15.16734699907829,
+        "entropy_ms": 11.990171999059385,
+        "reconstruction_ms": 3.177175000018906,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.6485786520024703,
+        "unit": 25,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 15.670392000174616
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.663387224001781,
+        "unit": 25,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.663387224001781,
+        "unit": 25,
+        "stage": 8,
+        "decode_ms": 14.709127000969602,
+        "entropy_ms": 11.539299001015024,
+        "reconstruction_ms": 3.1698279999545775,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.6640061760008393,
+        "unit": 26,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 30.859343998599797
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.666779408002185,
+        "frame": 20,
+        "stage": 8,
+        "deadline": 3.666666,
+        "displayed_from": 20
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.677610557002481,
+        "unit": 26,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.677610557002481,
+        "unit": 26,
+        "stage": 8,
+        "decode_ms": 13.510874003259232,
+        "entropy_ms": 10.330887002055533,
+        "reconstruction_ms": 3.179987001203699,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.7001989980017242,
+        "frame": 21,
+        "stage": 8,
+        "deadline": 3.7,
+        "displayed_from": 21
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.73259774500184,
+        "unit": 27,
+        "offset": 0,
+        "payload_bytes": 7578,
+        "received_offset": 7578,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.7326145110018842,
+        "unit": 27,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 0.01676600004429929
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.732958740001777,
+        "unit": 28,
+        "offset": 0,
+        "payload_bytes": 4580,
+        "received_offset": 4580,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.7333906880012364,
+        "frame": 22,
+        "stage": 8,
+        "deadline": 3.733333,
+        "displayed_from": 22
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.743203240999719,
+        "unit": 29,
+        "offset": 0,
+        "payload_bytes": 7340,
+        "received_offset": 7340,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.7482443600019906,
+        "unit": 27,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.7482443600019906,
+        "unit": 27,
+        "stage": 8,
+        "decode_ms": 15.555594000034034,
+        "entropy_ms": 12.371208998956718,
+        "reconstruction_ms": 3.1843850010773167,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.748277593000239,
+        "unit": 28,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 15.318852998461807
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.7625059250021877,
+        "unit": 28,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.7625059250021877,
+        "unit": 28,
+        "stage": 8,
+        "decode_ms": 14.132019998214673,
+        "entropy_ms": 10.980964998452691,
+        "reconstruction_ms": 3.151054999761982,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.7637339900029474,
+        "unit": 29,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 20.530749003228266
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.766777718999947,
+        "frame": 23,
+        "stage": 8,
+        "deadline": 3.766666,
+        "displayed_from": 23
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.7776571800022793,
+        "unit": 29,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.7776571800022793,
+        "unit": 29,
+        "stage": 8,
+        "decode_ms": 13.834092002070975,
+        "entropy_ms": 10.660818003088934,
+        "reconstruction_ms": 3.17327399898204,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.800174580002931,
+        "frame": 24,
+        "stage": 8,
+        "deadline": 3.8,
+        "displayed_from": 24
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.832933554000192,
+        "unit": 30,
+        "offset": 0,
+        "payload_bytes": 4574,
+        "received_offset": 4574,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.8329515520017594,
+        "unit": 30,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 0.017998001567320898
+      },
+      {
+        "kind": "PACKET_ARRIVED",
+        "time": 3.8333138580019295,
+        "unit": 31,
+        "offset": 0,
+        "payload_bytes": 7715,
+        "received_offset": 7715,
+        "stage": 8,
+        "late_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.8333873210031015,
+        "frame": 25,
+        "stage": 8,
+        "deadline": 3.833333,
+        "displayed_from": 25
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.8481611970019003,
+        "unit": 30,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.8481611970019003,
+        "unit": 30,
+        "stage": 8,
+        "decode_ms": 15.124948000448057,
+        "entropy_ms": 11.951151998800924,
+        "reconstruction_ms": 3.1737960016471334,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "DECODE_START",
+        "time": 3.849199121003039,
+        "unit": 31,
+        "stage": 8,
+        "render": true,
+        "decode_queue_ms": 15.885263001109706
+      },
+      {
+        "kind": "REFERENCE_COMMITTED",
+        "time": 3.864090713999758,
+        "unit": 31,
+        "stage": 5,
+        "version": 0
+      },
+      {
+        "kind": "DECODE_DONE",
+        "time": 3.864090713999758,
+        "unit": 31,
+        "stage": 8,
+        "decode_ms": 14.688684997963719,
+        "entropy_ms": 11.522728000272764,
+        "reconstruction_ms": 3.165956997690955,
+        "stitching_ms": null,
+        "ipc_ms": 0.0,
+        "ipc_bytes": 0,
+        "shared_output_bytes": 0
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.8667659250022552,
+        "frame": 26,
+        "stage": 8,
+        "deadline": 3.866666,
+        "displayed_from": 26
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.9001345960023173,
+        "frame": 27,
+        "stage": 8,
+        "deadline": 3.9,
+        "displayed_from": 27
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.933447203002288,
+        "frame": 28,
+        "stage": 8,
+        "deadline": 3.933333,
+        "displayed_from": 28
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 3.9667908340015856,
+        "frame": 29,
+        "stage": 8,
+        "deadline": 3.966666,
+        "displayed_from": 29
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 4.00012900600268,
+        "frame": 30,
+        "stage": 8,
+        "deadline": 4.0,
+        "displayed_from": 30
+      },
+      {
+        "kind": "FRAME_DISPLAYED",
+        "time": 4.0334314450010424,
+        "frame": 31,
+        "stage": 8,
+        "deadline": 4.033333,
+        "displayed_from": 31
+      }
+    ],
+    "unique_payload_bytes": 187322,
+    "codec_container_bytes_at_received_boundaries": 3392,
+    "duplicate_payload_bytes": 0,
+    "late_enhancement_bytes": 0,
+    "forward_application_bytes": 192011,
+    "reverse_application_bytes": 1576,
+    "forward_control_bytes": 3697,
+    "codec_payload_bytes": 187322,
+    "codec_container_bytes_at_sent_boundaries": 0,
+    "data_framing_bytes": 992,
+    "forward_messages": 66,
+    "reverse_messages": 58,
+    "bidirectional_application_bytes": 193587,
+    "model_load_ms": 1391.1947610031348,
+    "clock": "receiver monotonic since negotiated HELLO",
+    "elapsed_seconds": 4.054821706002258,
+    "peak_receive_reserved_bytes": 56273,
+    "decoder_source_pixel_reads": 0,
+    "sender_token_reads": 0,
+    "sender_reference_tensor_reads": 0
+  },
+  "evaluation": {
+    "frames": 32,
+    "on_time_frames": 32,
+    "actual_displayed_quality": {
+      "pooled_psnr": 29.833645195738008,
+      "mean_frame_psnr": 29.915795881428725,
+      "mse": 0.0010390476882093935,
+      "lpips": 0.43015020340681076,
+      "dists": 0.18139344453811646
+    },
+    "conditional_on_time_quality": {
+      "pooled_psnr": 29.833645195738008,
+      "mean_frame_psnr": 29.915795881428725,
+      "mse": 0.0010390476882093935,
+      "lpips": 0.43015020340681076,
+      "dists": 0.18139344453811646
+    },
+    "mean_quality_change_db": 0.7606674133148849,
+    "deadline_miss_rate": 0.0,
+    "frame_drop_rate": 0.0,
+    "stall_seconds": 0.0,
+    "freeze_seconds": 0.0,
+    "mean_stage_change": 0.22580645161290322,
+    "latency_ms_p50": 3000.0922685018068,
+    "latency_ms_p95": 3000.185568102388
+  }
+}

@@ -1,0 +1,201 @@
+{
+  "targeted": 15,
+  "killed": 15,
+  "results": [
+    {
+      "case": "packet_crc",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/streaming/test_wire.py:52: Failed",
+        "=========================== short test summary info ============================",
+        "FAILED tests/streaming/test_wire.py::test_crc_binds_offset_stream_and_payload_and_truncation_is_rejected",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 92 passed in 1.48s"
+      ]
+    },
+    {
+      "case": "packet_offset",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/test_protocol.py:47: Failed",
+        "=========================== short test summary info ============================",
+        "FAILED tests/test_protocol.py::test_header_integer_boundaries[byte_offset-33554432]",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 22 passed in 0.18s"
+      ]
+    },
+    {
+      "case": "ack_reference_flag",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/streaming/test_wire.py:94: Failed",
+        "=========================== short test summary info ============================",
+        "FAILED tests/streaming/test_wire.py::test_ack_rejects_unknown_reference_flags",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 95 passed in 1.44s"
+      ]
+    },
+    {
+      "case": "truncated_frame",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/streaming/test_wire.py:75: Failed",
+        "=========================== short test summary info ============================",
+        "FAILED tests/streaming/test_wire.py::test_stream_framing_is_incremental_and_measures_actual_delta_bytes",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 93 passed in 1.45s"
+      ]
+    },
+    {
+      "case": "prefix_endpoint",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/contracts/test_units.py:41: Failed",
+        "=========================== short test summary info ============================",
+        "FAILED tests/contracts/test_units.py::test_one_payload_yields_all_prefixes_and_deltas",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 70 passed in 0.70s"
+      ]
+    },
+    {
+      "case": "prefix_order",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/contracts/test_units.py:55: Failed",
+        "=========================== short test summary info ============================",
+        "FAILED tests/contracts/test_units.py::test_descriptor_rejects_invalid_state[change8]",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 79 passed in 0.76s"
+      ]
+    },
+    {
+      "case": "fake_contiguous_cut",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/streaming/test_receiver.py:46: AssertionError",
+        "=========================== short test summary info ============================",
+        "FAILED tests/streaming/test_receiver.py::test_receive_requires_contiguous_bytes_and_explicit_gpu_completion",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 87 passed in 0.73s"
+      ]
+    },
+    {
+      "case": "conflicting_overlap",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/test_buffer.py:25: Failed",
+        "=========================== short test summary info ============================",
+        "FAILED tests/test_buffer.py::test_conflicting_overlap_is_atomic - Failed: DID...",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 28 passed in 0.16s"
+      ]
+    },
+    {
+      "case": "accept_missing_reference",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/streaming/test_receiver.py:66: Failed",
+        "=========================== short test summary info ============================",
+        "FAILED tests/streaming/test_receiver.py::test_reference_commit_is_exact_and_old_enhancements_are_discarded",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 88 passed in 0.82s"
+      ]
+    },
+    {
+      "case": "ignore_exact_reference_stage",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "artifacts/ats-mutations-4_rwdipe/src/adaptivetokstream/buffer.py:217: ValueError",
+        "=========================== short test summary info ============================",
+        "FAILED tests/streaming/test_receiver.py::test_reference_commit_is_exact_and_old_enhancements_are_discarded",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 88 passed in 0.72s"
+      ]
+    },
+    {
+      "case": "old_session_enhancement",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/streaming/test_receiver.py:75: AssertionError",
+        "=========================== short test summary info ============================",
+        "FAILED tests/streaming/test_receiver.py::test_reference_commit_is_exact_and_old_enhancements_are_discarded",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 88 passed in 0.72s"
+      ]
+    },
+    {
+      "case": "backfill_expired_frame",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/test_playback.py:79: AssertionError",
+        "=========================== short test summary info ============================",
+        "FAILED tests/test_playback.py::test_decode_callback_after_deadline_cannot_backfill_an_already_due_frame",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 54 passed in 0.69s"
+      ]
+    },
+    {
+      "case": "future_frames_into_encoder",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/test_media.py:21: AssertionError",
+        "=========================== short test summary info ============================",
+        "FAILED tests/test_media.py::test_pts_frame_count_and_native_window_tail - ass...",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 34 passed in 0.17s"
+      ]
+    },
+    {
+      "case": "decode_before_completion",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/test_simulator.py:47: AssertionError",
+        "=========================== short test summary info ============================",
+        "FAILED tests/test_simulator.py::test_received_frames_are_not_displayable_before_decode_completion",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 48 passed in 0.24s"
+      ]
+    },
+    {
+      "case": "read_future_trace_online",
+      "status": "killed",
+      "returncode": 1,
+      "failure": [
+        "",
+        "tests/test_scheduler.py:64: Failed",
+        "=========================== short test summary info ============================",
+        "FAILED tests/test_scheduler.py::test_future_network_service_is_only_exposed_to_restricted_oracle",
+        "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!",
+        "1 failed, 42 passed in 0.18s"
+      ]
+    }
+  ]
+}
