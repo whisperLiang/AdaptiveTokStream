@@ -77,18 +77,21 @@ def read_prepared(path: Path) -> PreparedVideo:
     storage = meta.get("storage", "frames.npy")
     pixels = path / storage
     _check_pixel_path(pixels)
-    if storage == "frames.npy":
-        frames = np.load(pixels, mmap_mode="c", allow_pickle=False)
-    elif storage == "frames.rgb":
-        frames = np.memmap(pixels, mode="c", shape=shape, dtype=np.uint8)
-    else:
-        raise ValueError("unknown prepared video pixel representation")
+    frames = _prepared_rgb(pixels, storage, shape)
     fps = Fraction(str(meta["fps"]))
     if fps <= 0 or not len(pts) or any(b <= a for a, b in pairwise(pts)):
         raise ValueError("invalid source frame timeline")
     if frames.shape != shape or frames.dtype != np.uint8 or sha256(pixels) != meta["frames_sha256"]:
         raise ValueError("prepared RGB data differ from the manifest")
     return PreparedVideo(path, frames, pts, fps, meta)
+
+
+def _prepared_rgb(path: Path, storage: str, shape: tuple[int, ...]) -> NDArray[np.uint8]:
+    if storage == "frames.npy":
+        return np.load(path, mmap_mode="c", allow_pickle=False)
+    if storage == "frames.rgb":
+        return np.memmap(path, mode="c", shape=shape, dtype=np.uint8)
+    raise ValueError("unknown prepared video pixel representation")
 
 
 def prepare_video(source: Path, directory: Path, limit_frames: int | None = None,
@@ -179,12 +182,12 @@ class FrameAssembler:
 
 
 class VideoWriter:
-    def __init__(self, path: Path, width: int, height: int, fps: Fraction):
+    def __init__(self, path: Path, width: int, height: int, fps: Fraction, *, uncompressed: bool = False):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.container = av.open(str(path), "w", format="nut")
-        self.stream = self.container.add_stream("ffv1", rate=fps)
+        self.stream = self.container.add_stream("rawvideo" if uncompressed else "ffv1", rate=fps)
         self.stream.width, self.stream.height = width, height
-        self.stream.pix_fmt = "bgr0"
+        self.stream.pix_fmt = "rgb24" if uncompressed else "bgr0"
         self.stream.time_base = TIME_BASE
         self.stream.codec_context.time_base = TIME_BASE
         self.last_pts: int | None = None

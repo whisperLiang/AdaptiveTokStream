@@ -18,6 +18,9 @@ def test_a_single_vod_event_loop_serves_different_backends(tmp_path, prepared, f
         assert run["sender"][key] == run["receiver"][key]
     assert run["sender"]["codec_payload_bytes"] == 6 * len(asset.units)
     assert not any(e["kind"] == "ENCODE_START" for e in run["events"])
+    assert run["scheduler"]["prefix_calls"] >= len(asset.units)
+    assert run["scheduler"]["prefix_ms"] > 0
+    assert run["scheduler"]["qp_calls"] == 0
 
 
 def test_live_keeps_first_frame_deadline_and_waits_for_native_capture(tmp_path, prepared, fake_backend):
@@ -32,6 +35,8 @@ def test_live_keeps_first_frame_deadline_and_waits_for_native_capture(tmp_path, 
     assert run["playback"][0]["stage"] == 0
     assert run["stall_seconds"] == 0 and run["frame_drops"] > 0
     assert len([e for e in run["events"] if e["kind"] == "FRAME_CAPTURED"]) == 19
+    assert run["scheduler"]["qp_calls"] == len(ready)
+    assert run["scheduler"]["qp_ms"] > 0
 
 
 def test_received_frames_are_not_displayable_before_decode_completion(tmp_path, prepared, fake_backend):

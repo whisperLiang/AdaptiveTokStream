@@ -80,7 +80,7 @@ python -m adaptivetokstream socket-demo --asset artifacts/ld --backend pht_ld \
   --checkpoint "$A3_WEIGHTS" --policy fixed --output artifacts/socket
 ```
 
-`socket-demo` 检查双端应用字节并保存接收端 FFV1 视频。Live 演示使用 `--prepared artifacts/video --mode live`。同机 TCP 使用应用层 Trace 节奏控制，指标按实际应用字节统计。Native 在同一应用中运行双角色时使用独立解码进程，运行表报告 IPC。
+`socket-demo` 检查双端应用字节并保存接收端无损 RGB24/NUT 视频。Live 演示使用 `--prepared artifacts/video --mode live`。同机 TCP 使用应用层 Trace 节奏控制，指标按实际应用字节统计。Native 在同一应用中运行双角色时使用独立解码进程，运行表报告 IPC。
 
 ## 复现
 

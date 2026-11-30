@@ -2,6 +2,8 @@ import socket
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
+import av
+
 from adaptivetokstream.asset import encode_video
 from adaptivetokstream.buffer import ProgressiveReceiver
 from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
@@ -45,3 +47,10 @@ def test_event_protocol_matches_real_tcp_state_and_byte_accounting(tmp_path, fak
     assert decoded["forward_application_bytes"] == result["forward_application_bytes"]
     assert decoded["reverse_application_bytes"] == result["reverse_application_bytes"]
     assert [row["stage"] for row in decoded["playback"]] == [3] * len(prepared.pts_us)
+    with av.open(str(tmp_path / "receiver/reconstruction.nut")) as archive:
+        assert archive.streams.video[0].codec_context.name == "rawvideo"
+        frames = list(archive.decode(video=0))
+        assert [round(frame.pts * frame.time_base * 1_000_000) for frame in frames] == list(prepared.pts_us)
+        assert [int(frame.to_ndarray(format="rgb24")[0, 0, 0]) for frame in frames] == (
+            [3] * 8 + [11] * 8 + [19] * 3
+        )

@@ -103,18 +103,10 @@ class Simulation:
                                        cfg.streaming.max_bytes, cfg.streaming.max_units)
         self.play = Playback(hello, receiver, sink)
         self.encoder: ProgressiveEncoder | None = None
-        if hello.mode == "live":
-            self.encoder = encoder if encoder is not None else backend.create_encoder()
-            if encoder is not None:
-                encoder.reset()
+        self.assembly: FrameAssembler | None = None
         self.asset = iter(asset) if asset is not None else None
-        self.assembly: FrameAssembler | None
         if hello.mode == "live":
-            assert video is not None
-            self.assembly = FrameAssembler(video, backend.capabilities,
-                                           cfg.streaming.gop_frames if backend.capabilities.stateful_reference else 0)
-        else:
-            self.assembly = None
+            self._init_live(backend, video, encoder)
         self.captured = 0
         self.encode_busy = False
         self.hello_arrived = False
@@ -127,6 +119,15 @@ class Simulation:
         self.feedback_at: float | None = None
         self.peak_reserved = 0
         self.now = 0.0
+
+    def _init_live(self, backend: ProgressiveBackend, video: PreparedVideo | None,
+                   encoder: ProgressiveEncoder | None) -> None:
+        assert video is not None
+        self.encoder = encoder if encoder is not None else backend.create_encoder()
+        if encoder is not None:
+            encoder.reset()
+        gop = self.config.streaming.gop_frames if backend.capabilities.stateful_reference else 0
+        self.assembly = FrameAssembler(video, backend.capabilities, gop)
 
     def push(self, at: float, kind: str, value: Any = None) -> None:
         if at < self.now - 1e-9:
@@ -157,14 +158,19 @@ class Simulation:
                 break
         if not self.eos_acked or not self.play.done:
             raise RuntimeError("simulation ran out of events before EOS and playback completed")
+        tx, rx = self._verified_ledgers()
+        return {**self.play.report(), "sender": tx, "receiver": rx,
+                "sender_events": self.tx.events, "peak_receive_reserved_bytes": self.peak_reserved,
+                "scheduler": self.tx.scheduler_metrics(),
+                "clock": "event simulation with measured CUDA service and serialized application bytes",
+                "encoder_compute_online": self.hello.mode == "live"}
+
+    def _verified_ledgers(self) -> tuple[dict, dict]:
         tx, rx = self.tx.ledger.report(), self.rx_ledger.report()
         for key in ("forward_application_bytes", "reverse_application_bytes"):
             if tx[key] != rx[key]:
                 raise RuntimeError(f"simulated application byte ledgers disagree: {key}")
-        return {**self.play.report(), "sender": tx, "receiver": rx,
-                "sender_events": self.tx.events, "peak_receive_reserved_bytes": self.peak_reserved,
-                "clock": "event simulation with measured CUDA service and serialized application bytes",
-                "encoder_compute_online": self.hello.mode == "live"}
+        return tx, rx
 
     def _next_events(self) -> None:
         self.now, _, event = heapq.heappop(self.queue)
@@ -185,9 +191,13 @@ class Simulation:
             job, result = event.value
             self.play.decoded(job, result, self.now)
             self.feedback.decode_ms = result.cost.elapsed_ms
-        elif event.kind == "PLAYBACK" and self.now == self.wake_at:
+        else:
+            self._clear_timer(event.kind)
+
+    def _clear_timer(self, kind: str) -> None:
+        if kind == "PLAYBACK" and self.now == self.wake_at:
             self.wake_at = None
-        elif event.kind == "FEEDBACK" and self.now == self.feedback_at:
+        elif kind == "FEEDBACK" and self.now == self.feedback_at:
             self.feedback_at = None
 
     def _drive(self) -> None:
@@ -265,12 +275,8 @@ class Simulation:
             self.play.log("UNIT_READY", (frames.pts_us[-1] - self.hello.pts_us[0]) / 1e6,
                           unit=frame, frames=len(frames.frame_ids),
                           capture_wait_ms=(frames.pts_us[-1] - frames.pts_us[0]) / 1000)
-            duration = len(frames.frame_ids) / float(self.hello.fps)
-            qp = self.tx.scheduler.choose_qp(
-                self.hello.capabilities, self.config.streaming.qp, intra=intra, count=len(frames.frame_ids),
-                state=self.tx.state(self.now, self.forward.available_at), deadline=self.tx.deadline(frame),
-                duration=duration,
-            )
+            qp = self.tx.choose_qp(frame, len(frames.frame_ids), intra=intra,
+                                   now=self.now, available=self.forward.available_at)
             last_capture = (frames.pts_us[-1] - self.hello.pts_us[0]) / 1e6
             self.play.log("ENCODE_START", self.now, unit=frame, qp=qp,
                           encode_queue_ms=max(0, self.now - last_capture) * 1000)

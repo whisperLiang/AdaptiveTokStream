@@ -114,7 +114,7 @@ class ReceiverRuntime:
         self.ledger.forward(HELLO, b"", hello_bytes)
         try:
             with (VideoWriter(self.output / "reconstruction.nut", self.hello.width,
-                              self.hello.height, self.hello.fps) as writer,
+                              self.hello.height, self.hello.fps, uncompressed=True) as writer,
                   ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-rx") as pool):
                 playback = Playback(self.hello, self.receiver, writer.write)
                 self._loop(playback, pool)
@@ -124,6 +124,7 @@ class ReceiverRuntime:
             self.receiver.close()
         result = {**playback.report(), **self.ledger.report(), "model_load_ms": self.model_load_ms,
                   "clock": "receiver monotonic since negotiated HELLO", "elapsed_seconds": self.now(),
+                  "reconstruction_format": "NUT/rgb24",
                   "peak_receive_reserved_bytes": self.peak_reserved}
         if self.audit is not None:
             result.update(self.audit.report())
@@ -251,6 +252,7 @@ class SenderRuntime:
         if self.encoder is not None:
             self.encoder.close()
         report = {**self.tx.ledger.report(), "events": self.tx.events, "effective_config": self.cfg.to_dict(),
+                  "scheduler": self.tx.scheduler_metrics(),
                   "elapsed_seconds": time.monotonic() - self.start,
                   "pacing": "application-layer trace service over a persistent TCP connection"}
         write_json(self.output / "sender.json", report)
@@ -321,11 +323,8 @@ class SenderRuntime:
         if self.tx.may_offer and (ready := self.assembly.take(self.captured)):
             frames, intra = ready
             frame = frames.frame_ids[0]
-            qp = self.tx.scheduler.choose_qp(
-                self.tx.hello.capabilities, self.cfg.streaming.qp, intra=intra,
-                count=len(frames.frame_ids), state=self.tx.state(now, self.pace.available_at),
-                deadline=self.tx.deadline(frame), duration=len(frames.frame_ids) / float(self.tx.hello.fps),
-            )
+            qp = self.tx.choose_qp(frame, len(frames.frame_ids), intra=intra,
+                                   now=now, available=self.pace.available_at)
             self.tx.events.append({"kind": "ENCODE_START", "time": now, "unit": frame, "qp": qp,
                                    "capture_wait_ms": (frames.pts_us[-1] - frames.pts_us[0]) / 1000})
             self.encode = pool.submit(self.encoder.encode, frames, qp=qp, force_intra=intra)

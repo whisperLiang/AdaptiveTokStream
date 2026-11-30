@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from time import perf_counter_ns
 
 from .backends.contracts import EncodedUnit
 from .config import Config
@@ -95,6 +96,7 @@ class StreamSender:
         self.suspended_until_intra = False
         self.ledger = ByteLedger()
         self.events: list[dict] = []
+        self.prefix_calls = self.prefix_ns = self.qp_calls = self.qp_ns = 0
 
     @property
     def may_offer(self) -> bool:
@@ -125,6 +127,21 @@ class StreamSender:
             self.hello.delay_ms / 1000 + self.stall
         )
 
+    def choose_qp(self, first: int, count: int, *, intra: bool, now: float, available: float) -> int | None:
+        began = perf_counter_ns()
+        qp = self.scheduler.choose_qp(
+            self.hello.capabilities, self.config.streaming.qp, intra=intra, count=count,
+            state=self.state(now, available), deadline=self.deadline(first),
+            duration=count / float(self.hello.fps),
+        )
+        self.qp_calls += 1
+        self.qp_ns += perf_counter_ns() - began
+        return qp
+
+    def scheduler_metrics(self) -> dict[str, int | float]:
+        return {"prefix_calls": self.prefix_calls, "prefix_ms": self.prefix_ns / 1e6,
+                "qp_calls": self.qp_calls, "qp_ms": self.qp_ns / 1e6}
+
     def message(self, now: float, available: float) -> bytes | None:
         if self.eos:
             return None
@@ -135,13 +152,19 @@ class StreamSender:
         if next_unit is not None and self._has_room(next_unit):
             next_unit.announced = True
             return write_unit(next_unit.unit.descriptor)
-        views = self._views()
-        if decision := self.scheduler.choose(views, self.state(now, available)):
+        if decision := self._choose_prefix(now, available):
             return self._data(decision, now)
         if self.exhausted and next_unit is None:
             self.eos = True
             return frame_message(EOS, b"")
         return None
+
+    def _choose_prefix(self, now: float, available: float):
+        began = perf_counter_ns()
+        decision = self.scheduler.choose(self._views(), self.state(now, available))
+        self.prefix_calls += 1
+        self.prefix_ns += perf_counter_ns() - began
+        return decision
 
     def _next_unannounced(self) -> Pending | None:
         return next((p for p in self.pending.values() if not p.announced and not p.abandoned), None)
