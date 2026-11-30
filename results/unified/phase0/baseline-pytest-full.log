@@ -1,0 +1,6 @@
+........................................s............................... [ 71%]
+..........................s..                                            [100%]
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_offline_pipeline.py:20: real source video unavailable; supply source from README
+SKIPPED [1] tests/test_socket_e2e.py:21: prepare/encode/profile real sample video first; see README
+99 passed, 2 skipped in 9.12s
