@@ -1,239 +1,177 @@
-"""Pure scheduling over completed receiver feedback; no trace or model access."""
+"""Causal dual-stage decisions over real byte ranges and measured decode costs."""
 
-import itertools
-import json
-from dataclasses import dataclass, replace
-from functools import lru_cache
-from pathlib import Path
+from __future__ import annotations
 
-from .codec import BUDGETS
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import Enum
+
+from .backends.contracts import CodecCapabilities, UnitDescriptor
+from .estimator import QualityEstimator, StagePriorEstimator
+from .protocol import data_wire_bytes
 
 
-@dataclass(frozen=True)
-class BlockView:
-    index: int
-    prefix: int
+class Policy(str, Enum):
+    FIXED = "fixed"
+    QP_ONLY = "qp_only"
+    PREFIX_ONLY = "prefix_only"
+    JOINT = "joint"
+    CONTENT = "content"
+    MPC = "deadline_mpc"
+    ORACLE = "oracle"
+
+    @property
+    def dynamic_qp(self) -> bool:
+        return self in (self.QP_ONLY, self.JOINT, self.CONTENT, self.MPC)
+
+    @property
+    def content(self) -> bool:
+        return self in (self.CONTENT, self.MPC, self.ORACLE)
+
+
+@dataclass(frozen=True, slots=True)
+class UnitView:
+    descriptor: UnitDescriptor
+    queued_offset: int
+    acked_offset: int
+    decoded_stage: int
     deadline: float
-    duration: float
-    played: bool = False
-    ready_prefix: int = 0
-    pending_prefix: int = 0
+    reference_needed: bool
 
 
-@dataclass(frozen=True)
-class SchedulerState:
+@dataclass(frozen=True, slots=True)
+class SendState:
     now: float
-    estimated_bandwidth: float
-    recent_throughput: tuple
-    network_rtt: float
-    playback_buffer: float
-    next_playback_deadline: float
-    blocks: tuple[BlockView, ...]
-    decoder_available_at: float = 0.0
-    remaining_bytes: int | None = None
-    previous_distortion: float | None = None
+    available: float
+    decoder_available: float
+    goodput: float
+    one_way: float
+    unconfirmed_bytes: int = 0
+    offered_credit: int = 0
+    observed_decode_ms: float = 0
 
 
-@dataclass(frozen=True)
-class Action:
-    block_index: int
-    start: int
-    target_budget: int
-    size_bytes: int
-    deadline_feasible: bool
+@dataclass(frozen=True, slots=True)
+class Decision:
+    unit_id: int
+    stage: int
+    offset: int
+    stop: int
+    finish: float
+    utility: float
 
 
-class RDTable:
-    def __init__(self, records):
-        self.records = {(r["window_id"] * 4 + r["block_id"], r["token_budget"]): r for r in records}
-        self.decode_scale = 1.0
+class AdaptiveScheduler:
+    def __init__(self, policy: Policy, quality: QualityEstimator, prior: StagePriorEstimator,
+                 *, fixed_stage: int | None = None, horizon_ms: int = 500, vod: bool = True,
+                 oracle_service: Callable[[int, float], float] | None = None):
+        if (policy is Policy.ORACLE) != (oracle_service is not None):
+            raise ValueError("only the restricted oracle receives a future service function")
+        self.policy = policy
+        self.quality = quality
+        self.prior = prior
+        self.fixed_stage = fixed_stage
+        self.horizon = horizon_ms / 1000
+        self.vod = vod
+        self.oracle_service = oracle_service
 
-    @classmethod
-    def load(cls, path):
-        return cls(json.loads(Path(path).read_text())["records"])
-
-    def distortion(self, index, k, content=True):
-        if not content:
-            return 1 / max(k, 1)  # explicitly labeled bandwidth-only ablation proxy
-        if k == 0:
-            return 1.0
-        return self.records[index, k]["mse"]
-
-    def decode_seconds(self, index, k):
-        r = self.records[index, k]
-        return r.get("decode_p95_ms", r["decode_time_ms"]) * self.decode_scale / 1000
-
-    def observe_decode(self, index, k, elapsed_ms):
-        baseline = self.records[index, k].get(
-            "decode_p95_ms", self.records[index, k]["decode_time_ms"]
-        )
-        self.decode_scale = 0.8 * self.decode_scale + 0.2 * elapsed_ms / max(baseline, 1e-9)
-
-
-class TokenPolicy:
-    def __init__(self, config, rd, size_function):
-        self.config = config
-        self.rd = rd
-        self.size_function = lru_cache(maxsize=4096)(size_function)
-
-    def horizon(self, state):
-        unplayed = [
-            replace(b, prefix=max(b.prefix, b.pending_prefix)) for b in state.blocks if not b.played
-        ]
-        if not unplayed:
-            return []
-        duration = 0.0
-        result = []
-        for b in unplayed[: self.config.scheduler.horizon_blocks]:
-            if result and duration + b.duration > self.config.streaming.max_buffer_seconds + 1e-9:
-                break
-            result.append(b)
-            duration += b.duration
-        return result
-
-    def decode_cost(self, index, k):
-        return self.rd.decode_seconds(index, k) if self.config.scheduler.use_decode_cost else 0.0
-
-    def reserve_base_bytes(self, state, exclude=None):
-        target = (
-            self.config.streaming.fixed_tokens if self.config.streaming.policy == "fixed" else 8
-        )
-        return sum(
-            self.size_function(b.index, max(b.prefix, b.pending_prefix), target)
-            for b in state.blocks
-            if not b.played and b.index != exclude and max(b.prefix, b.pending_prefix) < target
-        )
-
-    def action(self, state, block, target):
-        size = self.size_function(block.index, block.prefix, target)
-        if (
-            state.remaining_bytes is not None
-            and size + self.reserve_base_bytes(state, block.index) > state.remaining_bytes
-        ):
+    def choose_qp(self, caps: CodecCapabilities, fixed: int | None, *, intra: bool, count: int,
+                  state: SendState, deadline: float, duration: float) -> int | None:
+        if not caps.supports_qp:
+            caps.check_qp(fixed)
             return None
-        arrival = state.now + size / max(state.estimated_bandwidth, 1e-9) + state.network_rtt / 2
-        finish = max(arrival, state.decoder_available_at) + self.decode_cost(block.index, target)
-        return Action(block.index, block.prefix, target, size, finish <= block.deadline)
+        if self.vod or not self.policy.dynamic_qp:
+            return 32 if fixed is None else fixed
+        slack = deadline - max(state.available, state.now) - state.one_way
+        budget = max(0.0, min(duration, slack) * state.goodput - state.unconfirmed_bytes)
+        return self.prior.choose_qp(intra=intra, count=count, budget_bytes=budget,
+                                    candidates=caps.qp_candidates,
+                                    reference_stage=caps.reference_stage,
+                                    full=self.policy is Policy.QP_ONLY)
 
-    def base_action(self, state):
-        for b in self.horizon(state):
-            if b.prefix < 8:
-                return self.action(state, b, 8)
+    def _tier(self, view: UnitView) -> tuple[int, int]:
+        d = view.descriptor
+        if self.policy is Policy.FIXED:
+            fixed = min(self.fixed_stage or d.full_stage, d.full_stage)
+            return fixed, fixed
+        if self.policy is Policy.QP_ONLY:
+            return d.full_stage, d.full_stage
+        return d.reference_stage if view.reference_needed else 0, d.full_stage
+
+    def _cost(self, view: UnitView, stage: int, link: float, gpu: float,
+              state: SendState) -> Decision:
+        d = view.descriptor
+        offset, stop = view.queued_offset, d.end_offset(stage)
+        size = data_wire_bytes(stop - offset)
+        arrival = (self.oracle_service(size, link) if self.oracle_service is not None
+                   else link + size / state.goodput)
+        estimate = self.quality.estimate(d, stage, content=self.policy.content)
+        decay = view.decoded_stage > 0 and view.decoded_stage == stage
+        finish = max(arrival + state.one_way, gpu) + (
+            max(estimate.decode_ms, state.observed_decode_ms) / 1000 if not decay else 0
+        )
+        return Decision(d.unit_id, stage, offset, stop, finish, estimate.utility)
+
+    def _options(self, view: UnitView, state: SendState, link: float, gpu: float) -> tuple[Decision, ...]:
+        d = view.descriptor
+        floor, ceiling = self._tier(view)
+        lower = max(1, floor, d.stage_for_bytes(view.queued_offset) + 1)
+        choices = tuple(self._cost(view, k, link, gpu, state) for k in range(lower, ceiling + 1))
+        feasible = tuple(opt for opt in choices if opt.finish <= view.deadline)
+        if feasible or not choices:
+            return feasible
+        if self.vod or floor > d.stage_for_bytes(view.queued_offset) or self.policy in (
+            Policy.FIXED, Policy.QP_ONLY,
+        ):
+            return choices[:1]
+        return ()
+
+    def choose(self, views: tuple[UnitView, ...], state: SendState) -> Decision | None:
+        if not views:
+            return None
+        start = max(state.available, state.now)
+        # Unconfirmed bytes already in service are reflected in available; excess may be
+        # in the kernel/feedback window, so do not schedule beyond advertised credit.
+        if state.offered_credit and state.unconfirmed_bytes >= state.offered_credit:
+            return None
+        if self.policy in (Policy.MPC, Policy.ORACLE):
+            return self._beam(views, state, start)
+        return self._greedy(views, state, start)
+
+    def _greedy(self, views: tuple[UnitView, ...], state: SendState, start: float) -> Decision | None:
+        for view in views:
+            options = self._options(view, state, start, state.decoder_available)
+            if not options:
+                continue
+            if self.policy is Policy.CONTENT:
+                prior = self.quality.estimate(view.descriptor, view.decoded_stage, content=True)
+                return max(options, key=lambda a: ((a.utility - prior.utility) / (a.stop - a.offset),
+                                                   a.utility, -a.stop))
+            return max(options, key=lambda a: (a.utility, -a.stop))
         return None
 
-    def upgrades(self, state):
-        content = self.config.scheduler.use_content_quality
-        for b in self.horizon(state):
-            for k in BUDGETS:
-                if k <= b.prefix:
-                    continue
-                gain = self.rd.distortion(b.index, b.prefix, content) - self.rd.distortion(
-                    b.index, k, content
-                )
-                if gain <= 0:
-                    continue
-                action = self.action(state, b, k)
-                if action is not None and action.deadline_feasible:
-                    yield b, k, gain, action
-
-
-class FixedToken(TokenPolicy):
-    def choose(self, state):
-        for b in self.horizon(state):
-            if b.prefix < self.config.streaming.fixed_tokens:
-                return self.action(state, b, self.config.streaming.fixed_tokens)
-        return None
-
-
-class GreedyToken(TokenPolicy):
-    def choose(self, state):
-        base = self.base_action(state)
-        if base is not None:
-            return base
-        candidates = list(self.upgrades(state))
-        if not candidates:
-            return None
-        return max(candidates, key=lambda x: (x[2] / x[3].size_bytes, -x[0].index, -x[1]))[3]
-
-
-class DeadlineAwareMPC(TokenPolicy):
-    def _score(self, blocks, prefixes, finish_times, bytes_used, state):
-        cfg = self.config.scheduler
-        distortion = [
-            self.rd.distortion(b.index, k, cfg.use_content_quality)
-            for b, k in zip(blocks, prefixes)
+    def _beam(self, views: tuple[UnitView, ...], state: SendState, start: float) -> Decision | None:
+        first = views[0].descriptor.pts_us[0]
+        selected = tuple(v for v in views if (v.descriptor.pts_us[0] - first) / 1e6 <= self.horizon)
+        # Scores accumulate per effective frame. Keep exact first decisions, link service
+        # and decoder occupancy for each surviving plan.
+        beam: list[tuple[float, float, float, Decision | None]] = [
+            (0.0, start, state.decoder_available, None)
         ]
-        stall = sum(max(0, t - b.deadline) for t, b in zip(finish_times, blocks))
-        previous = (
-            [state.previous_distortion] if state.previous_distortion is not None else []
-        ) + distortion
-        variation = sum(abs(a - b) for a, b in itertools.pairwise(previous))
-        return (
-            sum(d * b.duration for d, b in zip(distortion, blocks))
-            + cfg.stall_penalty * stall
-            + cfg.variation_penalty * variation
-            + cfg.byte_penalty * bytes_used
-        )
+        for view in selected:
+            expanded = self._extend(beam, view, state)
+            beam = sorted(expanded, key=lambda x: (-x[0], x[1], x[2]))[:12]
+        return beam[0][3]
 
-    def _extend(self, node, j, block, k, state):
-        prefixes, net, decode, used, actions, times = node
-        content = self.config.scheduler.use_content_quality
-        if k <= prefixes[j] or self.rd.distortion(
-            block.index, prefixes[j], content
-        ) <= self.rd.distortion(block.index, k, content):
-            return None
-        size = self.size_function(block.index, prefixes[j], k)
-        if (
-            state.remaining_bytes is not None
-            and used + size + self.reserve_base_bytes(state) > state.remaining_bytes
-        ):
-            return None
-        end = net + size / max(state.estimated_bandwidth, 1e-9)
-        done = max(end + state.network_rtt / 2, decode) + self.decode_cost(block.index, k)
-        if done > block.deadline:
-            return None
-        pp = list(prefixes)
-        pp[j] = k
-        tt = list(times)
-        tt[j] = done
-        action = Action(block.index, prefixes[j], k, size, True)
-        return (tuple(pp), end, done, used + size, actions + (action,), tuple(tt))
-
-    def _expand(self, beam, blocks, state):
+    def _extend(self, beam, view, state):
         expanded = []
-        for node in beam:
-            for j, block in enumerate(blocks):
-                for k in BUDGETS:
-                    extension = self._extend(node, j, block, k, state)
-                    if extension is not None:
-                        score = self._score(blocks, extension[0], extension[5], extension[3], state)
-                        expanded.append((score, extension))
-        expanded.sort(key=lambda item: (item[0], item[1][3], item[1][0]))
-        return expanded[: self.config.scheduler.beam_width]
-
-    def choose(self, state):
-        base = self.base_action(state)
-        if base is not None:
-            return base
-        blocks = self.horizon(state)
-        if not blocks:
-            return None
-        initial = tuple(b.prefix for b in blocks)
-        initial_times = tuple(state.now for _ in blocks)
-        beam = [(initial, state.now, state.decoder_available_at, 0, (), initial_times)]
-        best_score = self._score(blocks, initial, initial_times, 0, state)
-        best = None
-        for _ in range(min(3, len(blocks))):
-            expanded = self._expand(beam, blocks, state)
-            if not expanded:
-                break
-            if expanded[0][0] < best_score:
-                best_score = expanded[0][0]
-                best = expanded[0][1][4][0]
-            beam = [node for _, node in expanded]
-        return best
-
-
-def make_policy(config, rd, size_function):
-    classes = {"fixed": FixedToken, "greedy": GreedyToken, "deadline_mpc": DeadlineAwareMPC}
-    return classes[config.streaming.policy](config, rd, size_function)
+        for score, link, gpu, first in beam:
+            options = self._options(view, state, link, gpu)
+            if not options:
+                expanded.append((score, link, gpu, first))
+            for opt in options:
+                size = data_wire_bytes(opt.stop - opt.offset)
+                end = self.oracle_service(size, link) if self.oracle_service else link + size / state.goodput
+                quality = opt.utility if opt.finish <= view.deadline else -1.0
+                expanded.append((score + quality * view.descriptor.valid_frames, end, opt.finish, first or opt))
+        return expanded

@@ -1,140 +1,221 @@
-"""Measured content RD metadata and full-window decoder latency distributions."""
+"""Measure true code lengths and recovered pixels using the receiver contract."""
+
+from __future__ import annotations
 
 import csv
 import json
+import statistics
 import time
+from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
-from .asset import VideoAsset
-from .codec import BUDGETS
-from .media import read_prepared, to_uint8, write_video
-from .metrics import QualityMetrics
+from .asset import VideoAsset, cache_key
+from .backends.contracts import ProgressiveBackend
+from .buffer import ProgressiveReceiver
+from .media import FrameAssembler, PreparedVideo, write_json
+from .metrics import QualityMetrics, aggregate_quality
+from .protocol import data_wire_bytes, write_unit
 
 
-def latency_summary(values):
-    a = np.asarray(values, dtype=float)
-    return {
-        "mean_ms": float(a.mean()),
-        "p50_ms": float(np.percentile(a, 50)),
-        "p95_ms": float(np.percentile(a, 95)),
-        "samples_ms": list(map(float, a)),
-    }
+def write_csv(path: Path, rows: list[dict]) -> None:
+    if not rows:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fields = list(dict.fromkeys(k for row in rows for k in row))
+    with path.open("w", newline="") as file:
+        csv_writer = csv.DictWriter(file, fieldnames=fields)
+        csv_writer.writeheader()
+        csv_writer.writerows(rows)
 
 
-class CodecProfiler:
-    def __init__(self, asset_path, output_dir, backend, config):
-        self.asset = VideoAsset.load(asset_path)
-        if self.asset.metadata["model_id"] != backend.model_id.hex():
-            raise ValueError("Profiling model differs from encoder checkpoint")
-        self.video = read_prepared(self.asset.metadata["prepared_dir"])
-        self.out = Path(output_dir)
-        self.out.mkdir(parents=True, exist_ok=True)
-        self.backend = backend
-        self.config = config
-        self.started = time.perf_counter()
-        self.metrics = QualityMetrics(backend.device)
-        self.rows = []
-        self.uniform_rows = []
-        self.timing = {}
-        self.peak = 0
-
-    def metric_record(self, index, k, result, decode_ms):
-        w, g = divmod(index, 4)
-        count = min(4, len(self.video.frames) - index * 4)
-        quality = self.metrics.evaluate(
-            self.video.frames[index * 4 : index * 4 + count],
-            result.frames[:, :, g * 4 : g * 4 + count],
-        )
-        packet = self.asset.packet(index, 0, k)
-        return {
-            "window_id": w,
-            "block_id": g,
-            "token_budget": k,
-            "actual_bytes": packet.wire_bytes,
-            "token_payload_bytes": len(packet.payload),
-            "decode_time_ms": decode_ms,
-            **quality,
-        }
-
-    def repeated_decode(self, tokens, mask):
-        trials = []
-        for _ in range(self.config.evaluation.repeats):
-            result = self.backend.decode_tokens(tokens, mask)
-            trials.append(result.elapsed_ms)
-            self.peak = max(self.peak, result.peak_memory_bytes)
-        return result, trials
-
-    def uniform_budget(self, k):
-        measurements = []
-        recon = []
-        mask = np.arange(256)[None, :] < np.full((4, 1), k)
-        for w, tokens in enumerate(self.asset.tokens):
-            result, trials = self.repeated_decode(tokens, mask)
-            measurements.extend(trials)
-            valid = min(16, len(self.video.frames) - w * 16)
-            recon.append(to_uint8(result.frames)[:valid])
-            for index in range(w * 4, min(w * 4 + 4, self.asset.block_count)):
-                self.uniform_rows.append(
-                    self.metric_record(index, k, result, float(np.mean(trials)))
-                )
-        self.timing[str(k)] = latency_summary(measurements)
-        if self.config.evaluation.save_reconstructions:
-            self.save_budget(k, np.concatenate(recon))
-
-    def save_budget(self, k, pixels):
-        from PIL import Image
-
-        write_video(self.out / f"budget_{k}.nut", pixels, self.video.pts_us, self.video.fps)
-        Image.fromarray(pixels[len(pixels) // 2]).save(self.out / f"budget_{k}.png")
-
-    def group_curves(self):
-        history = self.config.evaluation.history_budget
-        for index in range(self.asset.block_count):
-            w, g = divmod(index, 4)
-            for k in BUDGETS:
-                mask = np.zeros((4, 256), bool)
-                mask[:g, :history] = True
-                mask[g, :k] = True
-                result = self.backend.decode_tokens(self.asset.tokens[w], mask)
-                record = self.metric_record(index, k, result, result.elapsed_ms)
-                record.update(
-                    history_budgets=[history] * g, decode_p95_ms=self.timing[str(k)]["p95_ms"]
-                )
-                self.rows.append(record)
-
-    def save(self):
-        result = {
-            "format": 1,
-            "model_id": self.backend.model_id.hex(),
-            "asset_path": str(self.asset.path.resolve()),
-            "history_budget": self.config.evaluation.history_budget,
-            "estimator": "measured VOD curves, history-dependent approximation",
-            "decode_scope": "full native 16-frame window, then extract 4 frames",
-            "timing": self.timing,
-            "peak_memory_bytes": self.peak,
-            "records": self.rows,
-            "precompute_seconds": time.perf_counter() - self.started,
-        }
-        (self.out / "rd.json").write_text(json.dumps(result, indent=2))
-        result["metadata_storage_bytes"] = (self.out / "rd.json").stat().st_size
-        summary = {key: value for key, value in result.items() if key != "records"}
-        (self.out / "profile_summary.json").write_text(json.dumps(summary, indent=2))
-        with open(self.out / "experiment_a.csv", "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(self.uniform_rows[0]))
-            writer.writeheader()
-            writer.writerows(self.uniform_rows)
-        return result
-
-    def run(self):
-        for _ in range(self.config.evaluation.warmup):
-            self.backend.decode_tokens(self.asset.tokens[0], np.ones((4, 256), bool))
-        for k in BUDGETS:
-            self.uniform_budget(k)
-        self.group_curves()
-        return self.save()
+def latency_summary(values: list[float]) -> dict[str, float]:
+    return {f"p{p}": float(np.percentile(values, p)) for p in (50, 95, 99)}
 
 
-def profile_codec(asset_path, output_dir, backend, config):
-    return CodecProfiler(asset_path, output_dir, backend, config).run()
+def profile_codec(asset: VideoAsset, video: PreparedVideo, backend: ProgressiveBackend,
+                  output: Path, *, device: str, perceptual: bool = True) -> dict[str, Any]:
+    if asset.hello.codec != backend.identity or asset.hello.pts_us != video.pts_us:
+        raise ValueError("source/decoder does not match the VOD asset identity")
+    if asset.metadata["effective_config"]["source_sha256"] != video.metadata["frames_sha256"]:
+        raise ValueError("profile pixels differ from the encoded source")
+    key = cache_key({"asset": asset.metadata["cache_key"], "device": device,
+                     "perceptual": perceptual, "profile": 1})
+    manifest = output / "rd.json"
+    if manifest.is_file():
+        cached = json.loads(manifest.read_bytes())
+        if cached["cache_key"] != key:
+            raise ValueError("output contains a profile with a different method or source")
+        return cached
+    began = time.perf_counter()
+    metrics = QualityMetrics(device, perceptual)
+    receiver = ProgressiveReceiver(backend.create_decoder(), backend.identity, backend.capabilities)
+    costs, records, frames = _profile_units(asset, video, metrics, receiver)
+    receiver.close()
+    result = {"codec": asdict(backend.identity), "source_sha256": video.metadata["frames_sha256"],
+              "cache_key": key, "asset_key": asset.metadata["cache_key"], "rows": records,
+              "precompute_ms": (time.perf_counter() - began) * 1000,
+              "asset_storage_bytes": asset.metadata["storage_bytes"],
+              "profile_storage_bytes": 0}
+    write_csv(output / "frames.csv", frames)
+    write_csv(output / "decode_costs.csv", costs)
+    write_csv(output / "curve.csv", summarize_rd(records, asset))
+    result["profile_storage_bytes"] = sum((output / file).stat().st_size for file in
+                                         ("frames.csv", "decode_costs.csv", "curve.csv"))
+    write_json(manifest, result)
+    return result
+
+
+def _profile_units(asset, video, metrics, receiver):
+    records, frames, costs = [], [], []
+    for unit, index in zip(asset, asset.units, strict=True):
+        d = unit.descriptor
+        receiver.begin_unit(d)
+        begin = 0
+        decode_ms = 0.0
+        source = video.frames[d.frame_ids[0]:d.frame_ids[-1] + 1]
+        for stage in range(1, d.full_stage + 1):
+            receiver.append_bytes(d.unit_id, d.end_offset(begin), unit.delta(begin, stage))
+            result = receiver.decode(d.unit_id, stage)
+            decode_ms += result.cost.elapsed_ms
+            quality = metrics.frames(source, result.frames)
+            row = _rd_row(d, stage, decode_ms, quality, index.encode_ms)
+            records.append(row)
+            costs.append({"unit_id": d.unit_id, "stage": stage, **asdict(result.cost)})
+            frames.extend({"unit_id": d.unit_id, "stage": stage, "frame_id": frame, **score}
+                          for frame, score in zip(d.frame_ids, quality, strict=True))
+            begin = stage
+        receiver.retire(d.unit_id)
+    return costs, records, frames
+
+
+def _rd_row(d, stage, decode_ms, quality, encode_ms):
+    summary = aggregate_quality(quality)
+    size = d.end_offset(stage)
+    return {"unit_id": d.unit_id, "frames": d.valid_frames, "intra": d.is_intra,
+            "qp": d.qp, "stage": stage, "reference_stage": d.reference_stage,
+            "bytes": size, "container_bytes": d.container_bytes(stage),
+            "wire_bytes": data_wire_bytes(size) + len(write_unit(d)),
+            "quality": summary["pooled_psnr"], "decode_ms": decode_ms,
+            "encode_ms": encode_ms, **summary}
+
+
+def summarize_rd(rows: list[dict], asset: VideoAsset) -> list[dict]:
+    n = len(asset.hello.pts_us)
+    seconds = (asset.hello.pts_us[-1] - asset.hello.pts_us[0]) / 1e6 + 1 / float(asset.fps)
+    max_stage = asset.hello.capabilities.layers
+    groups: dict[int, dict[int, dict]] = {}
+    for row in rows:
+        groups.setdefault(row["unit_id"], {})[row["stage"]] = row
+    result = []
+    for stage in range(1, max_stage + 1):
+        chosen = [options[min(stage, len(options))] for options in groups.values()]
+        average = {key: sum(r[key] * r["frames"] for r in chosen) / n
+                   for key in ("mse", "mean_frame_psnr", "lpips", "dists") if key in chosen[0]}
+        from .metrics import psnr
+
+        size = sum(r["bytes"] for r in chosen)
+        wire = sum(r["wire_bytes"] for r in chosen)
+        result.append({"stage": stage, "frames": n, "bytes": size, "wire_bytes_without_hello": wire,
+                       "container_bytes": sum(r["container_bytes"] for r in chosen),
+                       "mbps": 8 * size / seconds / 1e6, "wire_mbps_without_hello": 8 * wire / seconds / 1e6,
+                       "bpp": 8 * size / (n * asset.hello.width * asset.hello.height),
+                       "pooled_psnr": psnr(average["mse"]), **average,
+                       "closed_reference_chain": all(r["stage"] >= r["reference_stage"] for r in chosen)})
+    return result
+
+
+def freeze_prior(profiles: list[dict], output: Path) -> dict:
+    grouped: dict[tuple, list[dict]] = {}
+    for profile in profiles:
+        for row in profile["rows"]:
+            grouped.setdefault((row["intra"], row["qp"], row["stage"]), []).append(row)
+    rows = []
+    for (intra, qp, stage), samples in grouped.items():
+        count = sum(r["frames"] for r in samples)
+        rows.append({"intra": intra, "qp": qp, "stage": stage,
+                     "quality": sum(r["quality"] * r["frames"] for r in samples) / count,
+                     "decode_ms": statistics.median(r["decode_ms"] for r in samples),
+                     "wire_bytes_per_frame": sum(r["wire_bytes"] for r in samples) / count,
+                     "units": len(samples), "frames": count})
+    result = {"cohort": "calibration", "profiles": [p["cache_key"] for p in profiles],
+              "codec": profiles[0]["codec"], "rows": rows}
+    write_json(output, result)
+    return result
+
+
+def benchmark(video: PreparedVideo, backend: ProgressiveBackend, qp: int | None, output: Path,
+              *, repeats: int = 3, incremental: bool = False) -> dict:
+    if repeats < 1:
+        raise ValueError("benchmark needs at least one repetition")
+    import torch
+
+    began = time.perf_counter()
+    tx = backend.create_encoder()
+    encoder_load_ms = (time.perf_counter() - began) * 1000
+    began = time.perf_counter()
+    rx = ProgressiveReceiver(
+        backend.create_decoder(isolated=backend.capabilities.isolate_native_peers),
+        backend.identity, backend.capabilities)
+    decoder_load_ms = (time.perf_counter() - began) * 1000
+    torch.cuda.reset_peak_memory_stats()
+    rows = []
+    try:
+        for repeat in range(repeats):
+            tx.reset()
+            rx.reset()
+            queue = FrameAssembler(video, backend.capabilities, 0)
+            rows.extend(_benchmark_repeat(queue, tx, rx, qp, repeat, incremental))
+    finally:
+        tx.close()
+        rx.close()
+    steady = [r for r in rows if not r["warmup"]] or rows
+    frames = sum(r["frames"] for r in steady)
+    result = {"codec": asdict(backend.identity), "source_sha256": video.metadata["frames_sha256"],
+              "qp": qp, "repeats": repeats, "incremental": incremental,
+              "steady_frames": frames, "encoder_load_ms": encoder_load_ms,
+              "decoder_load_ms": decoder_load_ms, "peak_cuda_bytes": torch.cuda.max_memory_allocated(),
+              "ipc_payload_bytes": getattr(rx.decoder, "ipc_bytes", 0),
+              "ipc_ms": getattr(rx.decoder, "ipc_ms", 0.0), "samples": len(steady)}
+    for phase in ("encode", "decode", "serial"):
+        values = [r[f"{phase}_ms"] for r in steady]
+        result[f"{phase}_fps"] = frames * 1000 / sum(values)
+        result[f"{phase}_latency_ms"] = latency_summary(values)
+    write_csv(output / "runtime.csv", rows)
+    write_json(output / "runtime.json", result)
+    return result
+
+
+def _benchmark_repeat(queue, tx, rx, qp, repeat, incremental):
+    import torch
+
+    rows = []
+    while ready := queue.take(len(queue.video.pts_us)):
+        frames, intra = ready
+        began = time.perf_counter()
+        unit = tx.encode(frames, qp=qp, force_intra=intra)
+        torch.cuda.synchronize()
+        encode_ms = (time.perf_counter() - began) * 1000
+        d = unit.descriptor
+        began = time.perf_counter()
+        rx.begin_unit(d)
+        previous = 0
+        first_ms = None
+        stages = range(1, d.full_stage + 1) if incremental else (d.full_stage,)
+        for stage in stages:
+            rx.append_bytes(d.unit_id, d.end_offset(previous), unit.delta(previous, stage))
+            last = rx.decode(d.unit_id, stage)
+            if first_ms is None:
+                first_ms = (time.perf_counter() - began) * 1000
+            previous = stage
+        rx.retire(d.unit_id)
+        decode_ms = (time.perf_counter() - began) * 1000
+        rows.append({"repeat": repeat, "unit": d.unit_id, "frames": d.valid_frames,
+                     "warmup": len(rows) < (1 if intra or queue.capabilities.stateful_reference else 0),
+                     "encode_ms": encode_ms, "decode_ms": decode_ms, "first_display_ms": first_ms,
+                     "serial_ms": encode_ms + decode_ms, "payload_bytes": d.full_size,
+                     "ipc_ms": last.cost.ipc_ms, "ipc_bytes": last.cost.ipc_bytes,
+                     "capture_wait_ms": (d.pts_us[-1] - d.pts_us[0]) / 1000})
+    return rows

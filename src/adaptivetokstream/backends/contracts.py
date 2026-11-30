@@ -27,7 +27,7 @@ def require_digest(digest: str, length: int) -> None:
 
 def _timeline(frame_ids: tuple[int, ...], pts_us: tuple[int, ...]) -> None:
     if not isinstance(frame_ids, tuple) or not isinstance(pts_us, tuple):
-        raise ValueError("frame IDs and PTS must be immutable tuples")
+        raise TypeError("frame IDs and PTS must be immutable tuples")
     require_int(len(frame_ids), 1, MAX_FRAMES, "valid frame count")
     if len(frame_ids) != len(pts_us):
         raise ValueError("frame IDs and PTS must have equal length")
@@ -67,13 +67,14 @@ class CodecCapabilities:
     incremental_render: bool = False
     strict_byte_prefix: bool = True
     max_active_decode_sessions: int | None = None
+    isolate_native_peers: bool = False
 
     def __post_init__(self) -> None:
         require_int(self.frames_per_unit, 1, MAX_FRAMES, "frames per unit")
         require_int(self.layers, 1, MAX_STAGE, "layers")
         require_int(self.reference_stage, 0, self.layers, "reference stage")
         if not isinstance(self.qp_candidates, tuple):
-            raise ValueError("QP candidates must be an immutable tuple")
+            raise TypeError("QP candidates must be an immutable tuple")
         for qp in self.qp_candidates:
             require_int(qp, 0, 63, "QP candidate")
         if len(set(self.qp_candidates)) != len(self.qp_candidates):
@@ -282,6 +283,9 @@ class DecodeCost:
     entropy_ms: float | None = None
     reconstruction_ms: float | None = None
     stitching_ms: float | None = None
+    ipc_ms: float = 0.0
+    ipc_bytes: int = 0
+    native_ms: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,7 +335,7 @@ class ProgressiveBackend(Protocol):
     @property
     def capabilities(self) -> CodecCapabilities: ...
     def create_encoder(self) -> ProgressiveEncoder: ...
-    def create_decoder(self) -> UnitDecoder: ...
+    def create_decoder(self, *, isolated: bool = False) -> UnitDecoder: ...
 
 
 def make_unit(frames: FrameBatch, identity: CodecIdentity, payload: bytes,

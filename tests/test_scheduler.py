@@ -2,109 +2,67 @@ from dataclasses import replace
 
 import pytest
 
-from adaptivetokstream.config import Config
-from adaptivetokstream.protocol import TokenPacker, TokenPacket
-from adaptivetokstream.scheduler import (
-    BlockView,
-    DeadlineAwareMPC,
-    FixedToken,
-    GreedyToken,
-    RDTable,
-    SchedulerState,
-)
+from adaptivetokstream.backends.contracts import CodecCapabilities, QualityEstimate
+from adaptivetokstream.estimator import StagePriorEstimator
+from adaptivetokstream.protocol import data_wire_bytes
+from adaptivetokstream.scheduler import AdaptiveScheduler, Policy, SendState, UnitView
 
 
-def size(index, start, end):
-    return TokenPacket(
-        1,
-        b"a" * 16,
-        0,
-        0,
-        0,
-        start,
-        end - start,
-        10**9,
-        TokenPacker.pack_tokens([1] * (end - start)),
-    ).wire_bytes
+def profile(prepared, fake_backend):
+    codec = fake_backend()
+    d = codec.create_encoder().encode(prepared.batch(0, 1)).descriptor
+    return UnitView(d, 0, 0, 0, 1.0, False)
 
 
-def table(negative=False):
-    rows = []
-    for i in range(4):
-        for k in [8, 16, 32, 64, 128, 256]:
-            rows.append(
-                {
-                    "window_id": i // 4,
-                    "block_id": i % 4,
-                    "token_budget": k,
-                    "mse": (k / 1000 if negative else 1 / k),
-                    "decode_time_ms": 30,
-                    "decode_p95_ms": 30,
-                }
-            )
-    return RDTable(rows)
+@pytest.mark.parametrize("name", ["prefix_only", "joint", "deadline_mpc"])
+def test_schedulers_use_real_delta_wire_size(prepared, fake_backend, name):
+    prior = StagePriorEstimator()
+    policy = AdaptiveScheduler(Policy(name), prior, prior)
+    view = replace(profile(prepared, fake_backend), queued_offset=2, acked_offset=2)
+    state = SendState(0, 0, 0, 50, 0)
+    a = policy.choose((view,), state)
+    assert a.stage == 3 and a.offset == 2 and a.stop == 6
+    assert a.finish == pytest.approx(data_wire_bytes(4) / 50)
+    assert policy.choose((view,), replace(state, available=0.95)) is not None
+    assert AdaptiveScheduler(Policy.JOINT, prior, prior, vod=False).choose(
+        (view,), replace(state, available=0.95)) is None
 
 
-def state(prefixes=(8, 8, 8, 8), deadline=1):
-    return SchedulerState(
-        0,
-        100000,
-        (),
-        0.02,
-        0.4,
-        deadline,
-        tuple(
-            BlockView(i, p, deadline + i * 0.133, 0.133, False, p) for i, p in enumerate(prefixes)
-        ),
-    )
+def test_measured_non_monotonic_content_quality_can_favor_a_lower_stage(prepared, fake_backend):
+    class Quality:
+        def estimate(self, unit, stage, *, content=False):
+            return QualityEstimate([0, 1, 6, 2][stage], 0)
+
+    prior = StagePriorEstimator()
+    plan = AdaptiveScheduler(Policy.JOINT, Quality(), prior)
+    decision = plan.choose((profile(prepared, fake_backend),), SendState(0, 0, 0, 200, 0))
+    assert decision.stage == 2
 
 
-def test_fixed_budget_and_actual_byte_cost():
-    c = Config()
-    c.streaming.fixed_tokens = 64
-    p = FixedToken(c, table(), size)
-    a = p.choose(state((0, 0, 0, 0)))
-    assert (a.block_index, a.target_budget) == (0, 64)
-    assert a.size_bytes == size(0, 0, 64)
+def test_qp_uses_calibration_measurements_instead_of_native_qp_order():
+    caps = CodecCapabilities(1, 2, 1, (16, 32))
+    prior = StagePriorEstimator([
+        {"qp": 16, "intra": False, "stage": 1, "wire_bytes_per_frame": 80, "quality": 31, "decode_ms": 2},
+        {"qp": 32, "intra": False, "stage": 1, "wire_bytes_per_frame": 100, "quality": 28, "decode_ms": 2},
+    ])
+    s = AdaptiveScheduler(Policy.JOINT, prior, prior, vod=False)
+    state = SendState(0, 0, 0, 10_000, 0)
+    assert s.choose_qp(caps, None, intra=False, count=1, state=state, deadline=0.04, duration=.033) == 16
+    with pytest.raises(ValueError, match="Calibration"):
+        AdaptiveScheduler(Policy.JOINT, prior, StagePriorEstimator(), vod=False).choose_qp(
+            caps, None, intra=False, count=1, state=state, deadline=0.04, duration=.033
+        )
+    assert s.choose_qp(CodecCapabilities(16, 7), None, intra=False, count=16, state=state,
+                       deadline=1, duration=.5) is None
 
 
-def test_greedy_rejects_nonpositive_quality_gain():
-    assert GreedyToken(Config(), table(True), size).choose(state()) is None
+def test_future_network_service_is_only_exposed_to_restricted_oracle(prepared, fake_backend):
+    def future(n, t):
+        return t + n / 500
 
-
-@pytest.mark.parametrize("cls", [GreedyToken, DeadlineAwareMPC])
-def test_base_playback_priority_and_no_duplicates(cls):
-    p = cls(Config(), table(), size)
-    a = p.choose(state((64, 0, 0, 0)))
-    assert (a.block_index, a.target_budget) == (1, 8)
-    a = p.choose(state())
-    assert a.target_budget > 8 and a.start == 8
-    s = state()
-    s = replace(s, blocks=tuple(replace(b, played=True) for b in s.blocks))
-    assert p.choose(s) is None
-
-
-def test_decode_cost_excludes_infeasible_enhancement():
-    c = Config()
-    s = state(deadline=0.015)
-    s = replace(s, blocks=(s.blocks[0],))
-    assert GreedyToken(c, table(), size).choose(s) is None
-    c.scheduler.use_decode_cost = False
-    assert GreedyToken(c, table(), size).choose(s) is not None
-
-
-def test_deadline_mpc_feedback_only_deterministic_and_byte_cap():
-    c = Config()
-    rd = table()
-    a = DeadlineAwareMPC(c, rd, size)
-    b = DeadlineAwareMPC(c, rd, size)
-    assert a.choose(state()) == b.choose(state())
-    assert "trace" not in vars(a)
-    s = replace(state(), remaining_bytes=10)
-    assert a.choose(s) is None
-
-
-def test_infeasible_base_explicit_recovery_action():
-    s = state((0, 8, 8, 8), deadline=-1)
-    a = DeadlineAwareMPC(Config(), table(), size).choose(s)
-    assert a.target_budget == 8 and a.deadline_feasible is False
+    prior = StagePriorEstimator()
+    with pytest.raises(ValueError, match="oracle"):
+        AdaptiveScheduler(Policy.MPC, prior, prior, oracle_service=future)
+    oracle = AdaptiveScheduler(Policy.ORACLE, prior, prior, oracle_service=future)
+    result = oracle.choose((profile(prepared, fake_backend),), SendState(0, 0, 0, 1, 0))
+    assert result.stage == 3 and result.finish < 1

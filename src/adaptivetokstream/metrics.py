@@ -1,41 +1,64 @@
-"""Reference metrics on clamped RGB [0,1]; no synthetic quality fallback."""
+"""Full-frame RGB metrics with pooled and per-frame PSNR reported independently."""
 
 import math
+from collections.abc import Iterable
 
 import numpy as np
 
 
+def psnr(mse: float) -> float:
+    return -10 * math.log10(max(mse, 1e-12))
+
+
 class QualityMetrics:
-    def __init__(self, device):
-        import lpips
+    def __init__(self, device: str, perceptual: bool = True, batch_size: int = 2):
         import torch
-        from DISTS_pytorch import DISTS
 
         self.torch = torch
         self.device = device
-        self.lpips = lpips.LPIPS(net="alex").to(device).eval().requires_grad_(False)
-        self.dists = DISTS().to(device).eval().requires_grad_(False)
+        self.batch_size = batch_size
+        self.lpips = self.dists = None
+        if perceptual:
+            import lpips
+            from DISTS_pytorch import DISTS
 
-    def evaluate(self, reference, reconstruction):
+            self.lpips = lpips.LPIPS(net="alex").to(device).eval().requires_grad_(False)
+            self.dists = DISTS().to(device).eval().requires_grad_(False)
+
+    def _tensor(self, value):
         torch = self.torch
+        x = torch.from_numpy(value) if isinstance(value, np.ndarray) else value
+        image = x.to(self.device, dtype=torch.float32)
+        if x.dtype == torch.uint8:
+            image = image.div_(255)
+        return image.clamp(0, 1)
 
-        def batch(x):
-            if isinstance(x, np.ndarray):
-                x = torch.from_numpy(x.copy()).permute(0, 3, 1, 2).float() / 255
-            elif x.ndim == 5:
-                x = x[0].permute(1, 0, 2, 3)
-            return x.to(self.device).float().clamp(0, 1)
+    def frames(self, reference, reconstruction) -> list[dict[str, float]]:
+        if reference.shape != reconstruction.shape:
+            raise ValueError("source and reconstruction geometry differ")
+        rows = []
+        with self.torch.inference_mode():
+            for index in range(0, len(reference), self.batch_size):
+                stop = index + self.batch_size
+                a = self._tensor(reference[index:stop])
+                b = self._tensor(reconstruction[index:stop])
+                rows.extend(self._batch(a, b))
+        return rows
 
-        a, b = batch(reference), batch(reconstruction)
-        if a.shape != b.shape:
-            raise ValueError("Reference and reconstruction shapes differ")
-        with torch.inference_mode():
-            mse = torch.mean((a - b) ** 2).item()
-            perceptual = self.lpips(a * 2 - 1, b * 2 - 1).mean().item()
-            structural = self.dists(a, b).mean().item()
-        return {
-            "mse": mse,
-            "psnr": -10 * math.log10(max(mse, 1e-12)),
-            "lpips": perceptual,
-            "dists": structural,
-        }
+    def _batch(self, a, b) -> list[dict[str, float]]:
+        mses = (a - b).square().mean(dim=(1, 2, 3)).tolist()
+        rows = [{"mse": m, "psnr": psnr(m)} for m in mses]
+        if self.lpips is not None and self.dists is not None:
+            lpips_vals = self.lpips(a * 2 - 1, b * 2 - 1).reshape(-1).tolist()
+            dists_vals = self.dists(a, b).reshape(-1).tolist()
+            for row, lp, ds in zip(rows, lpips_vals, dists_vals, strict=True):
+                row.update(lpips=lp, dists=ds)
+        return rows
+
+
+def aggregate_quality(rows: Iterable[dict[str, float]]) -> dict[str, float]:
+    stats = list(rows)
+    if not stats:
+        return {}
+    means = {name: sum(row[name] for row in stats) / len(stats) for name in stats[0]}
+    return {"pooled_psnr": psnr(means["mse"]), "mean_frame_psnr": means.pop("psnr"), **means}

@@ -1,261 +1,232 @@
-"""Shared playback/decode state machine driven by simulated or monotonic time."""
+"""Playback deadlines and receive/decode/commit transitions shared by both transports."""
 
-import math
+from __future__ import annotations
+
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
-import numpy as np
-
-from .buffer import TokenBuffer
-from .scheduler import BlockView, SchedulerState
-
-
-@dataclass(frozen=True)
-class DecodeJob:
-    index: int
-    prefix: int
-    ids: np.ndarray
-    mask: np.ndarray
-    signature: tuple
-    started_at: float
+from .backends.contracts import DecodeResult, UnitDescriptor
+from .buffer import DecodeJob, ProgressiveReceiver, UnitState
+from .media import to_uint8
+from .protocol import Ack, Hello, ProgressivePacket
 
 
-@dataclass
-class ReadyBlock:
-    prefix: int
-    signature: tuple
-    frames: object = None
+@dataclass(frozen=True, slots=True)
+class Display:
+    frame: int
+    pts_us: int
+    nominal: float
+    deadline: float
+    displayed_at: float
+    displayed_from: int | None
+    unit_id: int | None
+    stage: int
+    missed: bool
+    freeze_seconds: float
 
 
-class PlaybackSession:
-    def __init__(self, asset, initial_buffer=1.0, required_prefix=8):
-        self.asset = asset
-        self.initial_buffer = initial_buffer
-        self.required_prefix = required_prefix
-        self.buffer = TokenBuffer(1, bytes.fromhex(asset.metadata["model_id"]))
-        self.next_index = 0
-        self.ready = {}
-        self.active_job = None
-        self.played = []
-        self.events = []
-        self.stall_start = None
-        self.stall_total = 0.0
-        self.stall_count = 0
-        self.deadline_misses = set()
-        self.decoder_ms = []
-        self.outputs = []
-        self.peak_memory_bytes = 0
+class Playback:
+    def __init__(self, hello: Hello, receiver: ProgressiveReceiver,
+                 sink: Callable[[Any, int], None] | None = None):
+        self.hello = hello
+        self.receiver = receiver
+        self.sink = sink
+        self.next_frame = 0
+        self.stall: float | None = None
+        self.stall_seconds = 0.0
+        self.max_stall = max(2.0, 4 * self.hello.delay_ms / 1000)
+        self.mapping: dict[int, int] = {}
+        self.pending_acks: dict[int, Ack] = {}
+        self.urgent_ack = False
+        self.recovery: int | None = None
+        self.last_recover: int | None = None
+        self.last_frame: int | None = None
+        self.last_pixels: Any = None
+        self.rows: list[Display] = []
+        self.events: list[dict] = []
+        self.codec_bytes = self.container_bytes = self.duplicate_bytes = self.late_bytes = 0
+        self.eos = False
 
-    def emit(self, kind, now, **fields):
-        self.events.append({"event": kind, "time": float(now), **fields})
+    def nominal(self, frame: int) -> float:
+        return self.hello.delay_ms / 1000 + (self.hello.pts_us[frame] - self.hello.pts_us[0]) / 1e6
 
-    def deadline(self, index):
-        return (
-            self.initial_buffer
-            + (self.asset.pts(index) - self.asset.pts(0)) / 1e6
-            + self.stall_total
-        )
+    def next_wakeup(self) -> float:
+        if self.done:
+            return float("inf")
+        if self.stall is not None:
+            return self.stall + self.max_stall
+        return self.nominal(self.next_frame) + self.stall_seconds
 
-    def signature(self, index):
-        w, g = divmod(index, 4)
-        _, mask = self.buffer.snapshot(w, g)
-        return tuple(sum(row) for row in mask[: g + 1])
+    @property
+    def done(self) -> bool:
+        return self.next_frame == len(self.hello.pts_us)
 
-    def append(self, packet, now):
-        result = self.buffer.append(packet, round(now * 1e6))
-        self.emit(
-            "PACKET_RECEIVED",
-            now,
-            block=packet.window_id * 4 + packet.block_id,
-            token_start=packet.token_start,
-            token_count=packet.token_count,
-            size_bytes=packet.wire_bytes,
-            status=result.status,
-            prefix=result.prefix,
-        )
-        return result
+    def begin_unit(self, d: UnitDescriptor) -> None:
+        self.hello.check_unit(d)
+        self.receiver.begin_unit(d)
+        self.mapping.update({i: d.unit_id for i in d.frame_ids if i >= self.next_frame})
+        if d.frame_ids[-1] < self.next_frame:
+            self.receiver.freeze(d.unit_id, 0)
 
-    def valid_ready(self, index):
-        ready = self.ready.get(index)
-        if ready is None:
-            return None
-        sig = self.signature(index)
-        return ready if sig[:-1] == ready.signature[:-1] and sig[-1] >= ready.prefix else None
-
-    def begin_decode(self, now):
-        if self.active_job is not None:
-            return None
-        for index in range(self.next_index, self.asset.block_count):
-            w, g = divmod(index, 4)
-            if self.buffer.prefix(w, g) < self.required_prefix:
-                continue
-            ready = self.valid_ready(index)
-            sig = self.signature(index)
-            if ready is not None and ready.prefix == sig[-1]:
-                continue
-            ids, mask = self.buffer.snapshot(w, g)
-            job = DecodeJob(index, sig[-1], np.array(ids), np.array(mask), sig, now)
-            self.active_job = job
-            self.emit(
-                "DECODE_STARTED",
-                now,
-                block=index,
-                prefix=job.prefix,
-                history_budgets=list(sig[:-1]),
-                scope="full_16_frame_window",
+    def receive(self, packet: ProgressivePacket, now: float) -> None:
+        if packet.stream_id != self.hello.stream_id:
+            raise ValueError("DATA belongs to another session")
+        rx = self.receiver
+        unit = rx.states.get(packet.unit_id)
+        previous = unit.received_offset if unit is not None else 0
+        arrived = rx.append_bytes(packet.unit_id, packet.byte_offset, packet.payload)
+        self.codec_bytes += arrived.new_bytes
+        self.late_bytes += arrived.late_bytes
+        self.duplicate_bytes += arrived.duplicate_bytes
+        if unit is not None:
+            before = unit.descriptor.stage_for_bytes(previous)
+            self.container_bytes += (
+                unit.descriptor.container_bytes(arrived.received_stage)
+                - unit.descriptor.container_bytes(before)
             )
-            return job
+            self._ack(unit)
+        self.log("PACKET_ARRIVED", now, unit=packet.unit_id, offset=packet.byte_offset,
+                 payload_bytes=len(packet.payload), received_offset=arrived.received_offset,
+                 stage=arrived.received_stage, late_bytes=arrived.late_bytes)
+
+    def _ack(self, state: UnitState) -> None:
+        unit = state.descriptor.unit_id
+        self.pending_acks[unit] = Ack(unit, state.received_offset, state.decoded_stage,
+                                      state.reference_committed)
+
+    def acknowledgements(self) -> tuple[Ack, ...]:
+        records = tuple(self.pending_acks.values())
+        self.pending_acks.clear()
+        self.urgent_ack = False
+        return records
+
+    def decode_ready(self, now: float) -> DecodeJob | None:
+        rx = self.receiver
+        if rx.in_flight is not None:
+            return None
+        for unit, state in rx.states.items():
+            target = min(state.received_stage, state.descriptor.reference_stage) if state.display_frozen else state.received_stage
+            if target > state.decoded_stage and rx.reference_ready(state):
+                job = rx.prepare_decode(unit, target, render=not state.display_frozen)
+                self.log("DECODE_START", now, unit=unit, stage=target, render=job.render)
+                return job
         return None
 
-    def complete_decode(self, job, now, elapsed_ms, frames=None, peak_memory_bytes=0):
-        if self.active_job is not job:
-            raise ValueError("Unexpected decode completion")
-        self.active_job = None
-        self.decoder_ms.append(elapsed_ms)
-        self.peak_memory_bytes = max(self.peak_memory_bytes, peak_memory_bytes)
-        self.check_decode_deadline(job.index, now)
-        self.emit(
-            "DECODE_COMPLETED", now, block=job.index, prefix=job.prefix, elapsed_ms=elapsed_ms
-        )
-        if job.index < self.next_index:
+    def decoded(self, job: DecodeJob, result: DecodeResult, now: float) -> None:
+        unit = self.receiver.states[result.unit_id]
+        before = unit.reference_committed
+        self.receiver.finish_decode(job, result)
+        self._ack(unit)
+        if unit.reference_committed and not before:
+            self.urgent_ack = True
+            self.log("REFERENCE_COMMITTED", now, unit=result.unit_id,
+                     stage=unit.descriptor.reference_stage, version=unit.descriptor.reference_version)
+        self.log("DECODE_DONE", now, unit=result.unit_id, stage=result.stage,
+                 decode_ms=result.cost.elapsed_ms, entropy_ms=result.cost.entropy_ms,
+                 reconstruction_ms=result.cost.reconstruction_ms, stitching_ms=result.cost.stitching_ms,
+                 ipc_ms=result.cost.ipc_ms, ipc_bytes=result.cost.ipc_bytes)
+
+    def advance(self, now: float) -> None:
+        while not self.done:
+            index = self.next_frame
+            due = self.nominal(index) + self.stall_seconds
+            if now < due:
+                break
+            state = self.receiver.states.get(self.mapping.get(index, -1))
+            ready = state is not None and state.frames is not None
+            if not ready and self.hello.mode == "vod" and self._wait_for_vod(index, due, now):
+                break
+            self._display(index, state, due, now)
+        self._retire(now)
+
+    def _wait_for_vod(self, index: int, due: float, now: float) -> bool:
+        if self.stall is None:
+            self.stall = due
+            self.log("PLAYBACK_STALL", due, frame=index)
+        return now < self.stall + self.max_stall
+
+    def _display(self, index: int, state: UnitState | None, due: float, now: float) -> None:
+        stalled = self.stall is not None
+        if self.stall is not None:
+            self.stall_seconds += max(0.0, now - self.stall)
+            self.stall = None
+        stage = 0
+        if state is not None and state.frames is not None:
+            stage = state.decoded_stage
+            state.displayed_stage = stage
+            self.last_frame = index
+            if self.sink is not None:
+                self.last_pixels = to_uint8(state.frames[index - state.descriptor.frame_ids[0]])
+        else:
+            self._request_recovery(state, now)
+        if self.sink is not None:
+            self._write(index)
+        duration = float(1 / self.hello.fps)
+        if index + 1 < len(self.hello.pts_us):
+            duration = (self.hello.pts_us[index + 1] - self.hello.pts_us[index]) / 1e6
+        self.rows.append(Display(index, self.hello.pts_us[index], self.nominal(index), due,
+                                 now, self.last_frame, self.mapping.pop(index, None), stage,
+                                 not stage or stalled, duration if not stage else 0.0))
+        self.log("FRAME_DISPLAYED", now, frame=index, stage=stage, deadline=due,
+                 displayed_from=self.last_frame)
+        self.next_frame += 1
+        if state is not None and index == state.descriptor.frame_ids[-1]:
+            self.receiver.freeze(state.descriptor.unit_id, state.displayed_stage)
+
+    def _write(self, index: int) -> None:
+        if self.last_pixels is None:
+            import numpy as np
+
+            self.last_pixels = np.zeros((self.hello.height, self.hello.width, 3), dtype=np.uint8)
+        assert self.sink is not None
+        self.sink(self.last_pixels, self.hello.pts_us[index])
+
+    def _request_recovery(self, state: UnitState | None, now: float) -> None:
+        if state is None or state.descriptor.dependency is None or self.receiver.reference_ready(state):
             return
-        sig = self.signature(job.index)
-        if sig[:-1] == job.signature[:-1]:
-            self.ready[job.index] = ReadyBlock(job.prefix, job.signature, frames)
-
-    def check_decode_deadline(self, index, now):
-        late = index == self.next_index and now > self.deadline(index) + 1e-9
-        if late and self.valid_ready(index) is None:
-            self.record_underrun(index, self.deadline(index))
-
-    def advance(self, now):
-        """Freeze only completed, causally valid reconstructions at their PTS."""
-        if self.next_index >= self.asset.block_count:
+        missing = state.descriptor.dependency.unit_id
+        parent = self.receiver.states.get(missing)
+        if parent is not None and (
+            parent.decode_in_flight or parent.received_stage >= parent.descriptor.reference_stage
+        ):
             return
-        index = self.next_index
-        due = self.deadline(index)
-        if now + 1e-9 < due:
-            return
-        ready = self.valid_ready(index)
-        if ready is None:
-            self.record_underrun(index, due)
-            return
-        stall = 0.0
-        if self.stall_start is not None:
-            stall = max(0, now - self.stall_start)
-            self.stall_total += stall
-            self.stall_start = None
-        start = max(now, due)
-        if not self.played:
-            self.emit("PLAYBACK_STARTED", start, block=index)
-        w, g = divmod(index, 4)
-        self.buffer.finalize(w, g, ready.prefix)
-        record = {
-            "block": index,
-            "window_id": w,
-            "block_id": g,
-            "frame_pts": self.asset.pts(index),
-            "nominal_deadline": self.initial_buffer
-            + (self.asset.pts(index) - self.asset.pts(0)) / 1e6,
-            "scheduled_deadline": due,
-            "playback_time": start,
-            "prefix": ready.prefix,
-            "history_budgets": list(ready.signature[:-1]),
-            "stall_seconds": stall,
-            "duration": self.asset.duration(index),
-        }
-        self.played.append(record)
-        self.emit("BLOCK_PLAYED", start, **record)
-        if ready.frames is not None:
-            self.outputs.append(ready.frames)
-        self.ready.pop(index, None)
-        self.next_index += 1
-        if g == 3 or self.next_index == self.asset.block_count:
-            # Final partial window may have unused groups; release it when stream ends.
-            self.buffer.clear_window(w, g + 1)
+        if missing != self.last_recover:
+            self.recovery = missing
+            self.last_recover = missing
+            self.log("REFERENCE_RECOVERY", now, missing=missing)
 
-    def record_underrun(self, index, due):
-        if self.stall_start is None:
-            self.stall_start = due
-            self.stall_count += 1
-            self.deadline_misses.add(index)
-            self.emit("BLOCK_DEADLINE_EXPIRED", due, block=index)
-            self.emit("BUFFER_UNDERRUN", due, block=index)
+    def _retire(self, now: float) -> None:
+        rx = self.receiver
+        while rx.states:
+            unit_id = next(iter(rx.states))
+            state = rx.states[unit_id]
+            if not self._releasable(state, now):
+                break
+            self._ack(state)
+            rx.retire(unit_id)
 
-    def next_wakeup(self, now):
-        if self.next_index >= self.asset.block_count:
-            return math.inf
-        if self.stall_start is not None:
-            return math.inf
-        return max(now, self.deadline(self.next_index))
+    def _releasable(self, state: UnitState, now: float) -> bool:
+        if not state.display_frozen or state.decode_in_flight:
+            return False
+        d = state.descriptor
+        timeout = self.nominal(d.frame_ids[-1]) + self.stall_seconds + self.max_stall
+        return (not d.reference_stage or state.reference_committed
+                or self.receiver.superseded(d.unit_id) or self.eos or now >= timeout)
 
-    def scheduler_state(
-        self, now, estimate, recent, rtt, decoder_available=0, remaining_bytes=None
-    ):
-        blocks = []
-        buffer_seconds = 0.0
-        for i in range(self.next_index, self.asset.block_count):
-            w, g = divmod(i, 4)
-            prefix = self.buffer.prefix(w, g)
-            ready = self.valid_ready(i)
-            blocks.append(
-                BlockView(
-                    i,
-                    prefix,
-                    self.deadline(i),
-                    self.asset.duration(i),
-                    False,
-                    ready.prefix if ready else 0,
-                )
-            )
-            if ready:
-                buffer_seconds += self.asset.duration(i)
-        return SchedulerState(
-            now,
-            estimate,
-            tuple(recent),
-            rtt,
-            buffer_seconds,
-            self.deadline(self.next_index)
-            if self.next_index < self.asset.block_count
-            else math.inf,
-            tuple(blocks),
-            decoder_available,
-            remaining_bytes,
-        )
+    def log(self, kind: str, now: float, **fields: Any) -> None:
+        self.events.append({"kind": kind, "time": now, **fields})
 
-    def report(self):
-        duration = sum(r["duration"] for r in self.played)
-        elapsed = (
-            (self.played[-1]["playback_time"] + self.played[-1]["duration"]) if self.played else 0
-        )
-        stats = self.buffer.stats
+    def report(self) -> dict:
+        from dataclasses import asdict
+
+        rows = [asdict(d) for d in self.rows]
         return {
-            "frame_count": self.asset.metadata["frame_count"],
-            "blocks_played": len(self.played),
-            "stall_count": self.stall_count,
-            "stall_seconds": self.stall_total,
-            "deadline_miss_rate": len(self.deadline_misses) / max(1, len(self.played)),
-            "received_video_bytes": stats.received_bytes,
-            "duplicate_payload_bytes": stats.duplicate_payload_bytes,
-            "expired_packets": stats.expired_packets,
-            "accepted_tokens": stats.accepted_tokens,
-            "video_effective_bitrate_bps": stats.accepted_payload_bytes * 8 / max(duration, 1e-9),
-            "transport_bitrate_bps": stats.received_bytes * 8 / max(duration, 1e-9),
-            "average_playback_latency_seconds": float(
-                np.mean(
-                    [
-                        r["playback_time"] - (r["frame_pts"] - self.asset.pts(0)) / 1e6
-                        for r in self.played
-                    ]
-                )
-            )
-            if self.played
-            else 0,
-            "elapsed_seconds": elapsed,
-            "effective_fps": self.asset.metadata["frame_count"] / max(elapsed, 1e-9),
-            "decode_mean_ms": float(np.mean(self.decoder_ms)) if self.decoder_ms else 0,
-            "decode_p50_ms": float(np.percentile(self.decoder_ms, 50)) if self.decoder_ms else 0,
-            "decode_p95_ms": float(np.percentile(self.decoder_ms, 95)) if self.decoder_ms else 0,
-            "decoder_calls": len(self.decoder_ms),
-            "peak_memory_bytes": self.peak_memory_bytes,
+            "mode": self.hello.mode, "stall_seconds": self.stall_seconds,
+            "freeze_seconds": sum(row.freeze_seconds for row in self.rows),
+            "deadline_misses": sum(row.missed for row in self.rows),
+            "frame_drops": sum(row.stage == 0 for row in self.rows), "frames": len(rows),
+            "playback": rows, "events": self.events, "unique_payload_bytes": self.codec_bytes,
+            "codec_container_bytes_at_received_boundaries": self.container_bytes,
+            "duplicate_payload_bytes": self.duplicate_bytes, "late_enhancement_bytes": self.late_bytes,
         }

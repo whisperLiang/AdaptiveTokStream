@@ -1,90 +1,127 @@
-"""Disk VOD asset; sender reads indices, receiver receives only stream metadata."""
+"""Pre-encoded VOD storage. PCUs are read on demand and never expose source pixels."""
 
+import hashlib
 import json
-from dataclasses import dataclass
+import tempfile
+import time
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
-import numpy as np
+from .backends.contracts import EncodedUnit, ProgressiveBackend, UnitDescriptor
+from .backends.upstream import ROOT, git, sha256
+from .media import FrameAssembler, PreparedVideo, write_json
+from .protocol import Hello, read_hello, read_unit, write_hello, write_unit
 
-from .protocol import BASE, NO_EXPIRY, TokenPacker, TokenPacket
+ASSET_SCHEMA = 2
 
 
-@dataclass
+def cache_key(data: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def repository_version() -> str:
+    return git(ROOT, "rev-parse", "HEAD")
+
+
+@dataclass(frozen=True, slots=True)
+class AssetUnit:
+    descriptor: UnitDescriptor
+    offset: int
+    encode_ms: float
+
+
 class VideoAsset:
-    path: Path
-    metadata: dict
-    tokens: np.ndarray
+    def __init__(self, path: Path, hello: Hello, units: tuple[AssetUnit, ...], meta: dict):
+        self.path, self.hello, self.units, self.metadata = path, hello, units, meta
 
     @classmethod
-    def load(cls, path):
-        path = Path(path)
-        meta = json.loads((path / "asset.json").read_text())
-        tokens = np.load(path / "tokens.npy", allow_pickle=False)
-        expected = ((meta["frame_count"] + 15) // 16, 4, 256)
-        if tokens.shape != expected or tokens.dtype != np.uint16 or np.any(tokens >= 8192):
-            raise ValueError("Invalid pre-encoded token asset")
-        return cls(path, meta, tokens)
+    def load(cls, path: Path) -> "VideoAsset":
+        meta = json.loads((path / "asset.json").read_bytes())
+        if meta["schema"] != ASSET_SCHEMA or cache_key(meta["effective_config"]) != meta["cache_key"]:
+            raise ValueError("incompatible asset schema or cache identity")
+        hello = read_hello((path / "hello.bin").read_bytes()[5:])
+        units = []
+        offset = first = 0
+        previous = None
+        for packed, encode_ms in meta["units"]:
+            descriptor = read_unit(bytes.fromhex(packed), hello)
+            if descriptor.frame_ids[0] != first or (
+                descriptor.dependency is not None and descriptor.dependency != previous
+            ):
+                raise ValueError("asset frame coverage or reference chain is broken")
+            units.append(AssetUnit(descriptor, offset, encode_ms))
+            offset += descriptor.full_size
+            first += descriptor.valid_frames
+            previous = descriptor.key
+        if first != len(hello.pts_us) or offset != (path / "units.bin").stat().st_size:
+            raise ValueError("asset index does not cover the timeline and payload")
+        if (sha256(path / "units.bin") != meta["payload_sha256"]
+                or sha256(path / "hello.bin") != meta["hello_sha256"]):
+            raise ValueError("asset file integrity check failed")
+        return cls(path, hello, tuple(units), meta)
+
+    def __iter__(self) -> Iterator[EncodedUnit]:
+        with (self.path / "units.bin").open("rb") as stream:
+            for entry in self.units:
+                yield EncodedUnit(entry.descriptor, stream.read(entry.descriptor.full_size))
 
     @property
-    def block_count(self):
-        return (self.metadata["frame_count"] + 3) // 4
-
-    @property
-    def fps(self):
-        return Fraction(self.metadata["fps"])
-
-    @property
-    def block_duration(self):
-        return 4 / float(self.fps)
-
-    def pts(self, index):
-        return self.metadata["pts_us"][index * 4]
-
-    def duration(self, index):
-        count = self.metadata["frame_count"]
-        end = min((index + 1) * 4, count)
-        pts = self.metadata["pts_us"]
-        endpoint = pts[end] if end < count else pts[-1] + round(1e6 / float(self.fps))
-        return (endpoint - pts[index * 4]) / 1e6
-
-    def packet(self, index, start, end, deadline_us=NO_EXPIRY):
-        window, g = divmod(index, 4)
-        return TokenPacket(
-            1,
-            bytes.fromhex(self.metadata["model_id"]),
-            window,
-            g,
-            self.pts(index),
-            start,
-            end - start,
-            deadline_us,
-            TokenPacker.pack_tokens(self.tokens[window, g, start:end]),
-            BASE if start == 0 else 0,
-        )
+    def fps(self) -> Fraction:
+        return self.hello.fps
 
 
-def encode_video(prepared_dir, output_dir, backend):
-    from .codec import ProgressiveVideoEncoder
-    from .media import read_prepared
-
-    video = read_prepared(prepared_dir)
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    encoder = ProgressiveVideoEncoder(backend)
-    windows = [
-        encoder.encode_window(video.window(w), w) for w in range((len(video.frames) + 15) // 16)
-    ]
-    np.save(output_dir / "tokens.npy", np.stack([w.tokens for w in windows]), allow_pickle=False)
-    meta = {
-        **video.metadata,
-        "model_id": backend.model_id.hex(),
-        "checkpoint_sha256": backend.sha256,
-        "native_tokens_per_block": backend.native_tokens_per_block,
-        "stream_tokens_per_block": 256,
-        "prepared_dir": str(Path(prepared_dir).resolve()),
-        "encode_calls": encoder.encoding_calls,
-        "encode_time_ms": [w.encode_time_ms for w in windows],
+def encode_video(video: PreparedVideo, backend: ProgressiveBackend, output: Path, *,
+                 qp: int | None, gop_frames: int, effective: dict[str, Any]) -> VideoAsset:
+    backend.capabilities.check_qp(qp)
+    if not backend.capabilities.stateful_reference:
+        gop_frames = 0
+    identity = {
+        "asset_schema": ASSET_SCHEMA, "source_sha256": video.metadata["frames_sha256"],
+        "fps": str(video.fps), "pts_us": video.pts_us, "code": repository_version(),
+        "codec": asdict(backend.identity), "capabilities": asdict(backend.capabilities),
+        "qp": qp, "gop_frames": gop_frames, "encoding_config": effective,
     }
-    (output_dir / "asset.json").write_text(json.dumps(meta, indent=2))
-    return VideoAsset.load(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    if (output / "asset.json").is_file():
+        asset = VideoAsset.load(output)
+        if asset.metadata["cache_key"] != cache_key(identity):
+            raise ValueError("output already contains an asset with a different encoding identity")
+        return asset
+    hello = Hello(1, backend.identity, backend.capabilities, video.width, video.height,
+                  video.fps, video.pts_us, "vod", 1000)
+    assembly = FrameAssembler(video, backend.capabilities, gop_frames)
+    with tempfile.TemporaryDirectory(prefix=".asset-", dir=output) as scratch:
+        stage = Path(scratch)
+        metadata = _write_asset(stage, hello, assembly, backend, qp)
+        metadata.update(schema=ASSET_SCHEMA, effective_config=identity, cache_key=cache_key(identity))
+        write_json(stage / "asset.json", metadata)
+        for name in ("hello.bin", "units.bin", "asset.json"):
+            (stage / name).replace(output / name)
+    return VideoAsset.load(output)
+
+
+def _write_asset(path, hello, assembly, backend, qp):
+    (path / "hello.bin").write_bytes(write_hello(hello))
+    began = time.perf_counter()
+    encoder = backend.create_encoder()
+    startup_ms = (time.perf_counter() - began) * 1000
+    entries = []
+    try:
+        with (path / "units.bin").open("wb") as stream:
+            while ready := assembly.take(len(hello.pts_us)):
+                frames, intra = ready
+                started = time.perf_counter()
+                unit = encoder.encode(frames, qp=qp, force_intra=intra)
+                encode_ms = (time.perf_counter() - started) * 1000
+                hello.check_unit(unit.descriptor)
+                entries.append((write_unit(unit.descriptor)[5:].hex(), encode_ms))
+                stream.write(unit.payload)
+    finally:
+        encoder.close()
+    return {"units": entries, "model_load_ms": startup_ms,
+            "preencode_wall_ms": (time.perf_counter() - began) * 1000,
+            "payload_sha256": sha256(path / "units.bin"), "hello_sha256": sha256(path / "hello.bin"),
+            "storage_bytes": (path / "units.bin").stat().st_size + (path / "hello.bin").stat().st_size}

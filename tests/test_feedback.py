@@ -1,48 +1,47 @@
-from adaptivetokstream.socket_runtime import merge_feedback
+from fractions import Fraction
+
+import pytest
+
+from adaptivetokstream.config import Config
+from adaptivetokstream.estimator import StagePriorEstimator
+from adaptivetokstream.protocol import ACK, STATUS, Ack, Hello, Status, write_ack, write_status
+from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
+from adaptivetokstream.streaming import StreamSender
 
 
-def test_incremental_feedback_merges_prefixes_and_removes_played_blocks():
-    first = {"blocks": [{"index": 0, "prefix": 8}, {"index": 1, "prefix": 0}], "played_blocks": 0}
-    update = {"blocks": [{"index": 1, "prefix": 32}], "played_blocks": 1}
-    result = merge_feedback(first, update)
-    assert result["blocks"] == [{"index": 1, "prefix": 32}]
+def setup_sender(prepared, fake_backend):
+    b = fake_backend()
+    hello = Hello(1, b.identity, b.capabilities, 16, 12, Fraction(30), prepared.pts_us, "vod", 100)
+    prior = StagePriorEstimator()
+    sender = StreamSender(hello, Config(), AdaptiveScheduler(Policy.FIXED, prior, prior))
+    sender.offer(b.create_encoder().encode(prepared.batch(0, 1)))
+    sender.sent(sender.message(0, 0))
+    sender.sent(sender.message(0, 0))
+    return sender
 
 
-def test_sender_paces_service_without_per_packet_rtt(tmp_path):
-    from dataclasses import asdict
+def test_duplicate_ack_is_idempotent_and_contiguous(prepared, fake_backend):
+    sender = setup_sender(prepared, fake_backend)
+    wire = sender.message(0, 0)
+    sender.sent(wire)
+    ack = write_ack((Ack(0, 6, 3, False),))
+    for _ in range(2):
+        sender.feedback(ACK, ack[5:], len(ack), 0.02)
+    assert sender.pending[0].acked_offset == 6
+    assert sender.pending[0].decoded_stage == 3
+    assert sender.ledger.reverse_application_bytes == 2 * len(ack)
+    status = write_status(Status(0, 132, 300_000, 1, 0, 0))
+    sender.feedback(STATUS, status[5:], len(status), 0.05)
+    assert not sender.pending
 
-    import numpy as np
 
-    from adaptivetokstream.asset import VideoAsset
-    from adaptivetokstream.config import Config
-    from adaptivetokstream.network import BandwidthTrace, TraceLink
-    from adaptivetokstream.scheduler import BlockView, RDTable
-    from adaptivetokstream.socket_runtime import SenderRuntime
-
-    meta = {
-        "frame_count": 16,
-        "fps": "30",
-        "pts_us": [round(i / 30 * 1e6) for i in range(16)],
-        "model_id": "61" * 16,
-    }
-    asset = VideoAsset(tmp_path, meta, np.ones((1, 4, 256), dtype=np.uint16))
-    rows = [
-        {"window_id": 0, "block_id": g, "token_budget": k, "mse": 1 / k, "decode_time_ms": 30}
-        for g in range(4)
-        for k in [8, 16, 32, 64, 128, 256]
-    ]
-    sender = SenderRuntime(Config(), asset, RDTable(rows), tmp_path / "sender")
-    sender.pacer = TraceLink(BandwidthTrace.constant(8), rtt_ms=80)
-    sender.feedback = {
-        "blocks": [asdict(BlockView(i, 0, 1 + i / 30 * 4, 4 / 30)) for i in range(4)],
-        "buffer_seconds": 0,
-        "active_decode": None,
-        "last_played": None,
-    }
-    clock = [0.0]
-    sender.now = lambda: clock[0]
-    sender.choose_next_packet()
-    clock[0] = sender.pacer.available_at + 1e-8
-    sender.choose_next_packet()
-    assert len(sender.outbound) == 2
-    assert sender.outbound[1]["requested"] < sender.outbound[0]["send_at"]
+def test_ack_cannot_claim_bytes_only_enqueued(prepared, fake_backend):
+    sender = setup_sender(prepared, fake_backend)
+    wire = sender.message(0, 0)
+    ack = write_ack((Ack(0, 6, 3, False),))
+    with pytest.raises(ValueError, match="TCP"):
+        sender.feedback(ACK, ack[5:], len(ack), 0.02)
+    sender.sent(wire)
+    invalid = write_ack((Ack(0, 2, 3, False),))
+    with pytest.raises(ValueError, match="unavailable"):
+        sender.feedback(ACK, invalid[5:], len(invalid), 0.03)

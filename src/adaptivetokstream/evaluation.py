@@ -1,111 +1,100 @@
-"""Replay displayed historical masks through the real decoder; never score RD estimates."""
+"""Evaluate actual displayed pixels and retain the complete source timeline."""
 
-import csv
+from __future__ import annotations
+
 import json
+from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
+import av
 import numpy as np
 
-from .asset import VideoAsset
-from .media import read_prepared, to_uint8, write_video
-from .metrics import QualityMetrics
+from .media import TIME_BASE, PreparedVideo, write_json
+from .metrics import QualityMetrics, aggregate_quality
+from .profiling import write_csv
 
 
-def validate_playback(records, block_count):
-    if len(records) != block_count or [r["block"] for r in records] != list(range(block_count)):
-        raise ValueError("Playback log must include every block in PTS order")
-    for r in records:
-        i = r["block"]
-        g = i % 4
-        expected = [records[j]["prefix"] for j in range(i - g, i)]
-        if r["history_budgets"] != expected or r["prefix"] not in (8, 16, 32, 64, 128, 256):
-            raise ValueError("Playback mask uses a historical budget that was not displayed")
-
-
-def evaluate_playback(asset_path, log_path, output_dir, backend, save_video=True, metrics=None):
-    asset = VideoAsset.load(asset_path)
-    if asset.metadata["model_id"] != backend.model_id.hex():
-        raise ValueError("Evaluation model ID mismatch")
-    log = json.loads(Path(log_path).read_text())
-    records = log["playback"]
-    validate_playback(records, asset.block_count)
-    video = read_prepared(asset.metadata["prepared_dir"])
-    metrics = metrics or QualityMetrics(backend.device)
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    rows = []
-    recon = []
-    for record in records:
-        i = record["block"]
-        w, g = divmod(i, 4)
-        mask = np.zeros((4, 256), bool)
-        for j, k in enumerate(record["history_budgets"]):
-            mask[j, :k] = True
-        mask[g, : record["prefix"]] = True
-        result = backend.decode_tokens(asset.tokens[w], mask)
-        count = min(4, len(video.frames) - i * 4)
-        pixels = result.frames[:, :, g * 4 : g * 4 + count]
-        q = metrics.evaluate(video.frames[i * 4 : i * 4 + count], pixels)
-        rows.append({**record, **q, "replay_decode_ms": result.elapsed_ms})
-        recon.append(to_uint8(pixels))
-    if save_video:
-        write_video(
-            output_dir / "reconstruction.nut", np.concatenate(recon), video.pts_us, video.fps
-        )
+def evaluate_reconstruction(video: PreparedVideo, reconstruction: Path, log: Path | None, output: Path,
+                            *, device: str, perceptual: bool) -> dict[str, Any]:
+    playback = json.loads(log.read_bytes()) if log is not None else {}
+    if "receiver" in playback and "playback" not in playback:
+        playback = playback["receiver"]
+    display = playback.get("playback", [])
+    if display and len(display) != len(video.pts_us):
+        raise ValueError("playback log does not cover the source PTS")
+    metrics = QualityMetrics(device, perceptual)
+    rows = _scan_video(video, reconstruction, metrics, display)
+    timely = [row["quality"] for row in rows if row["on_time"]]
     summary = {
-        **log.get("summary", {}),
-        **aggregate_quality(rows),
-        "quality_source": "actual native decoder replay with displayed historical masks",
-        "evaluation_replay_seconds": sum(r["replay_decode_ms"] for r in rows) / 1000,
+        "frames": len(rows), "on_time_frames": len(timely),
+        "actual_displayed_quality": aggregate_quality(row["quality"] for row in rows),
+        "conditional_on_time_quality": aggregate_quality(timely),
     }
-    (output_dir / "evaluation.json").write_text(
-        json.dumps({"summary": summary, "blocks": rows}, indent=2)
-    )
-    with open(output_dir / "blocks.csv", "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    if display:
+        summary.update(_qoe_metrics(playback, display, len(rows)))
+    write_csv(output / "display_metrics.csv", [{k: v for k, v in row.items() if k != "quality"} | row["quality"] for row in rows])
+    write_json(output / "evaluation.json", summary)
     return summary
 
 
-def evaluate_reconstruction(asset_path, video_path, log_path, output_dir, device):
-    """Score the actual receiver file and verify every preserved source PTS."""
-    import av
-
-    asset = VideoAsset.load(asset_path)
-    source = read_prepared(asset.metadata["prepared_dir"])
-    with av.open(str(video_path)) as container:
-        frames = list(container.decode(video=0))
-    actual_pts = [round(float(f.pts * f.time_base) * 1e6) for f in frames]
-    if actual_pts != asset.metadata["pts_us"] or any(
-        (f.width, f.height) != (128, 128) for f in frames
-    ):
-        raise ValueError("Receiver frame count, dimensions or PTS differ from original")
-    pixels = np.stack([f.to_ndarray(format="rgb24") for f in frames])
-    log = json.loads(Path(log_path).read_text())
-    validate_playback(log["playback"], asset.block_count)
-    metrics = QualityMetrics(device)
+def _scan_video(video, reconstruction, metrics, display):
     rows = []
-    for i, record in enumerate(log["playback"]):
-        begin = i * 4
-        end = min(begin + 4, len(frames))
-        rows.append({**record, **metrics.evaluate(source.frames[begin:end], pixels[begin:end])})
-    summary = {
-        **log["summary"],
-        **aggregate_quality(rows),
-        "quality_source": "actual receiver FFV1 file after TCP transport",
-    }
-    out = Path(output_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "evaluation.json").write_text(json.dumps({"summary": summary, "blocks": rows}, indent=2))
-    return summary
+    with av.open(str(reconstruction)) as container:
+        stream = container.streams.video[0]
+        for i, frame in enumerate(container.decode(stream)):
+            if i >= len(video.pts_us):
+                raise ValueError("reconstruction contains extra real or padded frames")
+            pts = round(frame.pts * frame.time_base / TIME_BASE)
+            if pts != video.pts_us[i] or (frame.width, frame.height) != (video.width, video.height):
+                raise ValueError(f"reconstruction geometry or PTS mismatch at source frame {i}")
+            rgb = frame.to_ndarray(format="rgb24").transpose(2, 0, 1).copy()[None]
+            quality = metrics.frames(video.frames[i:i + 1], rgb)[0]
+            on_time = not display or bool(display[i]["stage"] and not display[i]["missed"])
+            rows.append({"frame": i, "pts_us": pts, "on_time": on_time, "quality": quality})
+    if len(rows) != len(video.pts_us):
+        raise ValueError("reconstruction does not cover the full source timeline")
+    return rows
 
 
-def aggregate_quality(rows):
-    means = {
-        f"average_{metric}": float(np.mean([r[metric] for r in rows]))
-        for metric in ["psnr", "lpips", "dists", "mse"]
-    }
-    psnr = [r["psnr"] for r in rows]
-    means["quality_variation_psnr"] = float(np.mean(np.abs(np.diff(psnr)))) if len(rows) > 1 else 0
-    return means
+def _qoe_metrics(playback, display, count):
+    quality_steps = [abs(a["stage"] - b["stage"]) for a, b in pairwise(display)]
+    source_start = display[0]["pts_us"]
+    delays = [(r["displayed_at"] - (r["pts_us"] - source_start) / 1e6) * 1000 for r in display]
+    return {"deadline_miss_rate": playback["deadline_misses"] / count,
+            "frame_drop_rate": playback["frame_drops"] / count,
+            "stall_seconds": playback["stall_seconds"], "freeze_seconds": playback["freeze_seconds"],
+            "mean_stage_change": float(np.mean(quality_steps)) if quality_steps else 0.0,
+            "latency_ms_p50": float(np.percentile(delays, 50)),
+            "latency_ms_p95": float(np.percentile(delays, 95))}
+
+
+def bdrate(anchor: list[tuple[float, float]], candidate: list[tuple[float, float]],
+           *, lower_is_better: bool = False) -> dict:
+    """Log-rate integration over the overlapping observed quality range."""
+    from scipy.interpolate import PchipInterpolator
+
+    def curve(samples):
+        valid = sorted({((-q if lower_is_better else q), rate) for rate, q in samples if rate > 0})
+        non_dominated = []
+        best = float("inf")
+        for q, rate in reversed(valid):
+            if rate < best:
+                non_dominated.append((q, rate))
+                best = rate
+        return list(reversed(non_dominated))
+
+    a, b = curve(anchor), curve(candidate)
+    if min(len(a), len(b)) < 4:
+        return {"status": "N/A", "reason": "fewer than four distinct non-dominated points"}
+    low, high = max(a[0][0], b[0][0]), min(a[-1][0], b[-1][0])
+    if low >= high:
+        return {"status": "N/A", "reason": "no shared observed quality interval"}
+    interpolants = [PchipInterpolator([q for q, _ in c], [np.log(r) for _, r in c])
+                    for c in (a, b)]
+    aa, bb = (float(p.integrate(low, high)) for p in interpolants)
+    at = (low + high) / 2
+    return {"status": "PASS", "overlap": [-high, -low] if lower_is_better else [low, high],
+            "bd_rate_percent": float(100 * np.expm1((bb - aa) / (high - low))),
+            "equal_quality": -at if lower_is_better else at,
+            "equal_quality_rate_ratio": float(np.exp(interpolants[1](at) - interpolants[0](at)))}

@@ -1,0 +1,109 @@
+"""Backend selection and capabilities stay outside the streaming engine."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from .contracts import CodecCapabilities, ProgressiveBackend, require_int
+
+QP_GRID = (16, 32, 48, 63)
+
+
+@dataclass(frozen=True, slots=True)
+class BackendConfig:
+    backend: str = "adaptok"
+    variant: str | None = None
+    layers: int | None = None
+    reference_stage: int | None = None
+    checkpoint: Path | None = None
+    device: str = "cuda:0"
+    tile_batch_size: int = 8
+
+
+@dataclass(frozen=True, slots=True)
+class _Spec:
+    family: str
+    frames: int
+    layers: int
+    reference: int
+
+    def capabilities(self, config: BackendConfig) -> CodecCapabilities:
+        if self.family == "adaptok":
+            if config.layers is not None or config.reference_stage is not None:
+                raise ValueError("AdapTok uses all seven native token budgets without a reference stage")
+            if config.variant not in (None, "s128", "s96"):
+                raise ValueError("AdapTok variant must be s128 or s96")
+            require_int(config.tile_batch_size, 1, 135, "tile batch size")
+            return CodecCapabilities(16, 7)
+        if self.family == "native":
+            if any(x is not None for x in (config.variant, config.layers, config.reference_stage)):
+                raise ValueError("Native DCVC has one full prefix and no variant or layer overrides")
+            return CodecCapabilities(self.frames, 1, 1, QP_GRID, max_active_decode_sessions=1,
+                                     isolate_native_peers=True)
+        if config.variant not in (None, "a3", "a4"):
+            raise ValueError("Ordered PHT variant must be a3 or a4")
+        layers = self.layers if config.layers is None else config.layers
+        default = {(1, 8): 5, (1, 16): 10, (8, 8): 4, (8, 16): 8}
+        if type(layers) is not int or (self.frames, layers) not in default:
+            raise ValueError("Ordered supports eight or sixteen progressive layers")
+        reference = default[self.frames, layers] if config.reference_stage is None else config.reference_stage
+        require_int(reference, 1, layers, "Ordered reference stage")
+        return CodecCapabilities(self.frames, layers, reference, QP_GRID,
+                                 incremental_entropy_decode=True, max_active_decode_sessions=1)
+
+
+_REGISTRY = {
+    "adaptok": _Spec("adaptok", 16, 7, 0),
+    "pht_ld": _Spec("ordered", 1, 8, 5),
+    "pht_hts": _Spec("ordered", 8, 16, 8),
+    "native_ld": _Spec("native", 1, 1, 1),
+    "native_hts": _Spec("native", 8, 1, 1),
+}
+
+
+def backends() -> tuple[str, ...]:
+    return tuple(_REGISTRY)
+
+
+def spec_for(config: BackendConfig) -> _Spec:
+    try:
+        return _REGISTRY[config.backend]
+    except KeyError as exc:
+        raise ValueError(f"unknown codec backend {config.backend!r}") from exc
+
+
+def capabilities(config: BackendConfig) -> CodecCapabilities:
+    return spec_for(config).capabilities(config)
+
+
+def build_backend(config: BackendConfig) -> ProgressiveBackend:
+    spec = spec_for(config)
+    caps = spec.capabilities(config)
+    checkpoint = config.checkpoint
+    if checkpoint is None:
+        raise ValueError(f"supply --checkpoint for {config.backend}")
+    factories: dict[str, Callable[..., ProgressiveBackend]] = {
+        "adaptok": _adaptok,
+        "ordered": _ordered,
+        "native": _native,
+    }
+    return factories[spec.family](config, caps, checkpoint.resolve())
+
+
+def _adaptok(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:
+    from .adaptok import AdapTokBackend
+
+    stride = 96 if config.variant == "s96" else 128
+    return AdapTokBackend(stride, checkpoint, config.device, config.tile_batch_size)
+
+
+def _ordered(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:
+    from .pht_tok import PHTTokBackend
+
+    return PHTTokBackend(config.backend, config.variant or "a3", caps, checkpoint, config.device)
+
+
+def _native(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:
+    from .native_dcvc import NativeDCVCBackend
+
+    return NativeDCVCBackend(config.backend, caps, checkpoint, config.device)

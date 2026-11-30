@@ -1,8 +1,6 @@
 """A single persistent TCP framing format and exact application-byte counters."""
 
-import json
 import struct
-from dataclasses import dataclass
 
 MAX_MESSAGE = 16 * 1024 * 1024
 
@@ -11,10 +9,6 @@ def frame_message(kind, payload):
     if len(kind) != 1 or len(payload) + 1 > MAX_MESSAGE:
         raise ValueError("Invalid message type or length")
     return struct.pack(">I", len(payload) + 1) + kind + payload
-
-
-def json_message(kind, data):
-    return frame_message(kind, json.dumps(data, separators=(",", ":"), allow_nan=False).encode())
 
 
 class FrameReader:
@@ -41,29 +35,3 @@ class FrameReader:
     def finish(self):
         if self.buffer:
             raise ValueError("Truncated TCP message at EOF")
-
-
-@dataclass
-class ByteCounter:
-    sent: int = 0
-    received: int = 0
-    video_sent: int = 0
-    video_received: int = 0
-
-
-def stream_manifest(asset, config):
-    keys = (
-        "frame_count",
-        "fps",
-        "model_id",
-        "pts_us",
-        "native_tokens_per_block",
-        "stream_tokens_per_block",
-    )
-    return {
-        "metadata": {key: asset.metadata[key] for key in keys},
-        "initial_buffer_seconds": config.streaming.initial_buffer_seconds,
-        "required_prefix": config.streaming.fixed_tokens
-        if config.streaming.policy == "fixed"
-        else 8,
-    }

@@ -3,24 +3,35 @@ from fractions import Fraction
 import av
 import numpy as np
 
-from adaptivetokstream.media import prepare_video, read_prepared, write_video
+from adaptivetokstream.media import FrameAssembler, prepare_video, read_prepared, write_video
 
 
-def test_pts_frame_count_and_window_padding(tmp_path):
-    source = tmp_path / "input.mkv"
-    pts = np.arange(19, dtype=np.int64) * 40000 + 120000
-    frames = np.full((19, 128, 128, 3), 100, dtype=np.uint8)
-    write_video(source, frames, pts, Fraction(25, 1))
-    out = tmp_path / "prepared"
-    prepare_video(source, out)
-    data = read_prepared(out)
-    assert data.frames.shape == (19, 128, 128, 3)
-    assert np.array_equal(data.pts_us, pts)
-    assert data.window(1).shape == (1, 3, 16, 128, 128)
-    result = tmp_path / "output.mkv"
-    write_video(result, data.frames, data.pts_us, data.fps)
-    with av.open(str(result)) as c:
-        decoded = list(c.decode(video=0))
-        assert len(decoded) == 19
-        actual = np.array([round(float(f.pts * f.time_base) * 1e6) for f in decoded])
-        np.testing.assert_array_equal(actual, pts)
+def test_pts_frame_count_and_native_window_tail(tmp_path, fake_backend):
+    frames = np.arange(17, dtype=np.uint8)[:, None, None, None] + np.zeros((17, 24, 32, 3), np.uint8)
+    stamps = [23_000 + 33_333 * i for i in range(len(frames))]
+    path = tmp_path / "source.nut"
+    write_video(path, frames, stamps, Fraction(30))
+    prepared = tmp_path / "prepared"
+    meta = prepare_video(path, prepared)
+    source = read_prepared(prepared)
+    assert meta["width"] == 32 and meta["height"] == 24
+    assert source.pts_us == tuple(stamps)
+    np.testing.assert_array_equal(source.frames, frames.transpose(0, 3, 1, 2))
+    queue = FrameAssembler(source, fake_backend(16).capabilities, 0)
+    assert queue.take(15) is None
+    first, _ = queue.take(16)
+    end, _ = queue.take(17)
+    assert first.frame_ids == tuple(range(16)) and end.frame_ids == (16,)
+    assert end.pts_us == (stamps[-1],)
+    assert queue.take(17) is None
+    with av.open(str(path)) as c:
+        assert sum(1 for _ in c.decode(video=0)) == 17
+
+
+def test_fps_override_and_offset_preserve_original_samples(tmp_path):
+    frames = np.zeros((3, 12, 16, 3), np.uint8)
+    path = tmp_path / "source.nut"
+    write_video(path, frames, [0, 41_000, 81_000], Fraction(25))
+    meta = prepare_video(path, tmp_path / "prepared", 2, "20", start=1)
+    assert meta["source_pts_us"] == [41_000, 81_000]
+    assert meta["pts_us"] == [41_000, 91_000]

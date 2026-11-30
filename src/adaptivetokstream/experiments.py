@@ -1,188 +1,65 @@
-"""Small reproducible B/C suite: every quality number uses native reconstruction."""
+"""Resumable experiments for a frozen source and one isolated codec environment."""
 
-import csv
+from __future__ import annotations
+
 import json
-from copy import deepcopy
-from pathlib import Path
+import sys
+from dataclasses import asdict
 
-from .asset import VideoAsset
-from .evaluation import evaluate_playback
-from .metrics import QualityMetrics
-from .network import BandwidthTrace
-from .scheduler import RDTable
-from .simulator import simulate
+from .asset import cache_key, encode_video, repository_version
+from .backends.upstream import sha256
+from .media import write_json
+from .profiling import benchmark, freeze_prior, profile_codec
 
 
-def run_experiments(config, asset_path, rd_path, output_dir):
-    out = Path(output_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    asset = VideoAsset.load(asset_path)
-    backend = config.backend()
-    metrics = QualityMetrics(backend.device)
-    root = Path(__file__).resolve().parents[2]
-    swift_trace = (
-        Path(config.network.trace_path)
-        if config.network.trace_path
-        else Path(config.network.swift_path) / "streamer/datasets/test/oboe_trace_2"
+def run_experiments(config, backend, video, args):
+    if video is None or (video.width, video.height) != (1920, 1080):
+        raise ValueError("experiments require a prepared native 1920×1080 source")
+    if args.cohort == "calibration" and video.metadata.get("split") != "train":
+        raise ValueError("Calibration requires an audited Train clip")
+    if args.cohort in ("historical", "frozen") and video.metadata.get("split") != "validation":
+        raise ValueError("evaluation requires a frozen, audited Validation clip")
+    source = video.metadata["frames_sha256"]
+    config_dict = config.to_dict()
+    identity = {"config": config_dict, "codec": asdict(backend.identity), "source": source,
+                "upstream_split": video.metadata.get("split"), "seed": config.seed,
+                "cohort": args.cohort, "code": repository_version(), "psnr_only": args.psnr_only,
+                "trace_sha256": sha256(config.network.trace_path) if config.network.trace_path else None,
+                "prior_sha256": sha256(args.prior) if args.prior else None}
+    key = cache_key(identity)
+    base = args.output
+    report = base / "manifest.json"
+    if report.exists() and json.loads(report.read_bytes())["cache_key"] != key:
+        raise ValueError("experiment output belongs to a different configuration, source or revision")
+    write_json(report, {"cache_key": key, "effective_config": identity, "command": sys.argv,
+                        "optimizer_updates": 0, "test_pixel_reads": 0})
+    qps = (config.streaming.qp,) if config.streaming.qp is not None else (
+        backend.capabilities.qp_candidates or (None,)
     )
-    scenarios = {
-        "swift_original": BandwidthTrace.from_swift(swift_trace, config.network.swift_path),
-        "drop_recovery": BandwidthTrace.from_swift(
-            root / "configs/traces/drop_recovery.txt", config.network.swift_path
-        ),
-        "fixed_0.02mbps": BandwidthTrace.constant(0.02),
-    }
-    rows = []
+    profiles = []
+    for qp in qps:
+        label = f"qp{qp}" if qp is not None else "native_budget"
+        directory = base / label
+        asset = encode_video(video, backend, directory / "asset", qp=qp,
+                             gop_frames=config.streaming.gop_frames, effective=config_dict["codec"])
+        profiles.append(profile_codec(asset, video, backend, directory / "rd",
+                                      device=config.codec.device, perceptual=not args.psnr_only))
+    if args.cohort == "calibration":
+        freeze_prior(profiles, base / "stage-prior.json")
+    if args.bench:
+        runtime = base / "runtime"
+        for mode in ("direct", "incremental"):
+            if not (runtime / mode / "runtime.json").exists():
+                benchmark(video, backend, 32 if backend.capabilities.supports_qp else None,
+                          runtime / mode, incremental=mode == "incremental")
+    if args.dynamics:
+        from .simulator import simulate
 
-    def run(label, cfg, scenario, experiment):
-        folder = out / experiment / scenario / label
-        simulate(asset, RDTable.load(rd_path), cfg, scenarios[scenario], output_dir=folder)
-        summary = evaluate_playback(
-            asset_path,
-            folder / "simulation.json",
-            folder,
-            backend,
-            cfg.evaluation.save_reconstructions,
-            metrics,
-        )
-        rows.append(
-            {
-                "experiment": experiment,
-                "scenario": scenario,
-                "label": label,
-                "byte_cap": cfg.scheduler.max_video_bytes,
-                **summary,
-            }
-        )
-        (out / "results.json").write_text(json.dumps(rows, indent=2))
-        print(
-            f"{experiment}/{scenario}/{label}: PSNR={summary['average_psnr']:.3f}, bytes={summary['sent_video_bytes']}, stall={summary['stall_seconds']:.3f}s",
-            flush=True,
-        )
-
-    for scenario in scenarios:
-        for k in config.codec.budgets:
-            cfg = deepcopy(config)
-            cfg.streaming.policy = "fixed"
-            cfg.streaming.fixed_tokens = k
-            run(f"fixed_{k}", cfg, scenario, "B")
-        for policy in ["greedy", "deadline_mpc"]:
-            cfg = deepcopy(config)
-            cfg.streaming.policy = policy
-            run(policy, cfg, scenario, "B")
-    # Same source, trace, decoder profile and serialized-byte cap. Each method may
-    # leave capacity unused; consumed bytes are reported, never rescaled to match.
-    cap = config.scheduler.max_video_bytes or max(4000, asset.block_count * 100)
-    for content, decode, label in [
-        (False, False, "bandwidth_only"),
-        (True, False, "bandwidth_content"),
-        (True, True, "bandwidth_content_decode"),
-    ]:
-        cfg = deepcopy(config)
-        cfg.streaming.policy = "deadline_mpc"
-        cfg.scheduler.use_content_quality = content
-        cfg.scheduler.use_decode_cost = decode
-        cfg.scheduler.max_video_bytes = cap
-        run(label, cfg, "drop_recovery", "C")
-    fields = list(dict.fromkeys(key for row in rows for key in row))
-    with open(out / "results.csv", "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fields)
-        writer.writeheader()
-        writer.writerows(rows)
-    return {
-        "runs": len(rows),
-        "results": str((out / "results.csv").resolve()),
-        "shared_ablation_byte_cap": cap,
-    }
-
-
-def run_socket_experiment(config, asset_path, rd_path, output_dir):
-    """Experiment D launches the same two CLI programs as separate OS processes."""
-    import socket
-    import subprocess
-    import sys
-    import time
-
-    import yaml
-
-    out = Path(output_dir).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    config_path = out / "run_config.yaml"
-    config_path.write_text(yaml.safe_dump(config.to_dict(), sort_keys=False))
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    ready = out / "receiver.ready"
-    if ready.exists():
-        ready.unlink()
-    base = [sys.executable, "-m", "adaptivetokstream"]
-    with open(out / "receiver.log", "w") as log:
-        receiver = subprocess.Popen(
-            base
-            + [
-                "run-receiver",
-                "--config",
-                str(config_path),
-                "--output",
-                str(out / "receiver"),
-                "--port",
-                str(port),
-                "--ready-file",
-                str(ready),
-            ],
-            stdout=log,
-            stderr=subprocess.STDOUT,
-        )
-        try:
-            deadline = time.monotonic() + 60
-            while not ready.exists():
-                if receiver.poll() is not None:
-                    raise RuntimeError((out / "receiver.log").read_text())
-                if time.monotonic() > deadline:
-                    raise RuntimeError("Receiver startup timed out")
-                time.sleep(0.05)
-            with open(out / "sender.log", "w") as sender_log:
-                subprocess.run(
-                    base
-                    + [
-                        "run-sender",
-                        "--config",
-                        str(config_path),
-                        "--asset",
-                        str(Path(asset_path).resolve()),
-                        "--rd",
-                        str(Path(rd_path).resolve()),
-                        "--output",
-                        str(out / "sender"),
-                        "--port",
-                        str(port),
-                    ],
-                    stdout=sender_log,
-                    stderr=subprocess.STDOUT,
-                    check=True,
-                    timeout=180,
-                )
-            if receiver.wait(timeout=30) != 0:
-                raise RuntimeError((out / "receiver.log").read_text())
-        finally:
-            if receiver.poll() is None:
-                receiver.terminate()
-                receiver.wait(timeout=5)
-    rx = json.loads((out / "receiver/receiver.json").read_text())
-    tx = json.loads((out / "sender/sender.json").read_text())
-    if tx["summary"]["application_bytes"]["received"] != rx["summary"]["application_bytes"]["sent"]:
-        raise RuntimeError("Reverse-direction byte counters disagree")
-    # Score actual socket receiver output; it never loads the sender's token array.
-    from .evaluation import evaluate_reconstruction
-
-    summary = evaluate_reconstruction(
-        asset_path,
-        out / "receiver/reconstruction.nut",
-        out / "receiver/receiver.json",
-        out / "evaluation",
-        config.codec.device,
-    )
-    result = {"sender": tx["summary"], "receiver": rx["summary"], "quality": summary}
-    (out / "experiment_d.json").write_text(json.dumps(result, indent=2))
-    ready.unlink()
-    return result
+        qp = 32 if 32 in qps else qps[0]
+        label = f"qp{qp}" if qp is not None else "native_budget"
+        directory = base / label
+        result = simulate(config, backend, base / "dynamic", asset_path=directory / "asset",
+                          video=video, prior_path=args.prior or base / "stage-prior.json",
+                          rd_path=directory / "rd/rd.json", save_video=args.save_video)
+        write_json(base / "dynamic" / "summary.json", result)
+    return {"cache_key": key, "physical_rd_profiles": len(profiles), "cohort": args.cohort}

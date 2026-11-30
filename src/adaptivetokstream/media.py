@@ -1,123 +1,200 @@
-"""RGB preparation and lossless FFV1 output with explicit source PTS."""
+"""Native RGB frames, an explicit microsecond timeline, and incremental video output."""
+
+from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
 import av
 import numpy as np
+from numpy.typing import NDArray
+from typing_extensions import Self
+
+from .backends.contracts import CodecCapabilities, FrameBatch
+from .backends.upstream import sha256
+
+TIME_BASE = Fraction(1, 1_000_000)
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class PreparedVideo:
-    frames: np.ndarray
-    pts_us: np.ndarray
+    path: Path
+    frames: NDArray[np.uint8]
+    pts_us: tuple[int, ...]
     fps: Fraction
-    metadata: dict
+    metadata: dict[str, Any]
 
-    def window(self, index):
-        import torch
+    @property
+    def width(self) -> int:
+        return self.frames.shape[-1]
 
-        frames = self.frames[index * 16 : (index + 1) * 16]
-        if len(frames) == 0:
-            raise IndexError("Window out of range")
-        if len(frames) < 16:
-            frames = np.concatenate([frames, np.repeat(frames[-1:], 16 - len(frames), axis=0)])
-        return torch.from_numpy(frames.copy()).permute(3, 0, 1, 2).unsqueeze(0).float() / 255
+    @property
+    def height(self) -> int:
+        return self.frames.shape[-2]
 
-
-def write_video(path, frames, pts_us, fps):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if len(frames) != len(pts_us) or len(frames) == 0:
-        raise ValueError("Frames and PTS must have equal, nonzero length")
-    if np.any(np.diff(pts_us) <= 0):
-        raise ValueError("PTS must be strictly increasing")
-    # Matroska stores millisecond PTS; NUT retains the requested microsecond timebase.
-    with av.open(str(path), "w", format="nut") as container:
-        stream = container.add_stream("ffv1", rate=Fraction(fps))
-        stream.width = 128
-        stream.height = 128
-        stream.pix_fmt = "bgr0"
-        stream.time_base = Fraction(1, 1_000_000)
-        stream.codec_context.time_base = Fraction(1, 1_000_000)
-        for image, pts in zip(frames, pts_us):
-            frame = av.VideoFrame.from_ndarray(np.asarray(image, dtype=np.uint8), format="rgb24")
-            frame.pts = int(pts)
-            frame.time_base = Fraction(1, 1_000_000)
-            for packet in stream.encode(frame):
-                container.mux(packet)
-        for packet in stream.encode():
-            container.mux(packet)
+    def batch(self, start: int, stop: int) -> FrameBatch:
+        return FrameBatch(self.frames[start:stop], tuple(range(start, stop)), self.pts_us[start:stop])
 
 
-def prepare_video(input_path, output_dir, limit_frames=None, fps_override=None):
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    frames = []
-    pts = []
-    with av.open(str(input_path)) as container:
+def read_prepared(path: Path) -> PreparedVideo:
+    meta = json.loads((path / "video.json").read_bytes())
+    pts = tuple(meta["pts_us"])
+    shape = (len(pts), 3, meta["height"], meta["width"])
+    storage = meta.get("storage", "frames.npy")
+    pixels = path / storage
+    if storage == "frames.npy":
+        frames = np.load(pixels, mmap_mode="c", allow_pickle=False)
+    elif storage == "frames.rgb":
+        frames = np.memmap(pixels, mode="c", shape=shape, dtype=np.uint8)
+    else:
+        raise ValueError("unknown prepared video pixel representation")
+    fps = Fraction(str(meta["fps"]))
+    if fps <= 0 or not len(pts) or any(b <= a for a, b in pairwise(pts)):
+        raise ValueError("invalid source frame timeline")
+    if frames.shape != shape or frames.dtype != np.uint8 or sha256(pixels) != meta["frames_sha256"]:
+        raise ValueError("prepared RGB data differ from the manifest")
+    return PreparedVideo(path, frames, pts, fps, meta)
+
+
+def prepare_video(source: Path, directory: Path, limit_frames: int | None = None,
+                  fps_override: str | None = None, *, start: int = 0) -> dict:
+    if limit_frames is not None and limit_frames < 1 or start < 0:
+        raise ValueError("invalid source frame range")
+    directory.mkdir(parents=True, exist_ok=True)
+    temporary = directory / "frames.tmp.rgb"
+    with av.open(str(source)) as container, temporary.open("wb") as out:
         stream = container.streams.video[0]
-        fps = Fraction(str(fps_override)) if fps_override else stream.average_rate
+        fps = Fraction(fps_override) if fps_override else stream.average_rate
         if fps is None or fps <= 0:
-            raise ValueError("Video FPS unavailable; specify --fps")
-        frames, pts = _read_frames(container, stream, limit_frames)
-    if not frames or np.any(np.diff(pts) <= 0):
-        raise ValueError("Video is empty or has non-increasing timestamps")
-    original_pts = pts.copy()
-    if fps_override:
-        pts = [pts[0] + round(i / float(fps) * 1e6) for i in range(len(frames))]
-    meta = {
-        "source": str(Path(input_path).resolve()),
-        "fps": str(fps),
-        "frame_count": len(frames),
-        "resolution": 128,
-        "fps_override": fps_override,
-        "source_pts_us": original_pts,
-        "pts_us": pts,
-        "padding": "repeat last frame only inside final encoder window",
+            raise ValueError("video FPS unavailable, supply --fps")
+        width, height = stream.width, stream.height
+        pts = _export_frames(container, stream, out, width, height, start, limit_frames)
+    if not pts or any(b <= a for a, b in pairwise(pts)):
+        raise ValueError("source video is empty or PTS are not strictly increasing")
+    output_pts = [pts[0] + round(i * 1_000_000 / fps) for i in range(len(pts))] if fps_override else pts
+    metadata = {
+        "source": str(source.resolve()), "input_sha256": sha256(source), "start": start,
+        "width": width, "height": height, "fps": str(fps), "length": len(pts),
+        "source_pts_us": pts, "pts_us": output_pts, "frames_sha256": sha256(temporary),
+        "storage": "frames.rgb",
     }
-    np.savez_compressed(
-        output_dir / "prepared.npz", frames=np.stack(frames), pts_us=np.array(pts, dtype=np.int64)
-    )
-    (output_dir / "video.json").write_text(json.dumps(meta, indent=2))
-    return meta
+    temporary.replace(directory / "frames.rgb")
+    write_json(directory / "video.json", metadata)
+    return metadata
 
 
-def read_prepared(path):
-    path = Path(path)
-    with np.load(path / "prepared.npz", allow_pickle=False) as data:
-        frames = data["frames"]
-        pts = data["pts_us"]
-    meta = json.loads((path / "video.json").read_text())
-    return PreparedVideo(frames, pts, Fraction(meta["fps"]), meta)
-
-
-def to_uint8(frames):
-    return (
-        (frames.detach().float().clamp(0, 1)[0].permute(1, 2, 3, 0).cpu().numpy() * 255)
-        .round()
-        .astype(np.uint8)
-    )
-
-
-def _read_frames(container, stream, limit_frames):
-    frames, pts = [], []
-    for f in container.decode(stream):
-        if f.pts is None:
-            raise ValueError("Input frame missing PTS")
-        pts.append(round(float(f.pts * f.time_base) * 1_000_000))
-        # Match upstream evaluation: resize shortest edge then center crop.
-        scale = 128 / min(f.width, f.height)
-        arr = f.reformat(
-            width=max(128, round(f.width * scale)),
-            height=max(128, round(f.height * scale)),
-            format="rgb24",
-        ).to_ndarray()
-        top = (arr.shape[0] - 128) // 2
-        left = (arr.shape[1] - 128) // 2
-        frames.append(arr[top : top + 128, left : left + 128].copy())
-        if limit_frames and len(frames) >= limit_frames:
+def _export_frames(container, stream, out, width, height, start, limit):
+    pts = []
+    for index, frame in enumerate(container.decode(stream)):
+        if index < start:
+            continue
+        if (frame.width, frame.height) != (width, height) or frame.pts is None or frame.time_base is None:
+            raise ValueError("input requires constant native geometry and explicit PTS")
+        out.write(frame.to_ndarray(format="rgb24").transpose(2, 0, 1).tobytes())
+        pts.append(round(frame.pts * frame.time_base / TIME_BASE))
+        if limit is not None and len(pts) >= limit:
             break
-    return frames, pts
+    return pts
+
+
+class FrameAssembler:
+    """Only returns a plan whose last frame is already available to the encoder."""
+
+    def __init__(self, video: PreparedVideo, capabilities: CodecCapabilities, gop_frames: int):
+        if gop_frames and (gop_frames < 2 or (gop_frames - 1) % capabilities.frames_per_unit):
+            raise ValueError("GOP must start with one I frame and fit whole native P units")
+        self.video = video
+        self.capabilities = capabilities
+        self.gop_frames = gop_frames
+        self.next_frame = 0
+        self.last_intra = 0
+        self.recover = False
+
+    def plan(self) -> tuple[int, int, bool] | None:
+        start = self.next_frame
+        if start == len(self.video.pts_us):
+            return None
+        periodic = self.gop_frames and start - self.last_intra >= self.gop_frames
+        intra = self.capabilities.stateful_reference and (start == 0 or self.recover or bool(periodic))
+        count = 1 if intra else self.capabilities.frames_per_unit
+        return start, min(start + count, len(self.video.pts_us)), intra
+
+    def take(self, captured_frames: int) -> tuple[FrameBatch, bool] | None:
+        plan = self.plan()
+        if plan is None or plan[1] > captured_frames:
+            return None
+        first, stop, intra = plan
+        self.next_frame = stop
+        if intra:
+            self.last_intra = first
+            self.recover = False
+        return self.video.batch(first, stop), intra
+
+
+class VideoWriter:
+    def __init__(self, path: Path, width: int, height: int, fps: Fraction):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.container = av.open(str(path), "w", format="nut")
+        self.stream = self.container.add_stream("ffv1", rate=fps)
+        self.stream.width, self.stream.height = width, height
+        self.stream.pix_fmt = "bgr0"
+        self.stream.time_base = TIME_BASE
+        self.stream.codec_context.time_base = TIME_BASE
+        self.last_pts: int | None = None
+
+    def write(self, rgb: NDArray[np.uint8], pts_us: int) -> None:
+        if self.last_pts is not None and pts_us <= self.last_pts:
+            raise ValueError("output PTS must strictly increase")
+        frame = av.VideoFrame.from_ndarray(np.asarray(rgb, dtype=np.uint8), format="rgb24")
+        frame.pts, frame.time_base = int(pts_us), TIME_BASE
+        for packet in self.stream.encode(frame):
+            self.container.mux(packet)
+        self.last_pts = pts_us
+
+    def close(self) -> None:
+        try:
+            for packet in self.stream.encode():
+                self.container.mux(packet)
+        finally:
+            self.container.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_args) -> None:
+        self.close()
+
+
+def write_video(path: Path, frames: Iterable[NDArray[np.uint8]], pts_us: Iterable[int],
+                fps: Fraction) -> None:
+    frames = iter(frames)
+    first = next(frames)
+    height, width = first.shape[:2]
+    pts = iter(pts_us)
+    with VideoWriter(path, width, height, fps) as writer:
+        writer.write(first, int(next(pts)))
+        for frame, stamp in zip(frames, pts, strict=True):
+            writer.write(frame, int(stamp))
+
+
+def to_uint8(frame: Any) -> NDArray[np.uint8]:
+    if isinstance(frame, np.ndarray):
+        if frame.dtype == np.uint8:
+            return np.ascontiguousarray(frame.transpose(1, 2, 0))
+        return np.rint(np.clip(frame, 0, 1).transpose(1, 2, 0) * 255).astype(np.uint8)
+    import torch
+
+    pixels = frame.detach().clamp(0, 1).mul(255).round().to(dtype=torch.uint8)
+    return pixels.permute(1, 2, 0).cpu().numpy()
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    temporary.replace(path)

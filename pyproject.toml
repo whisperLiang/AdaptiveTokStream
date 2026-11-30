@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "adaptivetokstream"
-version = "0.1.0"
-description = "Pre-encoded AdapTok VOD with progressive discrete token transport"
+version = "0.2.0"
+description = "Unified framework for progressive adaptive video streaming"
 requires-python = ">=3.10"
-dependencies = ["numpy<2", "PyYAML", "av>=12"]
+dependencies = ["numpy>=1.26,<3", "PyYAML", "av>=12", "typing-extensions>=4.7"]
 
 [project.optional-dependencies]
-codec = ["torch==2.5.1", "torchvision==0.20.1", "einops", "easydict", "timm", "transformers<5", "huggingface-hub<1", "safetensors", "pandas", "tensorboard", "decord", "lpips", "scipy", "pulp", "requests", "DISTS-pytorch"]
-dev = ["pytest", "pytest-cov", "ruff", "radon", "mutmut"]
+metrics = ["lpips", "DISTS-pytorch", "scipy", "matplotlib"]
+dev = ["pytest", "pytest-cov", "ruff", "radon", "mutmut", "mypy", "scipy"]
 
 [project.scripts]
 adaptivetokstream = "adaptivetokstream.cli:main"
@@ -21,14 +21,14 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["model: requires official AdapTok weights and CUDA", "socket: starts independent sender/receiver processes"]
+markers = ["model: needs pinned codec weights and CUDA", "socket: starts independent sender/receiver processes"]
 
 [tool.ruff]
 line-length = 100
 
 [tool.mutmut]
 source_paths = ["src/adaptivetokstream/protocol.py"]
-pytest_add_cli_args_test_selection = ["tests/test_protocol.py"]
+pytest_add_cli_args_test_selection = ["tests/test_protocol.py", "tests/streaming/test_wire.py"]
 pytest_add_cli_args = ["-q"]
 
 [tool.coverage.run]
@@ -37,3 +37,7 @@ patch = ["subprocess"]
 
 [tool.coverage.report]
 include = ["*/src/adaptivetokstream/*"]
+
+[tool.mypy]
+ignore_missing_imports = true
+python_version = "3.10"

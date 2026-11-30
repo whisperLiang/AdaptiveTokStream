@@ -1,146 +1,250 @@
-"""Single canonical wire format: network byte order, MSB-first 13-bit IDs.
+"""Versioned session metadata, progressive byte ranges, and compact feedback."""
 
-IDs are concatenated most-significant bit first, padded with zero low bits in
-only the final byte. CRC32 covers the entire header (CRC field zeroed) and payload.
-Time fields are unsigned microseconds relative to the stream's monotonic epoch.
-model_id is the first 16 bytes of the checkpoint SHA256. No tensor serialization.
-"""
-
+import json
 import struct
 import zlib
-from dataclasses import dataclass
-from numbers import Integral
+from dataclasses import asdict, dataclass
+from fractions import Fraction
 
-HEADER = struct.Struct(">4sBI16sIBQHHQIHI")
-HEADER_SIZE = HEADER.size
-NO_EXPIRY = (1 << 64) - 1
-BASE = 1
+from .backends.contracts import (
+    MAX_FRAMES,
+    MAX_ID,
+    MAX_STAGE,
+    MAX_UNIT_BYTES,
+    CodecCapabilities,
+    CodecIdentity,
+    PrefixPoint,
+    ReferenceDependency,
+    UnitDescriptor,
+    require_int,
+)
+from .transport import frame_message
 
-
-def _validate_unsigned(value, limit):
-    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value < limit:
-        raise ValueError("Invalid packet header value")
-
-
-class TokenPacker:
-    @staticmethod
-    def pack_tokens(token_ids) -> bytes:
-        bits = 0
-        count = 0
-        for value in token_ids:
-            if isinstance(value, bool) or not isinstance(value, Integral) or not 0 <= value < 8192:
-                raise ValueError("Token IDs must be integers in [0, 8192)")
-            bits = (bits << 13) | int(value)
-            count += 1
-        padding = (-13 * count) % 8
-        return (bits << padding).to_bytes((13 * count + 7) // 8, "big")
-
-    @staticmethod
-    def unpack_tokens(payload: bytes, count: int) -> list[int]:
-        if not isinstance(count, int) or count < 0 or len(payload) != (13 * count + 7) // 8:
-            raise ValueError("Invalid token count or payload length")
-        bits = int.from_bytes(payload, "big")
-        padding = (-13 * count) % 8
-        if bits & ((1 << padding) - 1):
-            raise ValueError("Nonzero token padding")
-        bits >>= padding
-        return [(bits >> (13 * i)) & 8191 for i in reversed(range(count))]
+HELLO, UNIT, DATA, ACK, STATUS, RECOVER, EOS = (b"H", b"U", b"D", b"A", b"S", b"R", b"E")
+VERSION = 2
+DATA_LIMIT = 65_536
+_FRAME_BYTES = 5
+_PACKET = struct.Struct(">4sBIIIIBI")
+_UNIT = struct.Struct(">IIBBBBII")
+_PREFIX = struct.Struct(">II")
+_TIME = struct.Struct(">q")
+_U32 = struct.Struct(">I")
+_NONE = 2**32 - 1
+_ACK = struct.Struct(">IIBB")
+_STATUS = struct.Struct(">IIIIdQ")
+MAX_TIMELINE = 1_000_000
 
 
-@dataclass(frozen=True)
-class TokenPacket:
+@dataclass(frozen=True, slots=True)
+class Hello:
     stream_id: int
-    model_id: bytes
-    window_id: int
-    block_id: int
-    frame_pts: int
-    token_start: int
-    token_count: int
-    deadline: int
+    codec: CodecIdentity
+    capabilities: CodecCapabilities
+    width: int
+    height: int
+    fps: Fraction
+    pts_us: tuple[int, ...]
+    mode: str
+    delay_ms: int
+
+    def __post_init__(self) -> None:
+        from itertools import pairwise
+
+        require_int(self.stream_id, 0, 2**32 - 1, "stream ID")
+        require_int(self.width, 1, 8192, "width")
+        require_int(self.height, 1, 8192, "height")
+        require_int(self.delay_ms, 1, 120_000, "playback delay")
+        if self.mode not in ("vod", "live") or not 0 < self.fps <= 1000:
+            raise ValueError("invalid playback mode or FPS")
+        require_int(len(self.pts_us), 1, MAX_TIMELINE, "frame timeline length")
+        if any(a >= b for a, b in pairwise(self.pts_us)):
+            raise ValueError("HELLO PTS must strictly increase")
+        for pts in (self.pts_us[0], self.pts_us[-1]):
+            require_int(pts, -(2**63), 2**63 - 1, "PTS")
+
+    def check_unit(self, d: UnitDescriptor) -> None:
+        end = d.frame_ids[-1] + 1
+        if (d.width, d.height, d.codec) != (self.width, self.height, self.codec):
+            raise ValueError("UNIT disagrees with HELLO geometry or codec")
+        if end > len(self.pts_us) or d.pts_us != self.pts_us[d.frame_ids[0]:end]:
+            raise ValueError("UNIT frame timeline differs from HELLO")
+        self.capabilities.check_unit(d)
+
+
+def write_hello(hello: Hello) -> bytes:
+    meta = asdict(hello)
+    del meta["pts_us"]
+    meta["fps"] = str(hello.fps)
+    meta["version"] = VERSION
+    document = json.dumps(meta, separators=(",", ":"), allow_nan=False).encode()
+    timeline = struct.pack(f">{len(hello.pts_us)}q", *hello.pts_us)
+    return frame_message(HELLO, _U32.pack(len(document)) + document + timeline)
+
+
+def read_hello(raw: bytes) -> Hello:
+    if len(raw) < _U32.size:
+        raise ValueError("truncated HELLO")
+    length = _U32.unpack_from(raw)[0]
+    start = _U32.size + length
+    if length > 8192 or start >= len(raw) or (len(raw) - start) % _TIME.size:
+        raise ValueError("invalid HELLO metadata or timeline length")
+    count = (len(raw) - start) // _TIME.size
+    require_int(count, 1, MAX_TIMELINE, "frame timeline length")
+    try:
+        meta = json.loads(raw[_U32.size:start])
+        if meta.pop("version") != VERSION:
+            raise ValueError("unsupported protocol version")
+        identity = meta.pop("codec")
+        capability = meta.pop("capabilities")
+        identity["weights_sha256"] = tuple(identity["weights_sha256"])
+        capability["qp_candidates"] = tuple(capability["qp_candidates"])
+        meta["fps"] = Fraction(meta["fps"])
+        return Hello(codec=CodecIdentity(**identity), capabilities=CodecCapabilities(**capability),
+                     pts_us=struct.unpack_from(f">{count}q", raw, start), **meta)
+    except (AttributeError, KeyError, TypeError, ZeroDivisionError) as exc:
+        raise ValueError("invalid HELLO fields") from exc
+
+
+def write_unit(d: UnitDescriptor) -> bytes:
+    header = _UNIT.pack(d.unit_id, d.frame_ids[0], d.valid_frames, d.full_stage,
+                        255 if d.qp is None else d.qp, d.reference_stage,
+                        _NONE if d.reference_version is None else d.reference_version,
+                        _NONE if d.dependency is None else d.dependency.unit_id)
+    return frame_message(UNIT, header + b"".join(
+        _PREFIX.pack(r.end_offset, r.container_bytes) for r in d.prefixes
+    ))
+
+
+def read_unit(raw: bytes, hello: Hello) -> UnitDescriptor:
+    if len(raw) < _UNIT.size:
+        raise ValueError("truncated UNIT")
+    unit_id, first, count, stages, qp, reference_stage, version, parent = _UNIT.unpack_from(raw)
+    require_int(count, 1, MAX_FRAMES, "unit frames")
+    require_int(stages, 1, MAX_STAGE, "unit prefixes")
+    if first + count > len(hello.pts_us) or len(raw) != _UNIT.size + stages * _PREFIX.size:
+        raise ValueError("invalid UNIT frame count or prefix table length")
+    dependency = None if parent == _NONE else ReferenceDependency(parent, version)
+    points = tuple(PrefixPoint(stage, end, overhead) for stage, (end, overhead) in
+                   enumerate(_PREFIX.iter_unpack(raw[_UNIT.size:]), 1))
+    d = UnitDescriptor(unit_id, tuple(range(first, first + count)), hello.pts_us[first:first + count],
+                       hello.width, hello.height, hello.codec, points, None if qp == 255 else qp,
+                       None if version == _NONE else version, reference_stage, parent == _NONE,
+                       dependency)
+    hello.check_unit(d)
+    return d
+
+
+@dataclass(frozen=True, slots=True)
+class ProgressivePacket:
+    stream_id: int
+    unit_id: int
+    byte_offset: int
     payload: bytes
     flags: int = 0
-    version: int = 1
 
-    def validate(self):
-        bounds = (
-            (self.stream_id, 2**32),
-            (self.window_id, 2**32),
-            (self.block_id, 4),
-            (self.frame_pts, 2**64),
-            (self.deadline, 2**64),
-        )
-        for value, limit in bounds:
-            _validate_unsigned(value, limit)
-        if self.version != 1 or len(self.model_id) != 16 or self.flags not in (0, BASE):
-            raise ValueError("Unsupported version, model ID, or flags")
-        _validate_unsigned(self.token_start, 256)
-        _validate_unsigned(self.token_count, 257)
-        if not 1 <= self.token_count <= 256 - self.token_start:
-            raise ValueError("Invalid token range")
-        TokenPacker.unpack_tokens(self.payload, self.token_count)
-
-    def _header(self, checksum):
-        return HEADER.pack(
-            b"ATKS",
-            self.version,
-            self.stream_id,
-            self.model_id,
-            self.window_id,
-            self.block_id,
-            self.frame_pts,
-            self.token_start,
-            self.token_count,
-            self.deadline,
-            len(self.payload),
-            self.flags,
-            checksum,
-        )
+    def _header(self, crc: int) -> bytes:
+        require_int(self.stream_id, 0, 2**32 - 1, "stream ID")
+        require_int(self.unit_id, 0, MAX_ID, "unit ID")
+        require_int(len(self.payload), 1, DATA_LIMIT, "DATA payload length")
+        require_int(self.byte_offset, 0, MAX_UNIT_BYTES - len(self.payload), "byte offset")
+        require_int(self.flags, 0, 0, "DATA flags")
+        return _PACKET.pack(b"ATSP", VERSION, self.stream_id, self.unit_id, self.byte_offset,
+                            len(self.payload), self.flags, crc)
 
     def serialize(self) -> bytes:
-        self.validate()
-        checksum = zlib.crc32(self._header(0) + self.payload)
-        return self._header(checksum) + self.payload
+        header = self._header(0)
+        checksum = zlib.crc32(self.payload, zlib.crc32(header))
+        return header[:-4] + _U32.pack(checksum) + self.payload
 
     @classmethod
-    def deserialize(cls, data: bytes):
-        if len(data) < HEADER_SIZE:
-            raise ValueError("Truncated packet header")
-        (
-            magic,
-            version,
-            stream,
-            model,
-            window,
-            block,
-            pts,
-            start,
-            count,
-            deadline,
-            length,
-            flags,
-            checksum,
-        ) = HEADER.unpack_from(data)
-        if magic != b"ATKS" or len(data) != HEADER_SIZE + length:
-            raise ValueError("Packet magic or length mismatch")
-        packet = cls(
-            stream,
-            model,
-            window,
-            block,
-            pts,
-            start,
-            count,
-            deadline,
-            data[HEADER_SIZE:],
-            flags,
-            version,
-        )
-        packet.validate()
-        if zlib.crc32(packet._header(0) + packet.payload) != checksum:
-            raise ValueError("Packet checksum mismatch")
+    def deserialize(cls, raw: bytes) -> "ProgressivePacket":
+        if len(raw) < _PACKET.size:
+            raise ValueError("truncated DATA header")
+        magic, version, stream, unit, offset, length, flags, checksum = _PACKET.unpack_from(raw)
+        if magic != b"ATSP" or version != VERSION or length != len(raw) - _PACKET.size:
+            raise ValueError("DATA magic, version or length mismatch")
+        packet = cls(stream, unit, offset, raw[_PACKET.size:], flags)
+        if zlib.crc32(packet.payload, zlib.crc32(packet._header(0))) != checksum:
+            raise ValueError("DATA checksum mismatch")
         return packet
 
-    @property
-    def wire_bytes(self):
-        """TCP message length (4), message kind (1), and serialized packet."""
-        return 5 + len(self.serialize())
+
+def data_frames(stream_id: int, unit_id: int, offset: int, data: bytes):
+    for start in range(0, len(data), DATA_LIMIT):
+        packet = ProgressivePacket(stream_id, unit_id, offset + start, data[start:start + DATA_LIMIT])
+        yield frame_message(DATA, packet.serialize())
+
+
+def data_wire_bytes(payload_size: int) -> int:
+    require_int(payload_size, 0, MAX_UNIT_BYTES, "delta length")
+    packets = (payload_size + DATA_LIMIT - 1) // DATA_LIMIT
+    return payload_size + packets * (_PACKET.size + _FRAME_BYTES)
+
+
+@dataclass(frozen=True, slots=True)
+class Ack:
+    unit_id: int
+    offset: int
+    decoded_stage: int
+    reference_committed: bool
+
+    def __post_init__(self) -> None:
+        require_int(self.unit_id, 0, MAX_ID, "ACK unit ID")
+        require_int(self.offset, 0, MAX_UNIT_BYTES, "ACK cumulative offset")
+        require_int(self.decoded_stage, 0, MAX_STAGE, "ACK stage")
+        if type(self.reference_committed) is not bool:
+            raise ValueError("invalid ACK reference flag")
+
+
+def write_ack(records: tuple[Ack, ...]) -> bytes:
+    return frame_message(ACK, b"".join(
+        _ACK.pack(a.unit_id, a.offset, a.decoded_stage, int(a.reference_committed)) for a in records
+    ))
+
+
+def read_ack(raw: bytes) -> tuple[Ack, ...]:
+    if not raw or len(raw) % _ACK.size or len(raw) > _ACK.size * 1024:
+        raise ValueError("invalid cumulative ACK length")
+    if any(flags not in (0, 1) for *_, flags in _ACK.iter_unpack(raw)):
+        raise ValueError("invalid cumulative ACK flags")
+    return tuple(Ack(unit, offset, stage, bool(flags)) for unit, offset, stage, flags in
+                 _ACK.iter_unpack(raw))
+
+
+@dataclass(frozen=True, slots=True)
+class Status:
+    reserved_bytes: int
+    decode_us: int
+    goodput_bytes_per_second: float
+    playback_frame: int = 0
+    stall_us: int = 0
+    retired_through: int = -1
+
+
+def write_status(status: Status) -> bytes:
+    return frame_message(STATUS, _STATUS.pack(status.reserved_bytes, status.decode_us, status.playback_frame,
+                                               _NONE if status.retired_through == -1 else status.retired_through,
+                                               status.goodput_bytes_per_second, status.stall_us))
+
+
+def read_status(raw: bytes) -> Status:
+    from math import isfinite
+
+    if len(raw) != _STATUS.size:
+        raise ValueError("invalid STATUS size")
+    occupied, cost, playback, retired, goodput, stall = _STATUS.unpack(raw)
+    status = Status(occupied, cost, goodput, playback, stall, -1 if retired == _NONE else retired)
+    if not isfinite(status.goodput_bytes_per_second) or status.goodput_bytes_per_second < 0:
+        raise ValueError("invalid STATUS goodput")
+    return status
+
+
+def write_recover(unit_id: int) -> bytes:
+    require_int(unit_id, 0, MAX_ID, "missing reference ID")
+    return frame_message(RECOVER, _U32.pack(unit_id))
+
+
+def read_recover(raw: bytes) -> int:
+    if len(raw) != _U32.size:
+        raise ValueError("invalid RECOVER length")
+    return _U32.unpack(raw)[0]

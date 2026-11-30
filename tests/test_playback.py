@@ -1,72 +1,68 @@
-import numpy as np
-import pytest
+from fractions import Fraction
 
-from adaptivetokstream.asset import VideoAsset
-from adaptivetokstream.playback import PlaybackSession
-
-
-def asset(tmp_path):
-    meta = {
-        "frame_count": 16,
-        "fps": "30",
-        "model_id": "61" * 16,
-        "pts_us": [round(i / 30 * 1e6) for i in range(16)],
-    }
-    return VideoAsset(tmp_path, meta, np.ones((1, 4, 256), dtype=np.uint16))
+from adaptivetokstream.buffer import ProgressiveReceiver
+from adaptivetokstream.playback import Playback
+from adaptivetokstream.protocol import Hello, ProgressivePacket
 
 
-def test_no_receive_or_decode_completion_means_no_playback(tmp_path):
-    a = asset(tmp_path)
-    s = PlaybackSession(a, initial_buffer=0.1, required_prefix=8)
-    s.advance(0.1)
-    assert not s.played and s.stall_start == 0.1
-    s.append(a.packet(0, 0, 8), 0.2)
-    job = s.begin_decode(0.2)
-    s.advance(0.3)
-    assert not s.played
-    s.complete_decode(job, 0.4, elapsed_ms=200)
-    s.advance(0.4)
-    assert s.played[0]["stall_seconds"] == pytest.approx(0.3)
-    assert s.played[0]["prefix"] == 8
-    assert s.buffer.block(0, 0).played
+def setup(backend, prepared, mode):
+    hello = Hello(9, backend.identity, backend.capabilities, 16, 12, Fraction(30),
+                  prepared.pts_us[:3], mode, 100)
+    rx = ProgressiveReceiver(backend.create_decoder(), backend.identity, backend.capabilities)
+    play = Playback(hello, rx)
+    return play, backend.create_encoder()
 
 
-def test_played_enhancement_and_stale_history_decode(tmp_path):
-    a = asset(tmp_path)
-    s = PlaybackSession(a, initial_buffer=1, required_prefix=8)
-    s.append(a.packet(0, 0, 8), 0)
-    s.append(a.packet(1, 0, 8), 0)
-    j = s.begin_decode(0)
-    s.complete_decode(j, 0.01, 10)
-    j = s.begin_decode(0.01)
-    s.complete_decode(j, 0.02, 10)
-    s.append(a.packet(0, 8, 16), 0.03)
-    j = s.begin_decode(0.03)
-    s.complete_decode(j, 0.04, 10)
-    s.advance(1)
-    assert s.played[0]["prefix"] == 16
-    assert s.append(a.packet(0, 16, 32), 1.01).status == "played"
-    s.advance(1.133334)
-    assert len(s.played) == 1
-    j = s.begin_decode(1.134)
-    assert j.index == 1
+def decode(play, now):
+    job = play.decode_ready(now)
+    assert job is not None
+    result = job.run(play.receiver.decoder)
+    play.decoded(job, result, now + 0.01)
 
 
-def test_expired_enhancement_keeps_base(tmp_path):
-    a = asset(tmp_path)
-    s = PlaybackSession(a, 1, 8)
-    s.append(a.packet(0, 0, 8), 0)
-    assert s.append(a.packet(0, 8, 16, deadline_us=1000), 0.002).status == "expired"
-    assert s.buffer.prefix(0, 0) == 8
+def test_late_enhancement_cannot_revise_a_displayed_frame(prepared, fake_backend):
+    backend = fake_backend(2)
+    play, encoder = setup(backend, prepared, "live")
+    unit = encoder.encode(prepared.batch(0, 2))
+    play.begin_unit(unit.descriptor)
+    play.receive(ProgressivePacket(9, 0, 0, unit.prefix(1)), 0.05)
+    decode(play, 0.06)
+    play.advance(0.10)
+    play.receive(ProgressivePacket(9, 0, 2, unit.delta(1, 3)), 0.101)
+    decode(play, 0.105)
+    play.advance(0.134)
+    assert [row.stage for row in play.rows] == [1, 3]
+    play.receive(ProgressivePacket(9, 0, 2, unit.delta(1, 3)), 0.14)
+    assert play.late_bytes == 4
+    play.advance(0.167)
+    assert play.rows[-1].displayed_from == 1 and play.rows[-1].stage == 0
 
 
-def test_late_decode_completion_records_miss_without_prior_timer_wakeup(tmp_path):
-    a = asset(tmp_path)
-    s = PlaybackSession(a, initial_buffer=0.1, required_prefix=8)
-    s.append(a.packet(0, 0, 8), 0)
-    job = s.begin_decode(0)
-    # The OS may resume the receiver after its timer deadline has already passed.
-    s.complete_decode(job, 0.4, elapsed_ms=400)
-    s.advance(0.4)
-    assert s.played[0]["stall_seconds"] == pytest.approx(0.3)
-    assert s.stall_count == 1 and 0 in s.deadline_misses
+def test_first_missing_frame_is_explicit_and_late_decode_satisfies_only_later_deadlines(prepared, fake_backend):
+    play, encoder = setup(fake_backend(2), prepared, "live")
+    unit = encoder.encode(prepared.batch(0, 2))
+    play.begin_unit(unit.descriptor)
+    play.receive(ProgressivePacket(9, 0, 0, unit.prefix(1)), 0.08)
+    job = play.decode_ready(0.095)
+    play.advance(0.1)
+    assert play.rows[0].displayed_from is None
+    play.decoded(job, job.run(play.receiver.decoder), 0.12)
+    play.advance(0.134)
+    assert play.rows[1].stage == 1
+    assert play.report()["frame_drops"] == 1
+
+
+def test_vod_stall_preserves_nominal_deadline_and_shifts_playback(prepared, fake_backend):
+    play, encoder = setup(fake_backend(2), prepared, "vod")
+    unit = encoder.encode(prepared.batch(0, 2))
+    play.begin_unit(unit.descriptor)
+    play.advance(0.1)
+    assert play.stall == 0.1 and not play.rows
+    play.receive(ProgressivePacket(9, 0, 0, unit.prefix(1)), 0.115)
+    decode(play, 0.125)
+    play.advance(0.135)
+    assert abs(play.stall_seconds - 0.035) < 1e-6
+    assert play.rows[0].nominal == 0.1
+    assert play.rows[0].missed and play.rows[0].stage == 1
+    play.advance(0.16)
+    assert len(play.rows) == 1

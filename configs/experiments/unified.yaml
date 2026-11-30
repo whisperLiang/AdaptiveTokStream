@@ -1,0 +1,43 @@
+seed: 272026
+calibration:
+  cohort: calibration
+  videos: [car-turn, surf, train, mallard-fly]
+  bandwidth_candidates_mbps: [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 40]
+historical:
+  cohort: validation
+  videos: [blackswan, car-roundabout, dog]
+  frames: 174
+frozen:
+  cohort: long
+  videos: [soapbox, dance-twirl]
+  note: The upstream long-validation queue was frozen before replay.
+runtime:
+  video: soapbox
+  repetitions: 3
+  warmup_units: 2
+dynamics:
+  default_delay_ms: {live: 500, vod: 1000}
+  delay_ms: [100, 250, 500, 1000, 2000]
+  rtt_ms: 40
+  initial_estimate_mbps: 3.0
+  random_seeds: [272026, 272027, 272028]
+  traces: [stable, pre_encode_change, post_encode_drop, recovery, random, swift]
+  ablation_traces: [stable, post_encode_drop]
+qoe:
+  normalization: train_calibration_p10_p90
+  miss_weight: 1.0
+  drop_weight: 1.0
+  stall_per_second: 0.2
+  quality_change_weight: 0.05
+  latency_per_second: 0.05
+cases:
+  s128: {backend: adaptok, variant: s128, primary: true}
+  s96: {backend: adaptok, variant: s96, primary: true}
+  ld-a3-l8: {backend: pht_ld, variant: a3, layers: 8, primary: true}
+  ld-a3-l16: {backend: pht_ld, variant: a3, layers: 16}
+  hts-a3-l16: {backend: pht_hts, variant: a3, layers: 16, primary: true}
+  hts-a3-l8: {backend: pht_hts, variant: a3, layers: 8}
+  ld-a4-l8: {backend: pht_ld, variant: a4, layers: 8}
+  hts-a4-l8: {backend: pht_hts, variant: a4, layers: 8}
+  native-ld: {backend: native_ld, primary: true}
+  native-hts: {backend: native_hts, primary: true}
