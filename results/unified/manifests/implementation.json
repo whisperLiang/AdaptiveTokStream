@@ -1,6 +1,6 @@
 {
   "baseline": "4ba56750e6209da1db800d4cbe11974828c9247e",
-  "implementation_commit": "2dd85c294e6d128b2fd9b51946ce45565cabcfde",
+  "implementation_commit": "53d4e687ed5e68710454681edd4773a3a741924a",
   "production_files": [
     {
       "added": 118,
@@ -118,8 +118,8 @@
       "file": "src/adaptivetokstream/protocol.py"
     },
     {
-      "added": 170,
-      "deleted": 223,
+      "added": 174,
+      "deleted": 222,
       "file": "src/adaptivetokstream/scheduler.py"
     },
     {
@@ -143,6 +143,6 @@
       "file": "src/adaptivetokstream/transport.py"
     }
   ],
-  "added": 4641,
-  "deleted": 2567
+  "added": 4645,
+  "deleted": 2566
 }

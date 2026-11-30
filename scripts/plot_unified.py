@@ -233,7 +233,7 @@ def mean_float(rows, metric):
 
 
 def ablation_plot(rows):
-    sample = [r for r in rows if r.get("psnr_qoe")]
+    sample = [r for r in rows if r.get("psnr_qoe") and r["replay_set"] == "ablation-beam-fixed"]
     if not sample:
         return None
     fig, aa = axes(2, height=3.7)
@@ -248,7 +248,8 @@ def ablation_plot(rows):
                   for policy in by_policy]
             a.scatter(xx, yy, s=22, color=PALETTE[i], label=LABELS.get(case, case))
         a.set_xticks(range(len(allowed)), labels, rotation=34, ha="right", rotation_mode="anchor")
-        a.set(ylabel="PSNR-oriented QoE", title=mode.upper())
+        title = "Live after Train warmup" if mode == "live" else "VOD"
+        a.set(ylabel="PSNR-oriented QoE", title=title)
     fig.subplots_adjust(bottom=.25)
     panel_labels(aa)
     _legend(fig, aa)

@@ -29,6 +29,8 @@ CASES = {
                                 "self.now"),
     "read_future_trace_online": ("scheduler.py", "(policy is Policy.ORACLE) != (oracle_service is not None)",
                                   "False"),
+    "anchor_horizon_to_a_sent_unit": ("scheduler.py", "first_pts = views[first_sendable].descriptor.pts_us[0]",
+                                       "first_pts = views[0].descriptor.pts_us[0]"),
 }
 TESTS = ("tests/test_protocol.py", "tests/test_buffer.py", "tests/test_media.py", "tests/test_scheduler.py",
          "tests/test_simulator.py", "tests/test_playback.py", "tests/contracts", "tests/streaming")

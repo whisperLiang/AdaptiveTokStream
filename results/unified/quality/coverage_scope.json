@@ -16,14 +16,14 @@
       "src/adaptivetokstream/streaming.py",
       "src/adaptivetokstream/transport.py"
     ],
-    "statement_count": 2382,
-    "covered_statements": 2237,
-    "percent": 93.91267842149455
+    "statement_count": 2385,
+    "covered_statements": 2239,
+    "percent": 93.87840670859539
   },
   "production": {
-    "num_statements": 3705,
-    "covered_lines": 3479,
-    "percent_covered": 93.90013495276654
+    "num_statements": 3708,
+    "covered_lines": 3481,
+    "percent_covered": 93.87810140237325
   },
   "scope": "current CPU and byte-identical production files from cross-runtime CUDA runs, plus measured CLI"
 }

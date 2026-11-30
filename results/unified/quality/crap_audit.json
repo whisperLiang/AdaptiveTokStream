@@ -2526,8 +2526,8 @@
       "function": "AdaptiveScheduler.choose_qp",
       "line": 78,
       "complexity": 5,
-      "coverage": 1.0,
-      "crap": 5.0
+      "coverage": 0.8888888888888888,
+      "crap": 5.034293552812072
     },
     {
       "file": "src/adaptivetokstream/scheduler.py",
@@ -2589,14 +2589,14 @@
       "file": "src/adaptivetokstream/scheduler.py",
       "function": "AdaptiveScheduler._beam",
       "line": 162,
-      "complexity": 4,
+      "complexity": 7,
       "coverage": 1.0,
-      "crap": 4.0
+      "crap": 7.0
     },
     {
       "file": "src/adaptivetokstream/scheduler.py",
       "function": "AdaptiveScheduler._extend",
-      "line": 175,
+      "line": 180,
       "complexity": 7,
       "coverage": 0.9166666666666666,
       "crap": 7.028356481481482

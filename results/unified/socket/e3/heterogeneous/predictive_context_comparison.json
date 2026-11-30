@@ -1,0 +1,172 @@
+{
+  "ld-a3-l8": {
+    "h100_decode": {
+      "case": "pht_ld",
+      "asset_sha256": "49aa6c78e7bc98a2a325f63ecce110a072a778a76939644220ad2ab635b8fe93",
+      "events": [
+        {
+          "unit": 0,
+          "status": "PASS",
+          "shape": [
+            1,
+            3,
+            1080,
+            1920
+          ],
+          "reference_sha256": "1:5a5e810e56ddf4707d585860d56acbb5449f6922824ba04b12f51fd24201211c"
+        },
+        {
+          "unit": 1,
+          "status": "PASS",
+          "shape": [
+            1,
+            3,
+            1080,
+            1920
+          ],
+          "reference_sha256": "0:afbb13673e761471c5c1bcda65c4269295f0cf647f212a30d96a9392c253189a"
+        }
+      ],
+      "context": {
+        "indexes": {
+          "sha256": "78a87b3ad0cad1c32c8caa0c6003a4e9ac3ba8f790c0562e29f665c590fbe34a",
+          "entries": 1044480
+        },
+        "keep": {
+          "sha256": "70fef1eea5fac8c71e175383e8127e06bb957ad653f3446b5bfa51e2fa454c32",
+          "entries": 1044480
+        }
+      }
+    },
+    "a6000_decode": {
+      "case": "pht_ld",
+      "asset_sha256": "49aa6c78e7bc98a2a325f63ecce110a072a778a76939644220ad2ab635b8fe93",
+      "events": [
+        {
+          "unit": 0,
+          "status": "PASS",
+          "shape": [
+            1,
+            3,
+            1080,
+            1920
+          ],
+          "reference_sha256": "1:4839a5060119752762188f2ca802d474e7bc7356c6be92a6fb1b8d38b0c6b2f8"
+        },
+        {
+          "unit": 1,
+          "status": "FAIL",
+          "error": "invalid or truncated PHT rANS record"
+        }
+      ],
+      "context": {
+        "indexes": {
+          "sha256": "caf9a259fc11dadf604d4acf0498ccb31249a88c30b1b8d6fa39b27e7fb8e3f8",
+          "entries": 1044480
+        },
+        "keep": {
+          "sha256": "9dddf5a4374fffabacc4c4b7f2a4989d511504891879bb974c56bb1a3e0385c6",
+          "entries": 1044480
+        }
+      }
+    },
+    "i_reference_equal": false,
+    "first_predictive_entropy_context": {
+      "indexes": {
+        "entries": 1044480,
+        "different": 231943,
+        "percent": 22.206552542892158
+      },
+      "keep": {
+        "entries": 1044480,
+        "different": 41132,
+        "percent": 3.9380361519607843
+      }
+    }
+  },
+  "hts-a3-l16": {
+    "h100_decode": {
+      "case": "pht_hts",
+      "asset_sha256": "378373b65d29ae890c8a2762c8e901adbd4f5c5ae7307866f4256edb9073a842",
+      "events": [
+        {
+          "unit": 0,
+          "status": "PASS",
+          "shape": [
+            1,
+            3,
+            1080,
+            1920
+          ],
+          "reference_sha256": "1:5a5e810e56ddf4707d585860d56acbb5449f6922824ba04b12f51fd24201211c"
+        },
+        {
+          "unit": 1,
+          "status": "PASS",
+          "shape": [
+            8,
+            3,
+            1080,
+            1920
+          ],
+          "reference_sha256": "0:b48123353933b8296ad2edef4f756033fbf288608c9b56cb94db5411b75a92bf"
+        }
+      ],
+      "context": {
+        "indexes": {
+          "sha256": "ab4576e066d0a936dff4f1a7e0bcafcfecb28c317c97b79895949a51c056707a",
+          "entries": 2088960
+        },
+        "keep": {
+          "sha256": "a1f7b7509d992b62c9620fa3b59c3c5350a786884f1f2c0732e9bd91ccb4145f",
+          "entries": 2088960
+        }
+      }
+    },
+    "a6000_decode": {
+      "case": "pht_hts",
+      "asset_sha256": "378373b65d29ae890c8a2762c8e901adbd4f5c5ae7307866f4256edb9073a842",
+      "events": [
+        {
+          "unit": 0,
+          "status": "PASS",
+          "shape": [
+            1,
+            3,
+            1080,
+            1920
+          ],
+          "reference_sha256": "1:4839a5060119752762188f2ca802d474e7bc7356c6be92a6fb1b8d38b0c6b2f8"
+        },
+        {
+          "unit": 1,
+          "status": "FAIL",
+          "error": "invalid or truncated PHT rANS record"
+        }
+      ],
+      "context": {
+        "indexes": {
+          "sha256": "0d56f3abc325835d525cf59e7fc0c60e14499c68a20f890fe740ae98ad08a11e",
+          "entries": 2088960
+        },
+        "keep": {
+          "sha256": "52f724907225a2e9b6e1ddad0d7b83be4150c4cacb304a0e3d676ee7b58da84f",
+          "entries": 2088960
+        }
+      }
+    },
+    "i_reference_equal": false,
+    "first_predictive_entropy_context": {
+      "indexes": {
+        "entries": 2088960,
+        "different": 457679,
+        "percent": 21.909419041053923
+      },
+      "keep": {
+        "entries": 2088960,
+        "different": 44819,
+        "percent": 2.145517386642157
+      }
+    }
+  }
+}
