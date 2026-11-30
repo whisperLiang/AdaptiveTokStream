@@ -1,4 +1,7 @@
+import json
 import socket
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
@@ -67,3 +70,26 @@ def test_event_protocol_matches_real_tcp_state_and_byte_accounting(tmp_path, fak
         assert [int(frame.to_ndarray(format="rgb24")[0, 0, 0]) for frame in frames] == (
             [3] * 8 + [11] * 8 + [19] * 3
         )
+
+
+def test_standalone_read_audit_counts_sender_and_source_files(tmp_path):
+    for name in ("frames.rgb", "original.mp4", "tokens.npy", "units.bin", "net.weights"):
+        (tmp_path / name).write_bytes(b"fixture")
+    script = """
+import json
+from pathlib import Path
+from adaptivetokstream.socket_runtime import ReceiverReadAudit
+
+ReceiverReadAudit.on_open.__cantrace__ = True
+audit = ReceiverReadAudit()
+for name in ('frames.rgb', 'original.mp4', 'tokens.npy', 'units.bin', 'net.weights'):
+    Path(name).read_bytes()
+with open('net.weights', 'rb') as data:
+    with open(data.fileno(), 'rb', closefd=False) as descriptor:
+        assert descriptor.read() == b'fixture'
+print(json.dumps(audit.report()))
+"""
+    run = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, check=True,
+                         capture_output=True, text=True, timeout=20)
+    assert json.loads(run.stdout) == {"decoder_source_pixel_reads": 2, "sender_token_reads": 2,
+                                      "sender_reference_tensor_reads": 0}

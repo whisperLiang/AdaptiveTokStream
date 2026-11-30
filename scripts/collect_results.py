@@ -194,22 +194,25 @@ def _read_replays(roots, phase, scales):
                          "trace": trace, "seed": int(seed), "delay_ms": int(delay), "replay_set": root.name}
             request = sim.parent.parent / f"{mode}-request.json"
             if request not in batch_costs:
-                batch_costs[request] = _precomputation_costs(request)
+                batch_costs[request] = _read_batch_plan(request)
+            precomputation, order = batch_costs[request]
             selected[group] = (condition, path.parent / "display_metrics.csv",
                                {**condition,
                                **stats["actual_displayed_quality"],
                                **{f"on_time_{k}": v for k, v in stats["conditional_on_time_quality"].items()},
                                **{k: v for k, v in stats.items() if isinstance(v, (int, float))},
                                **log["sender"], **log.get("scheduler", {}), **_qoe(stats, scales),
-                               **batch_costs[request], **_ipc_observations(log)})
+                               **precomputation, **order.get(scenario, {}), **_ipc_observations(log)})
     ordered = [selected[k] for k in sorted(selected)]
     return [row for _, _, row in ordered], [(condition, path) for condition, path, _ in ordered]
 
 
-def _precomputation_costs(path):
+def _read_batch_plan(path):
     if not path.is_file():
-        return {}
+        return {}, {}
     request = json.loads(path.read_bytes())
+    order = {Path(item["output"]).name: {"planned_batch_order": index + 1, "first_in_batch": index == 0}
+             for index, item in enumerate(request["scenarios"])}
     result = {}
     if asset := request.get("asset"):
         manifest = Path(asset) / "asset.json"
@@ -221,7 +224,7 @@ def _precomputation_costs(path):
         if manifest.is_file():
             data = json.loads(manifest.read_bytes())
             result.update(offline_rd_ms=data["precompute_ms"], offline_rd_bytes=data["profile_storage_bytes"])
-    return result
+    return result, order
 
 
 def _ipc_observations(log):
@@ -431,13 +434,16 @@ def export_replay_provenance(roots, artifacts, results):
 
 def sockets(results):
     rows = []
-    archives = [(path.parent.parent.name, path.parent.name, json.loads(path.read_bytes()))
-                for path in (results / "socket").glob("*/*/socket.json")]
-    cross_host = results / "socket/e3/cross_host.json"
-    if cross_host.is_file():
-        archives.append(("s128", "cross-host", json.loads(cross_host.read_bytes())))
-    for path in sorted((results / "socket/e3").glob("*/cross_host.json")):
-        archives.append((path.parent.name, "cross-host", json.loads(path.read_bytes())))
+    archives = []
+    for path in sorted((results / "socket").glob("*/*/socket.json")):
+        case, mode = path.parent.parent.name, path.parent.name
+        if case == "e2":
+            case, mode = mode, "netem"
+        archives.append((case, mode, json.loads(path.read_bytes())))
+    for path in sorted((results / "socket/e3").rglob("cross_host.json")):
+        report = json.loads(path.read_bytes())
+        mode = "cross-host sm86" if "sm86" in path.parts else "cross-host"
+        archives.append((report["case"], mode, report))
     for case, mode, report in archives:
         sender = report["sender"]
         names = ("forward_application_bytes", "forward_control_bytes", "codec_payload_bytes",
@@ -449,7 +455,8 @@ def sockets(results):
                      "frame_drops": rx["frame_drops"], "deadline_misses": rx["deadline_misses"],
                      "reconstruction_format": rx.get("reconstruction_format", "NUT/ffv1"),
                      "byte_difference": report["byte_difference"], "independent_processes": True,
-                     "independent_hosts": report.get("independent_hosts", False), **data})
+                     "independent_hosts": report.get("independent_hosts", False),
+                     "preencode_platform": report.get("preencode"), **data})
     write_csv(results / "socket" / "summary.csv", rows)
     return rows
 

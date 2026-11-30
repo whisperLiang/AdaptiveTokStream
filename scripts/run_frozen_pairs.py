@@ -19,28 +19,34 @@ def arguments():
     p.add_argument("--results", type=Path, required=True)
     p.add_argument("--pairs", type=Path, required=True)
     p.add_argument("--plan", type=Path, default=ROOT / "configs/experiments/unified.yaml")
+    p.add_argument("--warmup-train", type=Path)
+    p.add_argument("--case", nargs="+")
+    p.add_argument("--psnr-only", action="store_true")
     return p.parse_args()
 
 
 def run(args):
     plan = json.loads(args.pairs.read_bytes())
-    args.case = sorted({sample["case"] for sample in plan["conditions"]})
+    args.case = args.case or sorted({sample["case"] for sample in plan["conditions"]})
     args.video = None
-    args.psnr_only = False
     matrix = Matrix(args)
+    for field in ("rtt_ms", "initial_estimate_mbps"):
+        if field in plan and plan[field] != matrix.plan["dynamics"][field]:
+            raise ValueError(f"frozen replay plan requires {field}={plan[field]}")
     grouped = defaultdict(list)
     for sample in plan["conditions"]:
-        grouped[sample["case"], sample["video"], sample["mode"]].append(sample)
+        if sample["case"] in args.case:
+            grouped[sample["case"], sample["video"], sample["mode"], sample.get("phase", "dynamic")].append(sample)
     failures = []
-    for (case, video, mode), samples in grouped.items():
+    for (case, video, mode, phase), samples in grouped.items():
         prior = matrix.priors / f"{case}.json"
         source = args.sources / "long" / video
         scenarios = [(mode, s["policy"], s["trace"], s["seed"], s["delay_ms"]) for s in samples]
         try:
-            matrix._replay_batch(case, "dynamic", source, prior, mode, scenarios)
+            matrix._replay_batch(case, phase, source, prior, mode, scenarios, warmup_train=args.warmup_train)
         except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
-            failures.append({"case": case, "source": video, "mode": mode, "error": str(error)})
-    write_json(args.results / "manifests/formal_dynamic_failures.json", failures)
+            failures.append({"case": case, "source": video, "mode": mode, "phase": phase, "error": str(error)})
+    write_json(args.artifacts / f"{args.pairs.stem}-failures.json", failures)
     return int(bool(failures))
 
 

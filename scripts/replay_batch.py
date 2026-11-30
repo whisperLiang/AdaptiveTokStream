@@ -7,11 +7,13 @@ import json
 import sys
 from dataclasses import replace
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 
 from adaptivetokstream.asset import VideoAsset, cache_key, encode_video
 from adaptivetokstream.backends.registry import BackendConfig, build_backend
+from adaptivetokstream.buffer import ProgressiveReceiver
 from adaptivetokstream.cli import _seed
 from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
 from adaptivetokstream.evaluation import _qoe_metrics, _summarize_display
@@ -20,7 +22,13 @@ from adaptivetokstream.experiments import (
     replay_is_complete,
     verify_source_metadata,
 )
-from adaptivetokstream.media import PreparedVideo, read_prepared, read_prepared_metadata, write_json
+from adaptivetokstream.media import (
+    FrameAssembler,
+    PreparedVideo,
+    read_prepared,
+    read_prepared_metadata,
+    write_json,
+)
 from adaptivetokstream.metrics import QualityMetrics
 from adaptivetokstream.profiling import profile_codec, write_csv
 from adaptivetokstream.simulator import Simulation, configured_trace, make_hello, scheduler_for
@@ -80,7 +88,8 @@ def config_from(request):
     return Config(BackendConfig(**codec), NetworkConfig(**request["network"]), StreamingConfig())
 
 
-def replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, rd, *, perceptual):
+def replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, rd, *, perceptual,
+           warmup=None):
     network = replace(cfg.network, trace_path=Path(spec["trace"]))
     streaming = replace(cfg.streaming, mode=spec["mode"], policy=spec["policy"],
                         delay_ms=spec["delay_ms"], fixed_stage=spec.get("fixed_stage"))
@@ -88,6 +97,8 @@ def replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, 
     folder = Path(spec["output"])
     use_rd = rd if spec["policy"] in ("oracle", "content", "deadline_mpc") else None
     identity = replay_identity(opts, backend, source, prior, use_rd, asset, perceptual=perceptual)
+    if warmup:
+        identity["warmup_train_sha256"] = warmup["source_sha256"]
     key = cache_key(identity)
     if replay_is_complete(folder, key):
         return False
@@ -104,6 +115,8 @@ def replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, 
     report["asset_identity"] = asset.metadata["cache_key"] if asset else None
     report.update(cache_key=key, replay_identity=identity, command=sys.argv,
                   optimizer_updates=0, test_pixel_reads=0)
+    if warmup:
+        report["warmup"] = warmup
     evaluator.finalize(report, folder / "evaluation")
     write_json(folder / "simulation.json", report)
     return True
@@ -131,11 +144,18 @@ def run(request):
     metrics = QualityMetrics(cfg.codec.device, perceptual=perceptual)
     failures = []
     try:
+        warmup = None
+        if supplied := request.get("warmup_train"):
+            if encoder is None:
+                raise ValueError("round-trip Train warmup requires a Live encoder")
+            path = Path(supplied)
+            verify_source_metadata(read_prepared_metadata(path), "calibration")
+            warmup = warm_live(backend, read_prepared(path), encoder, decoder)
         for spec in request["scenarios"]:
             folder = Path(spec["output"])
             try:
                 ran = replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, rd,
-                             perceptual=perceptual)
+                             perceptual=perceptual, warmup=warmup)
                 print(f"{folder.name} {'complete' if ran else 'cached'}", flush=True)
             except (RuntimeError, ValueError, OSError) as error:
                 print(f"{folder.name}: {error}", flush=True)
@@ -147,6 +167,33 @@ def run(request):
     write_json(Path(request["batch_result"]), {"failures": failures, "source_sha256": source.metadata["frames_sha256"],
                                                "conditions": len(request["scenarios"])})
     return int(bool(failures))
+
+
+def warm_live(backend, source, encoder, decoder):
+    """Warm CUDA service on Train pixels, then reset the media reference state."""
+    caps = backend.capabilities
+    receiver = ProgressiveReceiver(decoder, backend.identity, caps)
+    qps = caps.qp_candidates[:2] or (None,)
+    units = 0
+    began = perf_counter()
+    for qp in qps:
+        plan = FrameAssembler(source, caps, 0)
+        for _ in range(2):
+            ready = plan.take(len(source.pts_us))
+            if ready is None:
+                raise ValueError("Train warmup requires two native coding units")
+            frames, intra = ready
+            unit = encoder.encode(frames, qp=qp, force_intra=intra)
+            d = unit.descriptor
+            receiver.begin_unit(d)
+            receiver.append_bytes(d.unit_id, 0, unit.payload)
+            receiver.decode(d.unit_id, d.full_stage)
+            receiver.retire(d.unit_id)
+            units += 1
+        receiver.reset()
+        encoder.reset()
+    return {"source_sha256": source.metadata["frames_sha256"], "units": units,
+            "qp": qps, "wall_ms": (perf_counter() - began) * 1000}
 
 
 def load_asset(request, source, backend):

@@ -160,7 +160,7 @@ class Matrix:
                 if plan:
                     self._replay_batch(case, phase, source, prior, mode, plan)
 
-    def _replay_batch(self, case, phase, source, prior, mode, plan):
+    def _replay_batch(self, case, phase, source, prior, mode, plan, *, warmup_train=None):
         python, env, codec = self.environment_for(case)
         root = self.args.artifacts / phase / case / source.name
         scenarios = []
@@ -179,6 +179,8 @@ class Matrix:
                                "rtt_ms": cfg["rtt_ms"]},
                    "psnr_only": self.args.psnr_only,
                    "offline_rd": str(root / "_rd") if mode == "vod" and phase == "ablation" else None}
+        if warmup_train is not None:
+            request["warmup_train"] = str(warmup_train)
         package = root / f"{mode}-request.json"
         write_json(package, request)
         gpu_run(env, [python, str(ROOT / "scripts/replay_batch.py"), "--request", str(package)],
