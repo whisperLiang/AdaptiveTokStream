@@ -160,8 +160,13 @@ class AdaptiveScheduler:
         return None
 
     def _beam(self, views: tuple[UnitView, ...], state: SendState, start: float) -> Decision | None:
-        first = views[0].descriptor.pts_us[0]
-        selected = tuple(v for v in views if (v.descriptor.pts_us[0] - first) / 1e6 <= self.horizon)
+        first_sendable = next((i for i, view in enumerate(views)
+                               if self._options(view, state, start, state.decoder_available)), None)
+        if first_sendable is None:
+            return None
+        first_pts = views[first_sendable].descriptor.pts_us[0]
+        selected = tuple(v for v in views[first_sendable:]
+                         if (v.descriptor.pts_us[0] - first_pts) / 1e6 <= self.horizon)
         # Scores accumulate per effective frame. Keep exact first decisions, link service
         # and decoder occupancy for each surviving plan.
         beam: list[tuple[float, float, float, Decision | None]] = [

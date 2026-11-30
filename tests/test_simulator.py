@@ -83,3 +83,15 @@ def test_shared_gpu_serializes_live_encode_and_decode_jobs(tmp_path, prepared, f
             active = None
     assert active is None
     assert report["frames"] == 19
+
+
+def test_mpc_does_not_end_vod_while_units_beyond_the_horizon_are_unsent(tmp_path, prepared, fake_backend):
+    backend = fake_backend(8)
+    config = Config(network=NetworkConfig(bandwidth_mbps=100),
+                    streaming=StreamingConfig(policy="deadline_mpc", delay_ms=1000,
+                                              horizon_ms=100, max_units=3))
+    asset = encode_video(prepared, backend, tmp_path / "asset", qp=None, gop_frames=0, effective={})
+    report = simulate(config, backend, tmp_path / "mpc", asset_path=asset.path)
+    assert report["sender"]["codec_payload_bytes"] == sum(entry.descriptor.full_size for entry in asset.units)
+    assert report["frame_drops"] == 0
+    assert report["stall_seconds"] == 0

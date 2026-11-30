@@ -43,7 +43,8 @@ def run(args):
         source = args.sources / "long" / video
         scenarios = [(mode, s["policy"], s["trace"], s["seed"], s["delay_ms"]) for s in samples]
         try:
-            matrix._replay_batch(case, phase, source, prior, mode, scenarios, warmup_train=args.warmup_train)
+            warmup = args.warmup_train if mode == "live" else None
+            matrix._replay_batch(case, phase, source, prior, mode, scenarios, warmup_train=warmup)
         except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
             failures.append({"case": case, "source": video, "mode": mode, "phase": phase, "error": str(error)})
     write_json(args.artifacts / f"{args.pairs.stem}-failures.json", failures)
