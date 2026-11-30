@@ -147,8 +147,9 @@ def progressive(rows):
         return None
     fig, aa = axes()
     for i, (case, points) in enumerate(groups(sample, "case").items()):
-        draw_curve(aa[0], points, "bytes", "pooled_psnr", i, LABELS[case])
-    aa[0].set(xscale="log", xlabel="Cumulative codec bytes", ylabel="Pooled PSNR (dB)")
+        data = [{**row, "megabytes": int(row["bytes"]) / 1e6} for row in points]
+        draw_curve(aa[0], data, "megabytes", "pooled_psnr", i, LABELS[case])
+    aa[0].set(xscale="log", xlabel="Cumulative codec bytes (MB)", ylabel="Pooled PSNR (dB)")
     _legend(fig, aa)
     return fig
 
@@ -262,7 +263,7 @@ def reference_histories(rows):
     for a, (case, items) in zip(aa, cases.items(), strict=True):
         for i, (history, trace) in enumerate(groups(items, "reference_history").items()):
             draw_curve(a, trace, "mbps", "pooled_psnr", i, history.replace("_", " ").capitalize())
-        a.set(xlabel="Codec rate (Mbit/s)", ylabel="Pooled PSNR (dB)", xscale="log",
+        a.set(xlabel="Codec rate (Mbit/s)", ylabel="Pooled PSNR (dB)",
               title=LABELS[case])
     panel_labels(aa)
     _legend(fig, aa)
@@ -326,15 +327,20 @@ def latency(path):
     if path is None or not path.is_file():
         return None
     raws = json.loads(path.read_bytes())
-    events = raws.get("events", [])
+    events = raws.get("events", []) + raws.get("sender_events", [])
     fields = (
         ("Capture wait", "UNIT_READY", "capture_wait_ms"),
         ("Encode queue", "ENCODE_START", "encode_queue_ms"),
         ("Encoding", "ENCODE_DONE", "encode_ms"),
+        ("Serialization", "ENCODE_DONE", "serialize_ms"),
+        ("Network queue", "PACKET_ENQUEUED", "network_queue_ms"),
         ("Network service", "PACKET_ARRIVED", "network_service_ms"),
         ("Propagation", "PACKET_ARRIVED", "propagation_ms"),
         ("Decode queue", "DECODE_START", "decode_queue_ms"),
         ("Decoding", "DECODE_DONE", "decode_ms"),
+        ("Entropy decode", "DECODE_DONE", "entropy_ms"),
+        ("Reconstruction", "DECODE_DONE", "reconstruction_ms"),
+        ("Tile stitching", "DECODE_DONE", "stitching_ms"),
     )
     samples = [(label, [e[field] for e in events if e["kind"] == event and e.get(field) is not None])
                for label, event, field in fields]
@@ -342,12 +348,15 @@ def latency(path):
     displays = raws.get("playback", [])
     if displays:
         pts = displays[0]["pts_us"]
+        waits = _playback_wait(events, displays)
+        if waits:
+            samples.append(("Playback wait", waits))
         samples.append(("Source to display", [
             (r["displayed_at"] - (r["pts_us"] - pts) / 1e6) * 1000 for r in displays
         ]))
     if not samples:
         return None
-    fig, aa = axes()
+    fig, aa = axes(height=max(2.7, 0.22 * len(samples) + 1.15))
     y = np.arange(len(samples))
     aa[0].scatter([np.median(v) for _, v in samples], y, color=PALETTE[0], marker="o", label="Median")
     aa[0].scatter([np.percentile(v, 95) for _, v in samples], y,
@@ -356,6 +365,19 @@ def latency(path):
     fig.subplots_adjust(left=.25)
     _legend(fig, aa)
     return fig
+
+
+def _playback_wait(events, displays):
+    decoded = defaultdict(list)
+    for row in events:
+        if row["kind"] == "DECODE_DONE":
+            decoded[row["unit"], row["stage"]].append(row["time"])
+    waits = []
+    for row in displays:
+        available = [t for t in decoded[row["unit_id"], row["stage"]] if t <= row["displayed_at"]]
+        if available:
+            waits.append((row["displayed_at"] - max(available)) * 1000)
+    return waits
 
 
 def reconstruction(prepared, reconstructed):

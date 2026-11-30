@@ -144,10 +144,9 @@ def _runtime_windows(measurements):
     return summary
 
 
-def dynamics(roots, results, curves):
-    calibration = [p for p in curves if p["cohort"] == "calibration"]
+def dynamics(roots, results):
     scale_file = results / "manifests/qoe_calibration.json"
-    scales = json.loads(scale_file.read_bytes()) if scale_file.exists() else _scales(calibration)
+    scales = json.loads(scale_file.read_bytes()) if scale_file.exists() else _psnr_calibration(results)
     output = {}
     for phase in ("dynamic", "ablation"):
         rows, paths = _read_replays(roots, phase, scales)
@@ -178,6 +177,7 @@ def _formal_completion(rows, folder):
 
 def _read_replays(roots, phase, scales):
     selected = {}
+    batch_costs = {}
     for root in roots:
         for path in (root / phase).glob("*/*/*/evaluation/evaluation.json"):
             case, video, scenario, _ = path.relative_to(root / phase).parts[:4]
@@ -192,14 +192,43 @@ def _read_replays(roots, phase, scales):
             mode, policy, trace, seed, delay = scenario.split("-")
             condition = {"case": case, "video": video, "mode": mode, "policy": policy,
                          "trace": trace, "seed": int(seed), "delay_ms": int(delay), "replay_set": root.name}
+            request = sim.parent.parent / f"{mode}-request.json"
+            if request not in batch_costs:
+                batch_costs[request] = _precomputation_costs(request)
             selected[group] = (condition, path.parent / "display_metrics.csv",
                                {**condition,
                                **stats["actual_displayed_quality"],
                                **{f"on_time_{k}": v for k, v in stats["conditional_on_time_quality"].items()},
                                **{k: v for k, v in stats.items() if isinstance(v, (int, float))},
-                               **log["sender"], **log.get("scheduler", {}), **_qoe(stats, scales)})
+                               **log["sender"], **log.get("scheduler", {}), **_qoe(stats, scales),
+                               **batch_costs[request], **_ipc_observations(log)})
     ordered = [selected[k] for k in sorted(selected)]
     return [row for _, _, row in ordered], [(condition, path) for condition, path, _ in ordered]
+
+
+def _precomputation_costs(path):
+    if not path.is_file():
+        return {}
+    request = json.loads(path.read_bytes())
+    result = {}
+    if asset := request.get("asset"):
+        manifest = Path(asset) / "asset.json"
+        if manifest.is_file():
+            data = json.loads(manifest.read_bytes())
+            result.update(vod_preencode_ms=data["preencode_wall_ms"], vod_asset_bytes=data["storage_bytes"])
+    if profile := request.get("offline_rd"):
+        manifest = Path(profile) / "rd.json"
+        if manifest.is_file():
+            data = json.loads(manifest.read_bytes())
+            result.update(offline_rd_ms=data["precompute_ms"], offline_rd_bytes=data["profile_storage_bytes"])
+    return result
+
+
+def _ipc_observations(log):
+    decoded = [row for row in log["events"] if row["kind"] == "DECODE_DONE"]
+    return {f"decoder_{key}": sum(item[key] for item in decoded if item.get(key) is not None)
+            for key in ("ipc_ms", "ipc_bytes", "shared_output_bytes")
+            if any(item.get(key) is not None for item in decoded)}
 
 
 def _archive_display(paths, output):
@@ -295,7 +324,29 @@ def _qoe(stats, scales):
     return result
 
 
-def freeze_qoe(results, points, perceptual_roots):
+def _psnr_calibration(results):
+    """Recover the original Train-only PSNR pilot freeze from exact clip rows."""
+    required = {"s128": {"car-turn", "surf", "train", "mallard-fly"}, "s96": {"car-turn"}}
+    grouped = defaultdict(list)
+    for row in read_csv(results / "static_rd/curves_by_clip.csv"):
+        if row["cohort"] == "calibration" and row["video"] in required.get(row["case"], ()):
+            grouped[row["case"], row["stage"]].append(row)
+    if len(grouped) != 14:
+        return {}
+    observed = []
+    for (case, stage), rows in sorted(grouped.items()):
+        clips = {row["video"] for row in rows}
+        if clips != required[case]:
+            return {}
+        count = sum(int(row["frames"]) for row in rows)
+        mse = sum(float(row["mse"]) * int(row["frames"]) for row in rows) / count
+        observed.append({"case": case, "stage": int(stage), "train_videos": ",".join(sorted(clips)),
+                         "pooled_psnr": psnr(mse)})
+    write_csv(results / "manifests/qoe_psnr_train_points.csv", observed)
+    return _scales(observed)
+
+
+def freeze_qoe(results, perceptual_roots):
     folder = results / "manifests"
     path = folder / "qoe_calibration.json"
     prior = json.loads(path.read_bytes()) if path.is_file() else {}
@@ -312,13 +363,14 @@ def freeze_qoe(results, points, perceptual_roots):
     actual = [row for case in plan["cases"] for row in observed[case]]
     write_csv(folder / "qoe_perceptual_train_points.csv", actual)
     metrics = [{k: float(r[k]) for k in ("lpips", "dists")} for r in actual]
-    scales = prior | _scales(metrics)
+    scales = _psnr_calibration(results) | prior | _scales(metrics)
     if "pooled_psnr" not in scales:
-        scales.update(_scales([p for p in points if p["cohort"] == "calibration"]))
+        raise ValueError("missing predeclared PSNR Train pilot points")
     write_json(path, scales)
     write_json(folder / "qoe_calibration_provenance.json", {
         "cohort": "train", "method": "10th and 90th percentile, clip to [0, 1]",
         "psnr_previously_frozen": "pooled_psnr" in prior, "perceptual_points": len(actual),
+        "psnr_input_table": "qoe_psnr_train_points.csv",
         "perceptual_cases": {case: observed[case][0]["origin"] for case in plan["cases"]},
         "validation_inputs_for_normalization": 0,
     })
@@ -415,11 +467,11 @@ def main():
     points = curves(args.artifacts, args.results)
     calibration_bandwidths(args.results, points, yaml.safe_load(args.plan.read_text()))
     if args.perceptual_calibration:
-        freeze_qoe(args.results, points, args.perceptual_calibration)
+        freeze_qoe(args.results, args.perceptual_calibration)
     comparison_controls(args.results, args.fixed_reference, args.balanced)
     timing = runtime(args.results)
     roots = args.replays or [args.artifacts]
-    dynamic = dynamics(roots, args.results, points)
+    dynamic = dynamics(roots, args.results)
     export_replay_provenance(roots, args.artifacts, args.results)
     socket = sockets(args.results)
     write_json(args.results / "manifests/available_evidence.json",
