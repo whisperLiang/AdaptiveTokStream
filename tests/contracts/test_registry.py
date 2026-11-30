@@ -1,7 +1,9 @@
+import sys
 from dataclasses import replace
 
 import pytest
 
+from adaptivetokstream.backends import upstream
 from adaptivetokstream.backends.registry import BackendConfig, backends, capabilities
 
 
@@ -33,3 +35,16 @@ def test_ordered_variant_can_change_real_reference_stage():
     config = BackendConfig("pht_ld", variant="a4", layers=16)
     assert capabilities(config).reference_stage == 10
     assert capabilities(replace(config, reference_stage=3)).reference_stage == 3
+
+
+def test_one_upstream_runtime_owns_each_python_namespace(monkeypatch, tmp_path):
+    checked = []
+    monkeypatch.setattr(upstream, "_active", None)
+    monkeypatch.setattr(upstream, "checkout", lambda family: tmp_path / family)
+    monkeypatch.setattr(upstream, "check_checkout", lambda path, pin: checked.append((path.name, pin)))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    assert upstream.activate("adaptok") == tmp_path / "adaptok"
+    assert upstream.activate("adaptok") == tmp_path / "adaptok"
+    with pytest.raises(RuntimeError, match="separate Python process"):
+        upstream.activate("ordered")
+    assert checked == [("adaptok", upstream.MAIN), ("AdapTok", upstream.ADAPTOK)]

@@ -82,26 +82,27 @@ def _qoe_metrics(playback, display, count):
             "latency_ms_p95": float(np.percentile(delays, 95))}
 
 
+def _rate_frontier(samples: list[tuple[float, float]], lower_is_better: bool) -> list[tuple[float, float]]:
+    best_rate: dict[float, float] = {}
+    for rate, quality in samples:
+        if rate > 0 and isfinite(rate) and isfinite(quality):
+            q = -quality if lower_is_better else quality
+            best_rate[q] = min(rate, best_rate.get(q, rate))
+    non_dominated = []
+    best = float("inf")
+    for q, rate in sorted(best_rate.items(), reverse=True):
+        if rate < best:
+            non_dominated.append((q, rate))
+            best = rate
+    return list(reversed(non_dominated))
+
 def bdrate(anchor: list[tuple[float, float]], candidate: list[tuple[float, float]],
            *, lower_is_better: bool = False) -> dict:
     """Log-rate integration over the overlapping observed quality range."""
     from scipy.interpolate import PchipInterpolator
 
-    def curve(samples):
-        best_rate: dict[float, float] = {}
-        for rate, quality in samples:
-            if rate > 0 and isfinite(rate) and isfinite(quality):
-                q = -quality if lower_is_better else quality
-                best_rate[q] = min(rate, best_rate.get(q, rate))
-        non_dominated = []
-        best = float("inf")
-        for q, rate in sorted(best_rate.items(), reverse=True):
-            if rate < best:
-                non_dominated.append((q, rate))
-                best = rate
-        return list(reversed(non_dominated))
-
-    a, b = curve(anchor), curve(candidate)
+    a = _rate_frontier(anchor, lower_is_better)
+    b = _rate_frontier(candidate, lower_is_better)
     if min(len(a), len(b)) < 4:
         return {"status": "N/A", "reason": "fewer than four distinct non-dominated points"}
     low, high = max(a[0][0], b[0][0]), min(a[-1][0], b[-1][0])
@@ -109,9 +110,13 @@ def bdrate(anchor: list[tuple[float, float]], candidate: list[tuple[float, float
         return {"status": "N/A", "reason": "no shared observed quality interval"}
     interpolants = [PchipInterpolator([q for q, _ in c], [np.log(r) for _, r in c])
                     for c in (a, b)]
-    aa, bb = (float(p.integrate(low, high)) for p in interpolants)
+    a_spline, b_spline = interpolants
+    aa = float(a_spline.integrate(low, high))
+    bb = float(b_spline.integrate(low, high))
     at = (low + high) / 2
+    anchor_rate, candidate_rate = float(np.exp(a_spline(at))), float(np.exp(b_spline(at)))
     return {"status": "PASS", "overlap": [-high, -low] if lower_is_better else [low, high],
             "bd_rate_percent": float(100 * np.expm1((bb - aa) / (high - low))),
             "equal_quality": -at if lower_is_better else at,
-            "equal_quality_rate_ratio": float(np.exp(interpolants[1](at) - interpolants[0](at)))}
+            "anchor_rate": anchor_rate, "candidate_rate": candidate_rate,
+            "equal_quality_rate_ratio": candidate_rate / anchor_rate}

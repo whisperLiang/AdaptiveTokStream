@@ -4,17 +4,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
-from adaptivetokstream.asset import VideoAsset, encode_video
+from adaptivetokstream.asset import VideoAsset, cache_key, encode_video
 from adaptivetokstream.backends.registry import BackendConfig, build_backend
 from adaptivetokstream.cli import _seed
 from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
 from adaptivetokstream.evaluation import _qoe_metrics, _summarize_display
-from adaptivetokstream.media import PreparedVideo, read_prepared, write_json
+from adaptivetokstream.experiments import (
+    replay_identity,
+    replay_is_complete,
+    verify_source_metadata,
+)
+from adaptivetokstream.media import PreparedVideo, read_prepared, read_prepared_metadata, write_json
 from adaptivetokstream.metrics import QualityMetrics
 from adaptivetokstream.profiling import profile_codec, write_csv
 from adaptivetokstream.simulator import Simulation, configured_trace, make_hello, scheduler_for
@@ -56,6 +62,7 @@ class DisplayEvaluator:
             row["on_time"] = bool(event["stage"] and not event["missed"])
         scores = _summarize_display(self.records)
         scores.update(_qoe_metrics(report, display, len(display)))
+        scores["cache_key"] = report["cache_key"]
         write_csv(out / "display_metrics.csv", [{k: v for k, v in r.items() if k != "quality"} | r["quality"]
                                                  for r in self.records])
         write_json(out / "evaluation.json", scores)
@@ -73,15 +80,20 @@ def config_from(request):
     return Config(BackendConfig(**codec), NetworkConfig(**request["network"]), StreamingConfig())
 
 
-def replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, rd):
+def replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, rd, *, perceptual):
     network = replace(cfg.network, trace_path=Path(spec["trace"]))
     streaming = replace(cfg.streaming, mode=spec["mode"], policy=spec["policy"],
                         delay_ms=spec["delay_ms"], fixed_stage=spec.get("fixed_stage"))
     opts = replace(cfg, network=network, streaming=streaming, seed=spec["seed"]).validate()
+    folder = Path(spec["output"])
+    use_rd = rd if spec["policy"] in ("oracle", "content", "deadline_mpc") else None
+    identity = replay_identity(opts, backend, source, prior, use_rd, asset, perceptual=perceptual)
+    key = cache_key(identity)
+    if replay_is_complete(folder, key):
+        return False
     hello = make_hello(opts, backend, asset, source)
     trace = configured_trace(opts)
     future = trace.finish if streaming.policy == "oracle" else None
-    use_rd = rd if spec["policy"] in ("oracle", "content", "deadline_mpc") else None
     scheduler = scheduler_for(opts, prior, use_rd, future, hello=hello,
                               asset_key=asset.metadata["cache_key"] if asset else None)
     evaluator = DisplayEvaluator(source, metrics)
@@ -90,16 +102,20 @@ def replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, 
     report["effective_config"] = opts.to_dict()
     report["trace"] = {"time_seconds": trace.times, "mbps": trace.mbps}
     report["asset_identity"] = asset.metadata["cache_key"] if asset else None
-    folder = Path(spec["output"])
+    report.update(cache_key=key, replay_identity=identity, command=sys.argv,
+                  optimizer_updates=0, test_pixel_reads=0)
     evaluator.finalize(report, folder / "evaluation")
     write_json(folder / "simulation.json", report)
+    return True
 
 
 def run(request):
     cfg = config_from(request)
+    path = Path(request["prepared"])
+    verify_source_metadata(read_prepared_metadata(path), "frozen")
+    source = read_prepared(path)
     _seed(request["seed"])
     backend = build_backend(cfg.codec)
-    source = read_prepared(Path(request["prepared"]))
     mode = request["mode"]
     prior = Path(request["prior"])
     asset = rd = encoder = None
@@ -111,16 +127,16 @@ def run(request):
         encoder = backend.create_encoder()
     decoder = backend.create_decoder(
         isolated=mode == "live" and backend.capabilities.isolate_native_peers)
-    metrics = QualityMetrics(cfg.codec.device, perceptual=not request.get("psnr_only", False))
+    perceptual = not request.get("psnr_only", False)
+    metrics = QualityMetrics(cfg.codec.device, perceptual=perceptual)
     failures = []
     try:
         for spec in request["scenarios"]:
             folder = Path(spec["output"])
-            if (folder / "simulation.json").exists() and (folder / "evaluation/evaluation.json").exists():
-                continue
             try:
-                replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, rd)
-                print(f"{folder.name} complete", flush=True)
+                ran = replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, rd,
+                             perceptual=perceptual)
+                print(f"{folder.name} {'complete' if ran else 'cached'}", flush=True)
             except (RuntimeError, ValueError, OSError) as error:
                 print(f"{folder.name}: {error}", flush=True)
                 failures.append({"scenario": folder.name, "error": str(error)})
@@ -136,7 +152,10 @@ def run(request):
 def load_asset(request, source, backend):
     path = Path(request["asset"])
     if (path / "asset.json").exists():
-        return VideoAsset.load(path)
+        asset = VideoAsset.load(path)
+        if asset.metadata["effective_config"]["source_sha256"] != source.metadata["frames_sha256"]:
+            raise ValueError("VOD asset source differs from the frozen replay source")
+        return asset
     qp = 32 if backend.capabilities.supports_qp else None
     return encode_video(source, backend, path, qp=qp, gop_frames=129,
                         effective=request["codec"])

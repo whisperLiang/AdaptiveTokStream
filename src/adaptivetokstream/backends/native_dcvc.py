@@ -126,13 +126,8 @@ class NativeDecoder:
                 or len(payload) != descriptor.full_size):
             raise ValueError("DCVC-UF requires one complete native NAL access unit")
         began = time.perf_counter()
-        nal = b.nal_type() if descriptor.is_intra else self.nal
-        packet = nal.decode(payload, descriptor.frame_ids[0])
+        nal, packet = self._read_packet(descriptor, payload)
         info = packet.info
-        if (info.width, info.height, info.qp, info.intra) != (
-            descriptor.width, descriptor.height, descriptor.qp, descriptor.is_intra
-        ):
-            raise ValueError("native NAL disagrees with the received unit descriptor")
         with self.lane.activate():
             decoded = self.peer.decode(packet)
             plan = b.unit_type(0, descriptor.valid_frames,
@@ -147,6 +142,16 @@ class NativeDecoder:
         self.nal = nal
         return DecodeResult(descriptor.unit_id, stage, rgb, True,
                             DecodeCost((time.perf_counter() - began) * 1000, native_ms=native_ms))
+
+    def _read_packet(self, descriptor: UnitDescriptor, payload: bytes):
+        nal = self.backend.nal_type() if descriptor.is_intra else self.nal
+        packet = nal.decode(payload, descriptor.frame_ids[0])
+        info = packet.info
+        if (info.width, info.height, info.qp, info.intra) != (
+            descriptor.width, descriptor.height, descriptor.qp, descriptor.is_intra
+        ):
+            raise ValueError("native NAL disagrees with the received unit descriptor")
+        return nal, packet
 
     def retire(self, unit_id: int) -> None:
         pass

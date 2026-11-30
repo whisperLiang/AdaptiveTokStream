@@ -33,14 +33,17 @@ class PredictiveTimeline:
         self.capabilities.check_qp(qp)
         first = frames.frame_ids[0]
         intra = force_intra or self.key is None
-        if first <= self.last_frame or (not intra and first != self.last_frame + 1):
-            raise ValueError("predictive frames must follow their reference or start a new I unit")
+        self._check_order(first, intra)
         limit = 1 if intra else self.capabilities.frames_per_unit
         if len(frames.frame_ids) > limit:
             raise ValueError(f"native unit accepts at most {limit} new frames")
         version = 0 if self.key is None else self.key.version + int(intra)
         at_reset = not intra and self._reset_due(first, limit)
         return intra, at_reset, version, None if intra else self.key
+
+    def _check_order(self, first: int, intra: bool) -> None:
+        if first <= self.last_frame or (not intra and first != self.last_frame + 1):
+            raise ValueError("predictive frames must follow their reference or start a new I unit")
 
     def _reset_due(self, first: int, coded: int) -> bool:
         return self.reset_interval > 0 and (

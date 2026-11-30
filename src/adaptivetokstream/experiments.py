@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import sys
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
-from .asset import cache_key, encode_video, repository_version
+from .asset import VideoAsset, cache_key, encode_video, repository_version
+from .backends.contracts import ProgressiveBackend
 from .backends.upstream import checkout, read_json, sha256
-from .media import write_json
+from .config import Config
+from .media import PreparedVideo, write_json
 from .profiling import benchmark, freeze_prior, profile_codec
 
 
@@ -24,6 +27,27 @@ def verify_source_metadata(metadata: dict, cohort: str) -> None:
     }[cohort]
     if not any(all(metadata.get(key) == value for key, value in row.items()) for row in allowed):
         raise ValueError(f"{cohort} source does not match an audited upstream clip")
+
+
+def replay_identity(config: Config, backend: ProgressiveBackend, video: PreparedVideo,
+                    prior: Path | None, rd: Path | None, asset: VideoAsset | None,
+                    *, perceptual: bool) -> dict[str, Any]:
+    inputs = {"trace": config.network.trace_path, "prior": prior, "rd": rd}
+    return {
+        "schema": 1, "code": repository_version(), "config": config.to_dict(),
+        "codec": asdict(backend.identity), "source_sha256": video.metadata["frames_sha256"],
+        "fps": str(video.fps), "pts_us": video.pts_us, "perceptual": perceptual,
+        "asset": asset.metadata["cache_key"] if asset else None,
+        "inputs_sha256": {name: sha256(path) for name, path in inputs.items() if path},
+    }
+
+
+def replay_is_complete(output: Path, key: str) -> bool:
+    paths = (output / "simulation.json", output / "evaluation/evaluation.json")
+    try:
+        return all(read_json(path).get("cache_key") == key for path in paths)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return False
 
 
 def _identity(config, backend, video, args, schema):

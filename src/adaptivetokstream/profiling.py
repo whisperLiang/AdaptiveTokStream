@@ -69,7 +69,9 @@ def profile_codec(asset: VideoAsset, video: PreparedVideo, backend: ProgressiveB
 
 
 def _profile_units(asset, video, metrics, receiver):
-    records, frames, costs = [], [], []
+    records: list[dict] = []
+    frames: list[dict] = []
+    costs: list[dict] = []
     for unit, index in zip(asset, asset.units, strict=True):
         d = unit.descriptor
         decodes = _decode_prefixes(unit, receiver)
@@ -203,7 +205,7 @@ def benchmark(video: PreparedVideo, backend: ProgressiveBackend, qp: int | None,
 def _benchmark_repeat(queue, tx, rx, qp, repeat, incremental):
     import torch
 
-    rows = []
+    rows: list[dict] = []
     while ready := queue.take(len(queue.video.pts_us)):
         frames, intra = ready
         began = time.perf_counter()
