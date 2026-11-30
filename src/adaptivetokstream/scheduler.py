@@ -115,16 +115,21 @@ class AdaptiveScheduler:
     def _options(self, view: UnitView, state: SendState, link: float, gpu: float) -> tuple[Decision, ...]:
         d = view.descriptor
         floor, ceiling = self._tier(view)
-        lower = max(1, floor, d.stage_for_bytes(view.queued_offset) + 1)
+        existing = d.stage_for_bytes(view.queued_offset)
+        mandatory = self.policy in (Policy.FIXED, Policy.QP_ONLY)
+        lower = max(existing + 1, floor if mandatory else 1)
         choices = tuple(self._cost(view, k, link, gpu, state) for k in range(lower, ceiling + 1))
-        feasible = tuple(opt for opt in choices if opt.finish <= view.deadline)
-        if feasible or not choices:
-            return feasible
-        if self.vod or floor > d.stage_for_bytes(view.queued_offset) or self.policy in (
-            Policy.FIXED, Policy.QP_ONLY,
-        ):
-            return choices[:1]
-        return ()
+        return self._fit_deadline(choices, view.deadline, existing, floor)
+
+    def _fit_deadline(self, choices: tuple[Decision, ...], deadline: float,
+                      existing: int, floor: int) -> tuple[Decision, ...]:
+        on_time = tuple(opt for opt in choices if opt.finish <= deadline)
+        if on_time:
+            reference_ready = tuple(opt for opt in on_time if opt.stage >= floor)
+            return reference_ready or on_time
+        if floor > existing:
+            return tuple(opt for opt in choices if opt.stage == floor)
+        return choices[:1] if self.vod else ()
 
     def choose(self, views: tuple[UnitView, ...], state: SendState) -> Decision | None:
         if not views:

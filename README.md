@@ -1,95 +1,91 @@
 # AdaptiveTokStream
 
-预编码视频点播系统：真实 AdapTok 离散 Token → 13-bit 码流 → 持久 TCP → 接收端原生 Decoder → 128×128 视频。包含 Swift Trace 驱动的事件模拟器、FixedToken / GreedyToken / DeadlineAwareMPC、真实 RD Profiling 和实验 CLI。
+AdaptiveTokStream 是原生 1080p 渐进式视频传输框架。编码器生成真实二进制编码单元（PCU）。调度器按播放截止时间、可用带宽和参考依赖选择 QP 与可传输前缀。事件模拟与持久 TCP 共用发送状态、字节缓冲、参考提交和逐帧播放。
 
-**模型规格存在已核实的上游差异。** 仓库 YAML 是 1024 Token，但官方公开权重实际是 2048 Token（4×512）。本项目不裁剪权重、不改 Transformer：每组仅传输原生位置中的前 256 个 ID，接收端放回原来的 512 槽位，剩余槽位 Mask 为 False。传输上限仍为 4×256=1024。此运行结果不能冒充“原生 1024-Token 权重”的验证；有对应权重时，把 `native_tokens_per_block` 改为 256，接口会严格核对布局。详见 [上游检查](docs/UPSTREAM_AUDIT.md)。
+| 后端 | 原生编码单元 | 合法前缀 |
+| --- | --- | --- |
+| AdapTok-S128 / S96 | 16 帧窗口 | 每 Tile 32–2048 个 Token，共 7 档 |
+| PHT-Tok-LD | 1 帧 | I 帧 1 档，P 帧 8 或 16 档 |
+| PHT-Tok-HT-S | 1 帧 I / 8 帧 P | I 帧 1 档，P-Chunk 8 或 16 档 |
+| Native DCVC-UF LD / HT-S | 1 帧 I，P 为 1 / 8 帧 | 完整原生 NAL |
 
-## 安装
+AdapTok 在 1920×1080 使用 135 个 S128 Tile 或 220 个 S96 Tile。尺寸、反射填充、尾帧重复、Mask 和拼接沿用 CP-AdapTok main。Ordered PHT 的每个合法截断点直接来自原生 rANS 码流。Native DCVC-UF 每单元发送完整 SPS/I/P 序列片段。
+
+## 安装与资源
 
 ```bash
-cd /home/whisperliang/AdaptiveTokStream
-# 克隆项目后先获取固定版本上游；当前工作区已经准备完成。
 git submodule update --init --recursive
-uv venv --python 3.10 .venv
-uv pip install --python .venv/bin/python torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
-uv pip install --python .venv/bin/python -e '.[codec,dev]'
-.venv/bin/python scripts/fetch_weights.py
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python -e '.[dev]'
+.venv/bin/python -m adaptivetokstream list-backends
+.venv/bin/python -m adaptivetokstream doctor
 ```
 
-官方权重需同时具有 `config.json` 和 `model.safetensors`。缺失文件、布局不符或校验失败会明确报错。不会使用随机模型替代。LPIPS 的 AlexNet、DISTS 的 VGG16 和 DISTS 权重由相应官方库加载；首次运行可能下载其预训练参数。本次环境已具备这些权重。
+| 进程环境 | 固定依赖 | 推理配置 |
+| --- | --- | --- |
+| AdapTok | CP-AdapTok main `a1c1997c2117321d26ffbedcbe2d433d560904df` | Python 3.10，PyTorch 2.5.1+cu121，FP32 |
+| Ordered PHT | CP-AdapTok Ordered `73946752f8f8b6fe2c93a9954faa7140c1e3c458` | Python 3.12，PyTorch 2.9.1+cu130，dual CUDA 与 rANS，FP16 |
+| Native DCVC | CP-AdapTok main，DCVC `cbdae87a5445114cdc7f48816da63ea80bdeac40` | Python 3.12，PyTorch 2.9.1+cu130，official CUDA，FP16 |
 
-唯一配置为 [configs/default.yaml](configs/default.yaml)；YAML 中路径相对于 YAML 文件，CLI 中路径相对于当前目录。`--weights`、`--device`、`--seed` 可统一覆盖。`requirements.lock` 记录本次实际安装版本。
+AdapTok 环境可用 [主分支锁文件](third_party/CP-AdapTok-main/baselines/adaptok/requirements-lock.txt) 安装依赖。固定 Hugging Face revision `c514b22615a140c06f4c9792e93cbef9e5c79f32` 的 `config.json` 与 `model.safetensors` 用 `scripts/fetch_weights.py` 下载，加载时会调用上游官方校验。Ordered L8/L16 复用训练完成的 A3/A4 目录，目录需包括官方 I 帧权重和对应 LD / HT-S 权重。Native 目录使用官方 I、LD、HT-S 权重。权重身份由加载时计算的 SHA256 校验。
 
-## 运行
+Ordered 和 Native 分别构建扩展。在临时工作目录按 [Ordered 构建脚本](third_party/CP-AdapTok-ordered/experiments/pht_tok/native/build.sh) 构建 `dual` 与 `official`，Ordered 另运行 `build_entropy.sh dual`。校验 CUTLASS `4370102f9dacab813282e1d67722fceb0b90a019`，CUDA 13.0 与 PyTorch C++11 ABI。将相应的 `site` 同时加入 `PYTHONPATH` 和 `ATS_EXTENSION_DIR`。同一解释器选择一个后端环境。
 
-以下输入是本机已有真实视频，只读使用。也可以替换为自己的视频文件。
+## 编码与运行
 
 ```bash
-.venv/bin/python -m adaptivetokstream prepare-video --input /home/whisperliang/RECAP/video_data/road.mp4 --frames 96 --output artifacts/road/prepared
-.venv/bin/python -m adaptivetokstream encode-video --prepared artifacts/road/prepared --output artifacts/road/encoded
-.venv/bin/python -m adaptivetokstream profile-codec --asset artifacts/road/encoded --output artifacts/road/profile
-.venv/bin/python -m adaptivetokstream simulate --asset artifacts/road/encoded --rd artifacts/road/profile/rd.json --trace third_party/swift/streamer/datasets/test/oboe_trace_2 --policy deadline_mpc --output artifacts/road/simulation
-.venv/bin/python -m adaptivetokstream evaluate --asset artifacts/road/encoded --log artifacts/road/simulation/simulation.json --output artifacts/road/evaluation
+python -m adaptivetokstream prepare-video --input video.mp4 --output artifacts/video
+python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/s128 \
+  --backend adaptok --variant s128 --checkpoint "$ADAPTOK_WEIGHTS"
+python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/s96 \
+  --backend adaptok --variant s96 --checkpoint "$ADAPTOK_WEIGHTS"
+python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/ld \
+  --backend pht_ld --variant a3 --layers 8 --reference-stage 5 --checkpoint "$A3_WEIGHTS" --qp 32
+python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/hts \
+  --backend pht_hts --variant a3 --layers 16 --reference-stage 8 --checkpoint "$A3_WEIGHTS" --qp 32
+python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/native \
+  --backend native_hts --checkpoint "$NATIVE_WEIGHTS" --qp 32
 ```
 
-`prepare-video` 默认读取源 FPS 和逐帧 PTS，按上游评估方式缩放短边、中心裁剪至 128×128；`--fps 30` 会显式覆盖时间轴，同时保留原 PTS 元数据。末尾不足 16 帧仅在编码时重复末帧，输出严格截回原帧数。不同预算共用磁盘中同一次编码生成的 Token。
-
-`simulate` 支持 `--policy fixed --token-budget 64`、`--policy greedy`、`--policy deadline_mpc`、`--bandwidth-mbps 0.02`、`--trace <原始Trace文件>`、`--byte-cap 4000` 和 `--decode-scale 2`。抖动、RTT、初始带宽估计、缓冲上限、MPC horizon / beam 和消融开关在统一 YAML 中配置。模拟器直接调用 Swift 的 `common.load_trace()`，保留原始秒/Mbps 样本与区间末端带宽约定，不继承 2 秒分段、SVC 开销或 TensorFlow 策略。
-
-真实双端演示在两个终端分别执行：
+`prepare-video` 保持原始尺寸和 PTS。真实用户视频可以用 `--fps` 显式重设播放时间轴，原始 PTS 保存在元数据。协议允许同一分辨率上的多种编码粒度，正式实验固定 1920×1080。
 
 ```bash
-.venv/bin/python -m adaptivetokstream run-receiver --host 127.0.0.1 --port 8765 --output artifacts/manual_receiver
-.venv/bin/python -m adaptivetokstream run-sender --host 127.0.0.1 --port 8765 --asset artifacts/road/encoded --rd artifacts/road/profile/rd.json --policy deadline_mpc --output artifacts/manual_sender
+python -m adaptivetokstream profile-codec --prepared artifacts/video --asset artifacts/ld \
+  --backend pht_ld --checkpoint "$A3_WEIGHTS" --output artifacts/rd
+python -m adaptivetokstream simulate --asset artifacts/ld --rd artifacts/rd/rd.json \
+  --backend pht_ld --checkpoint "$A3_WEIGHTS" --mode vod --policy joint \
+  --trace configs/traces/drop_recovery.txt --save-video --output artifacts/vod
+python -m adaptivetokstream simulate --prepared artifacts/video --backend pht_ld \
+  --checkpoint "$A3_WEIGHTS" --mode live --policy joint --prior artifacts/calibration/stage-prior.json \
+  --delay-ms 500 --save-video --output artifacts/live
+python -m adaptivetokstream benchmark --prepared artifacts/video --backend pht_ld \
+  --checkpoint "$A3_WEIGHTS" --repeats 3 --output artifacts/bench
+python -m adaptivetokstream evaluate --prepared artifacts/video \
+  --reconstruction artifacts/vod/reconstruction.nut --log artifacts/vod/simulation.json \
+  --output artifacts/evaluation
 ```
 
-接收端仅加载自己的模型和网络收到的元数据/Token，不读取发送端的 Token 数组。解码线程只接收不可变任务快照；Socket、TokenBuffer、播放状态均由接收端主循环单一写入。重建文件使用 NUT 容器中的无损 FFV1，保留微秒 PTS，可用 FFmpeg / ffplay 读取。
+Live 动态 QP 需要覆盖候选 QP 的 Train Calibration 表。手动固定 QP 可用 `--policy fixed --qp 32`。VOD 使用一条预编码参考链并在码流合法前缀之间调整。独立 I 帧用于恢复。Live 的每帧显示截止时间由源 PTS 和会话播放预算决定，首帧缺图时显示黑帧，之后保持最近实际显示帧。
+
+## TCP
 
 ```bash
-ffplay artifacts/manual_receiver/reconstruction.nut
+python -m adaptivetokstream run-receiver --host 127.0.0.1 --port 8765 \
+  --backend pht_ld --checkpoint "$A3_WEIGHTS" --output artifacts/receiver
+
+python -m adaptivetokstream run-sender --host 127.0.0.1 --port 8765 \
+  --asset artifacts/ld --mode vod --policy fixed --output artifacts/sender
+
+python -m adaptivetokstream socket-demo --asset artifacts/ld --backend pht_ld \
+  --checkpoint "$A3_WEIGHTS" --policy fixed --output artifacts/socket
 ```
 
-自动创建两个独立进程并核对字节与视频的 Experiment D：
+`socket-demo` 检查双端应用字节并保存接收端 FFV1 视频。Live 演示使用 `--prepared artifacts/video --mode live`。同机 TCP 使用应用层 Trace 节奏控制，指标按实际应用字节统计。Native 在同一应用中运行双角色时使用独立解码进程，运行表报告 IPC。
 
-```bash
-.venv/bin/python -m adaptivetokstream socket-demo --asset artifacts/road/encoded --rd artifacts/road/profile/rd.json --trace configs/traces/drop_recovery.txt --device cuda:1 --output artifacts/road/socket_D
-```
+## 复现
 
-`--trace` 在真实 Socket 上执行应用层发送节奏控制，并非内核网络整形。数据可以在前一包传播期间继续排队传输，不为每个增量增加连接握手。双端演示使用同一机器的 monotonic clock；尚未验证跨主机时钟同步。
-
-## 实验与结果
-
-- A：`profile-codec` 生成 `experiment_a.csv`、`rd.json`、`profile_summary.json` 和六种预算的真实重建视频/代表帧。
-- B/C：下面命令运行 3 种网络条件 × 8 种策略，以及同一实际序列化字节上限下的 3 组消融。每组质量均重新以最终播放历史 Mask 解码评估。
-- D：`socket-demo` 的质量来自实际接收端文件，核对全部源 PTS、尺寸、帧数和双向应用字节。
-
-```bash
-.venv/bin/python -m adaptivetokstream experiments --asset artifacts/road/encoded --rd artifacts/road/profile/rd.json --output artifacts/road/experiments
-```
-
-已运行结果在 `artifacts/road/`，汇总见 [实现与验证报告](docs/IMPLEMENTATION_REPORT.md)。该目录包含模型、真实重建和完整日志，保留于磁盘并由 Git 忽略；没有生成模拟质量或随机模型实验。
-
-## 协议与时间语义
-
-- 13-bit ID 按最高位优先连接；最后一个字节的低位补零，非零填充被拒绝。
-- TokenPacket 包头固定 60 字节，所有多字节整数使用大端；CRC32 覆盖 CRC 置零后的完整包头及负载。字段表见 [术语与协议](docs/DOMAIN.md)。
-- TCP 外帧为 4 字节长度 + 1 字节消息类型。所有决策通过实际 `serialize()` 得到包大小，不用 Token 数乘一个估计开销。
-- 基础包的协议过期时间为 `NO_EXPIRY`，允许在卡顿恢复后使用；块的播放截止时间独立记录，错过时必须产生 Stall。增强包在请求时的播放截止时间过期后丢弃。
-- 播放开始即冻结实际显示的前缀；已收到但未完成解码的增强不会计入显示质量。历史预算变化时，旧的未来块重建失效，必须重新解码。
-- 模拟器按同一时间轴排队传输、接收、单 Decoder 计算与播放。解码成本来自设备 Profiling；质量仅由后续真实解码评估生成。
-- 有效视频码率按实际有效负载字节计算；传输码率包含视频包头及外帧。真实 Socket 另外记录元数据和反向反馈字节，两端总数必须一致。计数为应用层字节，不声称包含 TCP/IP 或网卡帧头。
-
-## 测试与质量检查
-
-```bash
-ADAPTOK_DEVICE=cuda:1 .venv/bin/python -m pytest -q --cov=adaptivetokstream --cov-report=json:artifacts/coverage.json
-.venv/bin/ruff check src tests scripts
-.venv/bin/radon cc src -s
-.venv/bin/mutmut run --max-children 4 'adaptivetokstream.protocol.*'
-npx --yes jscpd@4.0.5 src/adaptivetokstream --min-tokens 80 --reporters json --output artifacts/duplication
-.venv/bin/python scripts/quality_audit.py
-```
-
-真实模型与端到端测试在没有所需权重、CUDA 或参考视频时明确跳过并说明原因；普通协议、Buffer、网络和调度测试不依赖 CUDA。测试中的合成 Token / RD 表只用来验证协议和时序行为，不参与任何实验质量结果。
-
-目前仅实现预编码 VOD、完整窗口 Mask Decoder 和单 TCP 连接。未实现 4 帧增量 Encoder、KV Cache、Tokenizer 训练、熵编码、FEC 或真实丢包恢复。TCP 可靠传输会保留队头阻塞，已写入 Socket 的增强不能撤回。静态 RD 曲线固定过去组预算为 256，是内容感知近似，不是已验证的在线 Scorer。
+- [API、参考依赖与协议](docs/DOMAIN.md)
+- [上游审计](docs/UPSTREAM_AUDIT.md)
+- [实验复现命令](results/unified/reproduction_commands.md)
+- [工程与科研报告](results/unified/final_report.md)
+- [历史基线报告](docs/IMPLEMENTATION_REPORT.md)

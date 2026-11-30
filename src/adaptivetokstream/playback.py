@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import inf, nextafter
 from typing import Any
 
 from .backends.contracts import DecodeResult, UnitDescriptor
@@ -114,6 +115,7 @@ class Playback:
         return None
 
     def decoded(self, job: DecodeJob, result: DecodeResult, now: float) -> None:
+        self.advance(nextafter(now, -inf))
         unit = self.receiver.states[result.unit_id]
         before = unit.reference_committed
         self.receiver.finish_decode(job, result)
@@ -125,7 +127,8 @@ class Playback:
         self.log("DECODE_DONE", now, unit=result.unit_id, stage=result.stage,
                  decode_ms=result.cost.elapsed_ms, entropy_ms=result.cost.entropy_ms,
                  reconstruction_ms=result.cost.reconstruction_ms, stitching_ms=result.cost.stitching_ms,
-                 ipc_ms=result.cost.ipc_ms, ipc_bytes=result.cost.ipc_bytes)
+                 ipc_ms=result.cost.ipc_ms, ipc_bytes=result.cost.ipc_bytes,
+                 shared_output_bytes=result.cost.shared_output_bytes)
 
     def advance(self, now: float) -> None:
         while not self.done:
@@ -151,15 +154,7 @@ class Playback:
         if self.stall is not None:
             self.stall_seconds += max(0.0, now - self.stall)
             self.stall = None
-        stage = 0
-        if state is not None and state.frames is not None:
-            stage = state.decoded_stage
-            state.displayed_stage = stage
-            self.last_frame = index
-            if self.sink is not None:
-                self.last_pixels = to_uint8(state.frames[index - state.descriptor.frame_ids[0]])
-        else:
-            self._request_recovery(state, now)
+        stage = self._present(index, state, now)
         if self.sink is not None:
             self._write(index)
         duration = float(1 / self.hello.fps)
@@ -173,6 +168,17 @@ class Playback:
         self.next_frame += 1
         if state is not None and index == state.descriptor.frame_ids[-1]:
             self.receiver.freeze(state.descriptor.unit_id, state.displayed_stage)
+
+    def _present(self, index: int, state: UnitState | None, now: float) -> int:
+        if state is None or state.frames is None:
+            self._request_recovery(state, now)
+            return 0
+        stage = state.decoded_stage
+        state.displayed_stage = stage
+        self.last_frame = index
+        if self.sink is not None:
+            self.last_pixels = to_uint8(state.frames[index - state.descriptor.frame_ids[0]])
+        return stage
 
     def _write(self, index: int) -> None:
         if self.last_pixels is None:
@@ -198,6 +204,8 @@ class Playback:
 
     def _retire(self, now: float) -> None:
         rx = self.receiver
+        if rx.in_flight is not None:
+            return
         while rx.states:
             unit_id = next(iter(rx.states))
             state = rx.states[unit_id]

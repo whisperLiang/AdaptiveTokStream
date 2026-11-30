@@ -72,23 +72,31 @@ def _profile_units(asset, video, metrics, receiver):
     records, frames, costs = [], [], []
     for unit, index in zip(asset, asset.units, strict=True):
         d = unit.descriptor
-        receiver.begin_unit(d)
-        begin = 0
-        decode_ms = 0.0
+        decodes = _decode_prefixes(unit, receiver)
         source = video.frames[d.frame_ids[0]:d.frame_ids[-1] + 1]
-        for stage in range(1, d.full_stage + 1):
-            receiver.append_bytes(d.unit_id, d.end_offset(begin), unit.delta(begin, stage))
-            result = receiver.decode(d.unit_id, stage)
+        qualities = metrics.compare_prefixes(source, [r.frames for r in decodes])
+        decode_ms = 0.0
+        for result, quality in zip(decodes, qualities, strict=True):
+            stage = result.stage
             decode_ms += result.cost.elapsed_ms
-            quality = metrics.frames(source, result.frames)
-            row = _rd_row(d, stage, decode_ms, quality, index.encode_ms)
-            records.append(row)
+            records.append(_rd_row(d, stage, decode_ms, quality, index.encode_ms))
             costs.append({"unit_id": d.unit_id, "stage": stage, **asdict(result.cost)})
             frames.extend({"unit_id": d.unit_id, "stage": stage, "frame_id": frame, **score}
                           for frame, score in zip(d.frame_ids, quality, strict=True))
-            begin = stage
-        receiver.retire(d.unit_id)
     return costs, records, frames
+
+
+def _decode_prefixes(unit, receiver):
+    d = unit.descriptor
+    receiver.begin_unit(d)
+    begin = 0
+    decodes = []
+    for stage in range(1, d.full_stage + 1):
+        receiver.append_bytes(d.unit_id, d.end_offset(begin), unit.delta(begin, stage))
+        decodes.append(receiver.decode(d.unit_id, stage))
+        begin = stage
+    receiver.retire(d.unit_id)
+    return decodes
 
 
 def _rd_row(d, stage, decode_ms, quality, encode_ms):
@@ -109,22 +117,23 @@ def summarize_rd(rows: list[dict], asset: VideoAsset) -> list[dict]:
     groups: dict[int, dict[int, dict]] = {}
     for row in rows:
         groups.setdefault(row["unit_id"], {})[row["stage"]] = row
-    result = []
-    for stage in range(1, max_stage + 1):
-        chosen = [options[min(stage, len(options))] for options in groups.values()]
-        average = {key: sum(r[key] * r["frames"] for r in chosen) / n
-                   for key in ("mse", "mean_frame_psnr", "lpips", "dists") if key in chosen[0]}
-        from .metrics import psnr
+    return [_curve_point(stage, groups, n, seconds, asset.hello.width * asset.hello.height)
+            for stage in range(1, max_stage + 1)]
 
-        size = sum(r["bytes"] for r in chosen)
-        wire = sum(r["wire_bytes"] for r in chosen)
-        result.append({"stage": stage, "frames": n, "bytes": size, "wire_bytes_without_hello": wire,
-                       "container_bytes": sum(r["container_bytes"] for r in chosen),
-                       "mbps": 8 * size / seconds / 1e6, "wire_mbps_without_hello": 8 * wire / seconds / 1e6,
-                       "bpp": 8 * size / (n * asset.hello.width * asset.hello.height),
-                       "pooled_psnr": psnr(average["mse"]), **average,
-                       "closed_reference_chain": all(r["stage"] >= r["reference_stage"] for r in chosen)})
-    return result
+
+def _curve_point(stage, groups, count, seconds, pixels):
+    from .metrics import psnr
+
+    chosen = [options[min(stage, len(options))] for options in groups.values()]
+    average = {key: sum(r[key] * r["frames"] for r in chosen) / count
+               for key in ("mse", "mean_frame_psnr", "lpips", "dists") if key in chosen[0]}
+    size = sum(r["bytes"] for r in chosen)
+    wire = sum(r["wire_bytes"] for r in chosen)
+    return {"stage": stage, "frames": count, "bytes": size, "wire_bytes_without_hello": wire,
+            "container_bytes": sum(r["container_bytes"] for r in chosen),
+            "mbps": 8 * size / seconds / 1e6, "wire_mbps_without_hello": 8 * wire / seconds / 1e6,
+            "bpp": 8 * size / (count * pixels), "pooled_psnr": psnr(average["mse"]), **average,
+            "closed_reference_chain": all(r["stage"] >= r["reference_stage"] for r in chosen)}
 
 
 def freeze_prior(profiles: list[dict], output: Path) -> dict:
@@ -178,7 +187,10 @@ def benchmark(video: PreparedVideo, backend: ProgressiveBackend, qp: int | None,
               "steady_frames": frames, "encoder_load_ms": encoder_load_ms,
               "decoder_load_ms": decoder_load_ms, "peak_cuda_bytes": torch.cuda.max_memory_allocated(),
               "ipc_payload_bytes": getattr(rx.decoder, "ipc_bytes", 0),
-              "ipc_ms": getattr(rx.decoder, "ipc_ms", 0.0), "samples": len(steady)}
+              "ipc_ms": getattr(rx.decoder, "ipc_ms", 0.0),
+              "shared_output_bytes": getattr(rx.decoder, "shared_output_bytes", 0),
+              "peak_decoder_worker_gpu_bytes": getattr(rx.decoder, "peak_worker_gpu_bytes", 0),
+              "samples": len(steady)}
     for phase in ("encode", "decode", "serial"):
         values = [r[f"{phase}_ms"] for r in steady]
         result[f"{phase}_fps"] = frames * 1000 / sum(values)
@@ -213,9 +225,11 @@ def _benchmark_repeat(queue, tx, rx, qp, repeat, incremental):
         rx.retire(d.unit_id)
         decode_ms = (time.perf_counter() - began) * 1000
         rows.append({"repeat": repeat, "unit": d.unit_id, "frames": d.valid_frames,
-                     "warmup": len(rows) < (1 if intra or queue.capabilities.stateful_reference else 0),
+                     "warmup": len(rows) < 2,
                      "encode_ms": encode_ms, "decode_ms": decode_ms, "first_display_ms": first_ms,
                      "serial_ms": encode_ms + decode_ms, "payload_bytes": d.full_size,
                      "ipc_ms": last.cost.ipc_ms, "ipc_bytes": last.cost.ipc_bytes,
+                     "native_decode_ms": last.cost.native_ms, "shared_output_bytes": last.cost.shared_output_bytes,
+                     "serialize_ms": getattr(tx, "last_serialize_ms", None),
                      "capture_wait_ms": (d.pts_us[-1] - d.pts_us[0]) / 1000})
     return rows

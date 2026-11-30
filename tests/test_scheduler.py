@@ -66,3 +66,20 @@ def test_future_network_service_is_only_exposed_to_restricted_oracle(prepared, f
     oracle = AdaptiveScheduler(Policy.ORACLE, prior, prior, oracle_service=future)
     result = oracle.choose((profile(prepared, fake_backend),), SendState(0, 0, 0, 1, 0))
     assert result.stage == 3 and result.finish < 1
+
+
+def test_prefix_only_deadline_can_display_before_reference_is_delivered(prepared, fake_backend):
+    from adaptivetokstream.backends.contracts import PrefixPoint, ReferenceDependency
+
+    prior = StagePriorEstimator()
+    base = profile(prepared, fake_backend)
+    d = replace(base.descriptor, unit_id=1, is_intra=False, reference_version=0,
+                dependency=ReferenceDependency(0, 0), reference_stage=2,
+                prefixes=(PrefixPoint(1, 1000), PrefixPoint(2, 6000), PrefixPoint(3, 10000)))
+    view = UnitView(d, 0, 0, 0, 0.15, True)
+    s = AdaptiveScheduler(Policy.JOINT, prior, prior, vod=False)
+    current = SendState(0, 0, 0, 10_000, 0)
+    first = s.choose((view,), current)
+    assert first.stage == 1 and first.stop == 1000
+    ref = s.choose((replace(view, queued_offset=1000),), replace(current, now=0.11))
+    assert ref.stage == 2 and ref.offset == 1000 and ref.finish > view.deadline

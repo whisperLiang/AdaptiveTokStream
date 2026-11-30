@@ -84,6 +84,7 @@ class PHTEncoder:
             yuv = b.to_yuv(b.torch.from_numpy(frames.frames), len(frames.frame_ids), b.device)
             chunk = (self.peer.encode_intra(yuv, qp, start) if intra else
                      self.peer.encode_chunk_once(yuv, qp, start, reference, mode=b.mode, reset=reset))
+            self.lane.stream.synchronize()
         points = tuple(PrefixPoint(s, end, b.stream.HEADER_BYTES + (s + int(not intra)) * b.stream.RECORD.size)
                        for s, end in enumerate(chunk.prefix_boundaries, 1))
         self.timeline.commit(frames, version, intra)

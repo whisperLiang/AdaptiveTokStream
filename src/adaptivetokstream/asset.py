@@ -43,10 +43,20 @@ class VideoAsset:
         if meta["schema"] != ASSET_SCHEMA or cache_key(meta["effective_config"]) != meta["cache_key"]:
             raise ValueError("incompatible asset schema or cache identity")
         hello = read_hello((path / "hello.bin").read_bytes()[5:])
+        units, length = cls._read_index(meta["units"], hello)
+        if length != (path / "units.bin").stat().st_size:
+            raise ValueError("asset index does not cover the expected payload length")
+        if (sha256(path / "units.bin") != meta["payload_sha256"]
+                or sha256(path / "hello.bin") != meta["hello_sha256"]):
+            raise ValueError("asset file integrity check failed")
+        return cls(path, hello, units, meta)
+
+    @staticmethod
+    def _read_index(entries, hello) -> tuple[tuple[AssetUnit, ...], int]:
         units = []
         offset = first = 0
         previous = None
-        for packed, encode_ms in meta["units"]:
+        for packed, encode_ms in entries:
             descriptor = read_unit(bytes.fromhex(packed), hello)
             if descriptor.frame_ids[0] != first or (
                 descriptor.dependency is not None and descriptor.dependency != previous
@@ -56,12 +66,9 @@ class VideoAsset:
             offset += descriptor.full_size
             first += descriptor.valid_frames
             previous = descriptor.key
-        if first != len(hello.pts_us) or offset != (path / "units.bin").stat().st_size:
-            raise ValueError("asset index does not cover the timeline and payload")
-        if (sha256(path / "units.bin") != meta["payload_sha256"]
-                or sha256(path / "hello.bin") != meta["hello_sha256"]):
-            raise ValueError("asset file integrity check failed")
-        return cls(path, hello, tuple(units), meta)
+        if first != len(hello.pts_us):
+            raise ValueError("asset frame index does not cover the timeline")
+        return tuple(units), offset
 
     def __iter__(self) -> Iterator[EncodedUnit]:
         with (self.path / "units.bin").open("rb") as stream:

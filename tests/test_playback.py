@@ -66,3 +66,16 @@ def test_vod_stall_preserves_nominal_deadline_and_shifts_playback(prepared, fake
     assert play.rows[0].missed and play.rows[0].stage == 1
     play.advance(0.16)
     assert len(play.rows) == 1
+
+
+def test_decode_callback_after_deadline_cannot_backfill_an_already_due_frame(prepared, fake_backend):
+    play, encoder = setup(fake_backend(2), prepared, "live")
+    unit = encoder.encode(prepared.batch(0, 2))
+    play.begin_unit(unit.descriptor)
+    play.receive(ProgressivePacket(9, 0, 0, unit.prefix(1)), 0.08)
+    job = play.decode_ready(0.095)
+    play.decoded(job, job.run(play.receiver.decoder), 0.12)
+    play.advance(0.135)
+    assert [r.stage for r in play.rows] == [0, 1]
+    assert play.rows[0].displayed_from is None
+    assert play.rows[0].missed

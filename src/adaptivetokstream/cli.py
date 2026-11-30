@@ -53,6 +53,8 @@ def _arguments(cmd: argparse.ArgumentParser, name: str) -> None:
         cmd.add_argument("--policy", choices=[x.value for x in Policy])
         cmd.add_argument("--trace", type=Path)
         cmd.add_argument("--bandwidth-mbps", type=float)
+        cmd.add_argument("--rtt-ms", type=float)
+        cmd.add_argument("--initial-estimate-mbps", type=float)
         cmd.add_argument("--delay-ms", type=int)
         cmd.add_argument("--fixed-stage", type=int)
         cmd.add_argument("--prior", type=Path)
@@ -84,7 +86,7 @@ def _arguments(cmd: argparse.ArgumentParser, name: str) -> None:
 def configuration(args):
     cfg = load_config(args.config, validate=False)
     codec = _overrides(args, "backend", "variant", "layers", "reference_stage", "checkpoint", "device")
-    network = _overrides(args, "bandwidth_mbps")
+    network = _overrides(args, "bandwidth_mbps", "rtt_ms", "initial_estimate_mbps")
     if getattr(args, "trace", None) is not None:
         network["trace_path"] = args.trace.resolve()
     stream = _overrides(args, "mode", "policy", "delay_ms", "fixed_stage", "qp")

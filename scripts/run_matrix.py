@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import time
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -42,7 +43,7 @@ def gpu_run(env, command, log, lock):
         while active_gpu_processes():
             time.sleep(5)
         began = time.time()
-        print(f"[{log.parent.name}] {command[3]}", flush=True)
+        print(f"[{log.parent.name}] {log.stem}", flush=True)
         with log.open("w") as out:
             subprocess.run(command, check=True, env=env, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT)
         elapsed = time.time() - began
@@ -69,7 +70,7 @@ class Matrix:
         self.swift = ROOT / "third_party/swift"
         self.failures = []
 
-    def call(self, case, command, directory, **options):
+    def environment_for(self, case):
         spec = self.plan["cases"][case]
         backend = spec["backend"]
         family = "adaptok" if backend == "adaptok" else (
@@ -85,9 +86,14 @@ class Matrix:
         weights = Path(runt["weights"])
         if family == "ordered":
             weights /= spec["variant"]
-        flags = {"backend": backend, "variant": spec.get("variant"), "layers": spec.get("layers"),
-                 "checkpoint": weights, "seed": self.plan["seed"], "output": directory, **options}
-        cli = [runt["python"], "-m", "adaptivetokstream", command]
+        codec = {"backend": backend, "variant": spec.get("variant"), "layers": spec.get("layers"),
+                 "checkpoint": str(weights)}
+        return runt["python"], env, codec
+
+    def call(self, case, command, directory, **options):
+        python, env, codec = self.environment_for(case)
+        flags = {**codec, "seed": self.plan["seed"], "output": directory, **options}
+        cli = [python, "-m", "adaptivetokstream", command]
         for key, value in flags.items():
             if value is not None and value is not False:
                 cli.append(f"--{key.replace('_', '-')}")
@@ -143,17 +149,40 @@ class Matrix:
         return asset
 
     def compare(self, case, phase):
-        spec = self.plan["cases"][case]
-        if phase == "dynamic" and not spec.get("primary"):
+        if phase == "dynamic" and not self.plan["cases"][case].get("primary"):
             return
+        prior = self.priors / f"{case}.json"
+        if not prior.is_file():
+            raise FileNotFoundError(f"freeze Calibration prior before dynamic evaluation: {prior}")
         for source in self.videos(self.plan["frozen"]):
-            for mode, policy, trace, seed, delay in self._scenarios(case, phase):
-                directory = self.args.artifacts / phase / case / source.name / f"{mode}-{policy}-{trace}-{seed}-{delay}"
-                if not (directory / "simulation.json").exists():
-                    self._simulate(case, source, directory, mode, policy, trace, seed, delay)
-                self._readback_result(case, source, directory, mode, kind="simulation")
-                small = self.args.results / phase / case / source.name / directory.name
-                write_json(small / "evaluation.json", json.loads((directory / "evaluation/evaluation.json").read_bytes()))
+            for mode in ("vod", "live"):
+                plan = [p for p in self._scenarios(case, phase) if p[0] == mode]
+                if plan:
+                    self._replay_batch(case, phase, source, prior, mode, plan)
+
+    def _replay_batch(self, case, phase, source, prior, mode, plan):
+        python, env, codec = self.environment_for(case)
+        root = self.args.artifacts / phase / case / source.name
+        scenarios = []
+        for _, policy, trace, seed, delay in plan:
+            out = root / f"{mode}-{policy}-{trace}-{seed}-{delay}"
+            scenarios.append({"mode": mode, "policy": policy,
+                              "trace": str(self._trace(trace, seed)), "seed": seed,
+                              "delay_ms": delay, "output": str(out)})
+        asset = self._vod_asset(case, source) if mode == "vod" else None
+        cfg = self.plan["dynamics"]
+        report = root / f"{mode}-batch-result.json"
+        request = {"prepared": str(source), "batch_result": str(report),
+                   "asset": str(asset) if asset else None, "mode": mode, "codec": codec,
+                   "prior": str(prior), "seed": self.plan["seed"], "scenarios": scenarios,
+                   "network": {"initial_estimate_mbps": cfg["initial_estimate_mbps"],
+                               "rtt_ms": cfg["rtt_ms"]},
+                   "psnr_only": self.args.psnr_only,
+                   "offline_rd": str(root / "_rd") if mode == "vod" and phase == "ablation" else None}
+        package = root / f"{mode}-request.json"
+        write_json(package, request)
+        gpu_run(env, [python, str(ROOT / "scripts/replay_batch.py"), "--request", str(package)],
+                root / f"{mode}-batch.log", self.lock)
 
     def _scenarios(self, case, phase):
         cfg = self.plan["dynamics"]
@@ -167,16 +196,17 @@ class Matrix:
                 for trace in cfg["traces"]:
                     for seed in cfg["random_seeds"] if trace == "random" else (self.plan["seed"],):
                         yield mode, policy, trace, seed, cfg["default_delay_ms"][mode]
-                for delay in cfg["delay_ms"]:
-                    if delay != cfg["default_delay_ms"][mode]:
-                        yield mode, policy, "stable", self.plan["seed"], delay
+                if case in ("ld-a3-l8", "hts-a3-l16", "s128"):
+                    for delay in cfg["delay_ms"]:
+                        if delay != cfg["default_delay_ms"][mode]:
+                            yield mode, policy, "stable", self.plan["seed"], delay
         else:
             for trace in cfg["ablation_traces"]:
                 policies = ("fixed", "prefix_only", "joint", "content", "deadline_mpc", "oracle")
                 for policy in policies:
                     yield "vod", policy, trace, self.plan["seed"], 1000
                 if predictive:
-                    for policy in ("qp_only", "joint", "prefix_only"):
+                    for policy in ("fixed", "qp_only", "joint", "prefix_only", "deadline_mpc"):
                         yield "live", policy, trace, self.plan["seed"], 500
 
     def _simulate(self, case, source, directory, mode, policy, trace, seed, delay):
@@ -184,16 +214,17 @@ class Matrix:
         prior = self.priors / f"{case}.json"
         if not prior.is_file():
             raise FileNotFoundError(f"freeze Calibration prior before dynamic evaluation: {prior}")
-        if mode == "vod":
-            if policy in ("content", "deadline_mpc", "oracle"):
-                asset = opts["asset"]
-                table = directory.parent / "_rd/rd.json"
-                if not table.is_file():
-                    self.call(case, "profile-codec", table.parent, prepared=source, asset=asset, psnr_only=True)
-                opts["rd"] = table
+        if mode == "vod" and policy in ("content", "deadline_mpc", "oracle"):
+            asset = opts["asset"]
+            table = directory.parent / "_rd/rd.json"
+            if not table.is_file():
+                self.call(case, "profile-codec", table.parent, prepared=source, asset=asset, psnr_only=True)
+            opts["rd"] = table
         trace_path = self._trace(trace, seed)
         self.call(case, "simulate", directory, **opts, mode=mode, policy=policy, trace=trace_path,
-                  prior=prior, delay_ms=delay, seed=seed, save_video=True)
+                  prior=prior, delay_ms=delay, seed=seed, save_video=True,
+                  rtt_ms=self.plan["dynamics"]["rtt_ms"],
+                  initial_estimate_mbps=self.plan["dynamics"]["initial_estimate_mbps"])
 
     def _trace(self, trace, seed):
         if trace == "swift":
@@ -211,7 +242,7 @@ class Matrix:
         knots = ([(i * 0.09, float(r)) for i, r in enumerate(np.random.default_rng(seed).uniform(0.25, 8.0, 25))]
                  if trace == "random" else common[trace])
         folder.mkdir(parents=True, exist_ok=True)
-        rows = [(0.0, knots[0][1]), *[(t, r) for (_, r), (t, _) in zip(knots, knots[1:])],
+        rows = [(0.0, knots[0][1]), *[(t, r) for (_, r), (t, _) in pairwise(knots)],
                 (120.0, knots[-1][1])]
         path.write_text("".join(f"{t:.9f} {rate:.9f}\n" for t, rate in rows))
         return path

@@ -23,12 +23,13 @@ def pack_ids(ids: NDArray[np.integer] | Iterable[int]) -> bytes:
         ids = np.asarray(ids, dtype=np.int64)
     if ids.size == 0:
         return b""
-    if not np.issubdtype(ids.dtype, np.integer) or ids.min() < 0 or ids.max() >= _CODEBOOK:
+    if not np.issubdtype(ids.dtype, np.integer) or ids.ravel().min(axis=0) < 0 or ids.ravel().max(axis=0) >= _CODEBOOK:
         raise ValueError("token IDs must be in [0, 8192)")
     count = ids.size
     groups = np.zeros(((count + 7) // 8, 2, 4), dtype=np.uint64)
     groups.ravel()[:count] = ids.ravel()
-    words = np.bitwise_or.reduce(groups << _WORD_SHIFTS, axis=2)
+    words = np.empty(groups.shape[:2], dtype=np.uint64)
+    np.bitwise_or.reduce(groups << _WORD_SHIFTS, axis=2, out=words)
     left, right = words[:, 0], words[:, 1]
     result = np.empty((len(words), 13), dtype=np.uint8)
     result[:, :6] = left[:, None] >> _FIRST_SHIFTS

@@ -1,41 +1,32 @@
-# 术语和协议
+# 渐进式传输契约
 
-| 术语 | 定义 |
-|---|---|
-| Window | 原视频连续 16 帧，一次原生 Encoder 调用；窗口之间无隐藏状态 |
-| Block / Group | 一个窗口中的 4 帧时间组，0..3；名义时长为 4/FPS |
-| Native group width | 检查点实际布局，公开权重为 512，不能把它误当成 256 |
-| Stream group width | 可发送的原生组内前 256 个离散 ID；4 组共最多 1024 个 |
-| Prefix | 连续有效 ID 数；尾部已经到达但中间缺失时不会扩大有效前缀 |
-| Enhancement | 仅发送 `[current_prefix,target_budget)`，不重发完整前缀 |
-| Mask | `[4,256]` 分组布尔前缀，在推理边界放回原生宽度；未来组隐藏 |
-| Frozen history | 实际显示时确定的最终 Mask，后续时间组必须使用它 |
-| Display ready | 已完成解码，且解码所用历史前缀仍与最终历史一致 |
-| Nominal deadline | 初始缓冲时间 + 原始 PTS 偏移；永久保留在日志中 |
-| Scheduled deadline | 在已记录 Stall 之后的播放时间；不会抹除此前 Deadline Miss |
-| Packet deadline | 本包接收端接受期限；基础恢复包可设置 NO_EXPIRY |
-| RD metadata | 真实原生解码与原视频比较得到的固定历史预算曲线，仅供预编码 VOD 预测 |
-| Decode time | CUDA 同步、完整原生 16 帧窗口解码的真实耗时；不声称只计算 4 帧 |
+一个 PCU 携带原生大小的一组有效帧、一条不可变码流和有序合法截断点。Frame ID 连续，逐帧 PTS 严格递增。恢复时独立单元可从后续帧开始。所有前缀从同一个 `EncodedUnit.payload` 切片，最后一档结束位置与完整长度相等。接收端使用 `UnitDescriptor` 和已收到的连续字节。质量与开销先验由评价模块提供。
 
-二进制 TokenPacket 的唯一结构为 `>4sBI16sIBQHHQIHI`：
+| 接口 | 作用 |
+| --- | --- |
+| `ProgressiveBackend` | 声明原生帧粒度、参考档、QP、增量熵解码、会话限制和模型身份 |
+| `ProgressiveEncoder.encode` | 对一个 FrameBatch 生成一次原生码流 |
+| `EncodedUnit.prefix / delta / stage_for_bytes` | 合法截断、真实增量和可用档位查找 |
+| `ProgressiveReceiver.begin_unit / append_bytes` | 注册单位，对乱序、重复、缺口进行字节区间重组 |
+| `prepare_decode / finish_decode` | 分离已收到、已提交 GPU 作业、已完成解码 |
+| `freeze / retire` | 冻结显示，释放缓存，同时保留已经提交的参考身份 |
 
-| 字段 | 字节 | 含义 |
-|---|---:|---|
-| magic | 4 | ASCII ATKS |
-| version | 1 | 1 |
-| stream_id | 4 | 当前流标识 |
-| model_id | 16 | 检查点 SHA256 前 16 字节 |
-| window_id | 4 | 窗口序号 |
-| block_id | 1 | 窗口内时间组 0..3 |
-| frame_pts | 8 | 该时间组第一帧原始微秒 PTS |
-| token_start | 2 | 原生组内增量起点 |
-| token_count | 2 | 本包增量 ID 数 |
-| deadline | 8 | 会话 monotonic epoch 后的微秒接收期限 |
-| payload_length | 4 | 实际 13-bit 负载字节数 |
-| flags | 2 | 0 或基础包标记 1 |
-| checksum | 4 | CRC32，包头该字段置零后与负载共同计算 |
-| payload | 可变 | 最高位优先的 13-bit IDs，末字节低位补零 |
+Reference Prefix 精确对应 PHT 约定档位。第一个完整 I 单元开启新的参考版本，同版本 P 单元依赖前一单元。更短的 Display Prefix 可以显示，超过 Reference Prefix 的增强只改变当前显示。Ordered 单活动会话切换后，旧增强计作已作废字节。每帧的显示是独立冻结的，单元尾帧仍可使用截止前到达的增强。Late Reference 在后续仍有依赖价值时可提交。
 
-TCP 消息统一使用 `uint32 大端长度 + 1 字节类型 + 内容`，长度包含类型、不包含长度字段本身。H 为元数据，P 为 TokenPacket，F 为接收/播放/解码增量反馈，C/E/D 为结束与排空握手。控制消息使用严格 JSON，视频数据只通过 P 的离散二进制负载传输，不发送浮点 Tensor 或 pickle。
+## TCP v2
 
-基础恢复包不会修改块的 Deadline Miss 历史；迟到增强丢弃、已播放块冻结、窗口顺序退休。已播放窗口的退休水位阻止迟到包重新创建状态。
+所有消息使用 4 字节大端长度、1 字节类型和消息体。长度包含类型。单条上限 16 MiB，DATA 分片负载上限 65,536 字节。发送端区分已排队、已写 TCP、累计 ACK 三种偏移。已写入的数据不能撤回。
+
+| 消息 | 编码 |
+| --- | --- |
+| HELLO | 4 字节 JSON 长度、一次性会话与权重身份、64 位有符号微秒 PTS 数组 |
+| UNIT | 20 字节 Unit ID、起始帧、帧数、档数、QP、参考档、版本和父单元；后接每档 8 字节结束位置及累计编解码容器开销 |
+| DATA | 26 字节 `ATSP`、版本、流 ID、Unit ID、字节偏移、长度、标记和 CRC32；后接真实字节 |
+| ACK | 每单元 10 字节，包含收到的累计偏移、已解码档和参考提交标记 |
+| STATUS | 32 字节缓冲状态、实测解码时长、播放帧/退休水位、goodput 与累计卡顿时间 |
+| RECOVER | 4 字节缺失的父单元 ID |
+| EOS | 空消息，用于结束并确认接收端排空 |
+
+DATA 的 CRC32 覆盖 CRC 字段置零后的包头与负载。AdapTok 层内另有长度与 CRC，字节顺序为质量层、行优先 Tile、原生时间组、原生组内索引。13-bit ID 以最高位先写。每档的 Layer Header 与固有码流容器开销分开写入账本。PHT 与 Native 复用原生容器和校验。
+
+`max_units` 与 `max_bytes` 限制接收单元与预留字节。应用层报告的重复、迟到及完整前缀容器开销都基于实际接收。媒体 PTS 和事件日志可按会话规模增长。模拟器允许显式共享 GPU 队列，所有在线策略只读取到达的反馈。VOD restricted oracle 在筛选过的候选集中使用 Trace 未来服务率。

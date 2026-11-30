@@ -25,6 +25,7 @@ VERSION = 2
 DATA_LIMIT = 65_536
 _FRAME_BYTES = 5
 _PACKET = struct.Struct(">4sBIIIIBI")
+DATA_HEADER_BYTES = _PACKET.size
 _UNIT = struct.Struct(">IIBBBBII")
 _PREFIX = struct.Struct(">II")
 _TIME = struct.Struct(">q")

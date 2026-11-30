@@ -86,3 +86,10 @@ def test_received_byte_ranges_converge_despite_fragment_order():
         p = ProgressivePacket.deserialize(ProgressivePacket(2, 0, byte_offset, data).serialize())
         rx.append_bytes(p.unit_id, p.byte_offset, p.payload)
     assert rx.decode(0, 1).frames == (0, b"abc")
+
+
+def test_ack_rejects_unknown_reference_flags():
+    body = bytearray(write_ack((Ack(0, 0, 0, False),))[5:])
+    body[-1] = 2
+    with pytest.raises(ValueError, match="flags"):
+        read_ack(bytes(body))

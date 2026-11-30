@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .backends.contracts import (
+    MAX_ID,
     CodecCapabilities,
     CodecIdentity,
     DecodeResult,
@@ -140,6 +141,10 @@ class ProgressiveReceiver:
                 or d.pts_us[0] <= prior.pts_us[-1]
                 or (d.width, d.height) != (prior.width, prior.height)):
             raise ValueError("unit IDs and timeline must advance at constant resolution")
+        self._check_dependency(prior, d)
+
+    @staticmethod
+    def _check_dependency(prior: UnitDescriptor, d: UnitDescriptor) -> None:
         if d.is_intra:
             if (d.reference_version is not None and prior.reference_version is not None
                     and d.reference_version <= prior.reference_version):
@@ -148,6 +153,7 @@ class ProgressiveReceiver:
             raise ValueError("unit dependency or predicted frame range does not match its predecessor")
 
     def append_bytes(self, unit_id: int, offset: int, payload: bytes) -> ReceiveResult:
+        require_int(unit_id, 0, MAX_ID, "unit ID")
         if not payload:
             raise ValueError("empty DATA")
         if unit_id <= self.retired_through:
@@ -250,7 +256,7 @@ class ProgressiveReceiver:
 
     def retire(self, unit_id: int) -> None:
         state = self._state(unit_id)
-        if next(iter(self.states)) != unit_id or state.decode_in_flight:
+        if next(iter(self.states)) != unit_id or self.in_flight is not None:
             raise ValueError("retire units in receive order after their decode task completes")
         self.decoder.retire(unit_id)
         state.retired = True

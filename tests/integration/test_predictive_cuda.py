@@ -138,6 +138,9 @@ def test_native_dcvc_bytes_and_frames(inputs, name, tmp_path):
             rx.append_bytes(d.unit_id, 0, expected)
             result = rx.decode(d.unit_id, 1)
             np.testing.assert_array_equal(result.frames, pixels)
+            assert result.cost.ipc_bytes < d.full_size + 4096
+            assert result.cost.shared_output_bytes == pixels.nbytes
+            assert isinstance(result.frames, np.memmap)
             source = batch.frames.astype(np.float32) / 255
             records.append({"unit": d.unit_id, "frames": d.valid_frames, "qp": qp, "intra": intra,
                             "encode_ms": enc_ms, "decode_ms": result.cost.elapsed_ms,

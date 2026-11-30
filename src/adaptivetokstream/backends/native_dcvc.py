@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from numpy.typing import NDArray
+
 from .contracts import (
     CodecCapabilities,
     CodecIdentity,
@@ -72,6 +74,7 @@ class NativeEncoder:
         self.lane = CudaLane(backend.torch, backend.device)
         self.peer = backend.networks()
         self.timeline = PredictiveTimeline(backend.capabilities, backend.reset_interval)
+        self.last_serialize_ms = 0.0
         self.nal = backend.nal_type()
 
     def encode(self, frames: FrameBatch, *, qp: int | None = None,
@@ -85,7 +88,10 @@ class NativeEncoder:
         with self.lane.activate():
             rgb = b.torch.from_numpy(frames.frames).to(b.device, dtype=b.torch.float32).div_(255)
             packet = self.peer.encode(rgb, plan, qp)
+            self.lane.stream.synchronize()
+        encoded = time.perf_counter()
         payload = self.nal.encode(packet)
+        self.last_serialize_ms = (time.perf_counter() - encoded) * 1000
         self.timeline.commit(frames, version, intra)
         cut = PrefixPoint(1, len(payload), len(payload) - len(packet.payload))
         return make_unit(frames, b.identity, payload, (cut,), qp=qp, parent=parent,
@@ -113,7 +119,8 @@ class NativeDecoder:
                                   model.gaussian_encoder.skip_thres)
 
     def decode_fragment(self, descriptor: UnitDescriptor, offset: int, payload: bytes,
-                        stage: int, *, render: bool = True) -> DecodeResult:
+                        stage: int, *, render: bool = True,
+                        host_output: NDArray | None = None) -> DecodeResult:
         b = self.backend
         if (descriptor.codec != b.identity or offset or stage != 1
                 or len(payload) != descriptor.full_size):
@@ -133,9 +140,13 @@ class NativeDecoder:
                                info.intra, info.reset)
             rgb = b.native.restore_native_rgb(decoded, plan, info.height, info.width) if render else None
             self.lane.stream.synchronize()
+            native_ms = (time.perf_counter() - began) * 1000
+            if host_output is not None:
+                b.torch.from_numpy(host_output).copy_(rgb)
+                rgb = None
         self.nal = nal
         return DecodeResult(descriptor.unit_id, stage, rgb, True,
-                            DecodeCost((time.perf_counter() - began) * 1000))
+                            DecodeCost((time.perf_counter() - began) * 1000, native_ms=native_ms))
 
     def retire(self, unit_id: int) -> None:
         pass

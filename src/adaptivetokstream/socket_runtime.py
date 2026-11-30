@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import os
 import select
 import socket
 import subprocess
@@ -19,7 +20,7 @@ import yaml
 from .asset import VideoAsset
 from .backends.contracts import DecodeResult, EncodedUnit
 from .backends.registry import build_backend
-from .buffer import ProgressiveReceiver
+from .buffer import DecodeJob, ProgressiveReceiver
 from .config import Config
 from .media import FrameAssembler, VideoWriter, read_prepared, write_json
 from .network import TraceLink
@@ -30,15 +31,11 @@ from .protocol import (
     HELLO,
     UNIT,
     ProgressivePacket,
-    Status,
     read_hello,
     read_unit,
-    write_ack,
-    write_recover,
-    write_status,
 )
 from .simulator import configured_trace, make_hello, scheduler_for
-from .streaming import ByteLedger, StreamSender
+from .streaming import ByteLedger, FeedbackState, StreamSender
 from .transport import FrameReader, frame_message
 
 
@@ -69,9 +66,33 @@ class Channel:
         return self.reader.feed(data)
 
 
+class ReceiverReadAudit:
+    """Count source and pre-encoding files opened by the standalone receiver."""
+
+    def __init__(self) -> None:
+        self.pixel_reads = 0
+        self.sender_asset_reads = 0
+        sys.addaudithook(self.on_open)
+
+    def on_open(self, event, args) -> None:
+        if event != "open" or not isinstance(args[0], (str, bytes)):
+            return
+        path = Path(os.fsdecode(args[0]))
+        if path.name in ("tokens.npy", "units.bin", "asset.json"):
+            self.sender_asset_reads += 1
+        if path.name in ("frames.npy", "frames.rgb") or path.suffix.lower() in (
+            ".mp4", ".mov", ".avi", ".mkv", ".yuv", ".webm",
+        ):
+            self.pixel_reads += 1
+
+    def report(self) -> dict[str, int]:
+        return {"decoder_source_pixel_reads": self.pixel_reads,
+                "sender_token_reads": self.sender_asset_reads, "sender_reference_tensor_reads": 0}
+
+
 class ReceiverRuntime:
     def __init__(self, cfg: Config, channel: Channel, receiver: ProgressiveReceiver, output: Path,
-                 hello, timeout: float, model_load_ms: float):
+                 hello, timeout: float, model_load_ms: float, audit: ReceiverReadAudit | None = None):
         self.cfg = cfg
         self.channel = channel
         self.receiver = receiver
@@ -79,12 +100,10 @@ class ReceiverRuntime:
         self.hello = hello
         self.timeout = timeout
         self.model_load_ms = model_load_ms
+        self.audit = audit
         self.ledger = ByteLedger()
         self.start = time.monotonic()
-        self.last_ack = 0.0
-        self.last_playback = 0
-        self.last_decode_ms = 0.0
-        self.sample_bytes = 0
+        self.feedback = FeedbackState(cfg.streaming.feedback_ms / 1000, measured_link=False)
         self.peak_reserved = 0
 
     def now(self) -> float:
@@ -104,27 +123,25 @@ class ReceiverRuntime:
         self.receiver.close()
         result = {**playback.report(), **self.ledger.report(), "model_load_ms": self.model_load_ms,
                   "clock": "receiver monotonic since negotiated HELLO", "elapsed_seconds": self.now(),
-                  "decoder_source_pixel_reads": 0, "sender_token_reads": 0,
-                  "sender_reference_tensor_reads": 0, "peak_receive_reserved_bytes": self.peak_reserved}
+                  "peak_receive_reserved_bytes": self.peak_reserved}
+        if self.audit is not None:
+            result.update(self.audit.report())
         write_json(self.output / "receiver.json", result)
         return result
 
     def _loop(self, playback: Playback, pool: ThreadPoolExecutor) -> None:
-        future: Future[DecodeResult] | None = None
+        future: Future[tuple[DecodeResult, float]] | None = None
         while self.now() < self.timeout:
             now = self.now()
             if future is not None and future.done():
-                job = self.receiver.in_flight
-                assert job is not None
-                result = future.result()
-                self.last_decode_ms = result.cost.elapsed_ms
-                playback.decoded(job, result, now)
+                self._decoded(playback, *future.result())
                 future = None
             playback.advance(now)
             if future is None and (new_job := playback.decode_ready(now)) is not None:
-                future = pool.submit(new_job.run, self.receiver.decoder)
+                future = pool.submit(self._execute_decode, new_job)
             finished = playback.eos and playback.done and future is None
-            self._feedback(playback, now, finished)
+            for wire in self.feedback.messages(playback, now, final=finished):
+                self._send(wire)
             if finished:
                 self._send(frame_message(EOS, b""))
                 return
@@ -134,6 +151,16 @@ class ReceiverRuntime:
                 raise ConnectionError("sender disconnected before end of stream")
         raise TimeoutError("receiver deadline elapsed before playback drained")
 
+    def _execute_decode(self, job: DecodeJob) -> tuple[DecodeResult, float]:
+        result = job.run(self.receiver.decoder)
+        return result, self.now()
+
+    def _decoded(self, playback: Playback, result: DecodeResult, now: float) -> None:
+        job = self.receiver.in_flight
+        assert job is not None
+        self.feedback.decode_ms = result.cost.elapsed_ms
+        playback.decoded(job, result, now)
+
     def _receive(self, playback: Playback, kind: bytes, body: bytes, size: int) -> None:
         self.ledger.forward(kind, body, size)
         if kind == UNIT:
@@ -141,7 +168,7 @@ class ReceiverRuntime:
             self.peak_reserved = max(self.peak_reserved, self.receiver.reserved)
         elif kind == DATA:
             playback.receive(ProgressivePacket.deserialize(body), self.now())
-            self.sample_bytes += size
+            self.feedback.observe(size)
         elif kind == EOS and not body:
             playback.eos = True
         else:
@@ -151,26 +178,11 @@ class ReceiverRuntime:
         self.channel.send(wire)
         self.ledger.reverse(len(wire))
 
-    def _feedback(self, play: Playback, now: float, final: bool) -> None:
-        if play.recovery is not None:
-            self._send(write_recover(play.recovery))
-            play.recovery = None
-        pending = play.pending_acks or play.next_frame != self.last_playback
-        if final or play.urgent_ack or (pending and now - self.last_ack >= self.cfg.streaming.feedback_ms / 1000):
-            if ack := play.acknowledgements():
-                self._send(write_ack(ack))
-            elapsed = now - self.last_ack
-            goodput = self.sample_bytes / elapsed if elapsed > 0.001 else 0.0
-            self._send(write_status(Status(self.receiver.reserved, round(self.last_decode_ms * 1000),
-                                           goodput, play.next_frame, round(play.stall_seconds * 1e6),
-                                           self.receiver.retired_through)))
-            self.sample_bytes = 0
-            self.last_ack, self.last_playback = now, play.next_frame
-
 
 def run_receiver(cfg: Config, args) -> dict:
     from .cli import _seed
 
+    audit = ReceiverReadAudit()
     _seed(cfg.seed)
     begin = time.monotonic()
     backend = build_backend(cfg.codec)
@@ -189,7 +201,7 @@ def run_receiver(cfg: Config, args) -> dict:
             if hello.codec != backend.identity or hello.capabilities != backend.capabilities:
                 raise ValueError("remote codec/weights or capabilities differ from the local decoder")
             return ReceiverRuntime(cfg, channel, receiver, args.output, hello, args.timeout,
-                                   load_ms).run(opening[2])
+                                   load_ms, audit=audit).run(opening[2])
 
 
 def _wait_hello(channel: Channel, timeout: float) -> tuple[bytes, bytes, int]:
@@ -247,20 +259,26 @@ class SenderRuntime:
             if now > self.timeout:
                 raise TimeoutError("sender timed out waiting for receiver drain")
             self._offer(pool, now)
-            if self.pace.available_at <= now and (wire := self.tx.message(now, self.pace.available_at)):
-                transfer = self.pace.send(len(wire), now)
-                self.writes.append((transfer.delivery, wire))
-            while self.writes and self.writes[0][0] <= now:
-                _, wire = self.writes.popleft()
-                self.channel.send(wire)
-                self.tx.sent(wire)
-            for kind, body, size in self.channel.read(self._wait(now)):
-                recovered = self.tx.feedback(kind, body, size, now)
-                if recovered is not None and self.assembly is not None:
-                    self.assembly.recover = True
-                self.eos_received = self.eos_received or kind == EOS
-            if self.channel.closed and not self.eos_received:
-                raise ConnectionError("receiver disconnected before confirming EOS")
+            self._pace_messages(now)
+            self._read_feedback(now)
+
+    def _pace_messages(self, now: float) -> None:
+        if self.pace.available_at <= now and (wire := self.tx.message(now, self.pace.available_at)):
+            transfer = self.pace.send(len(wire), now)
+            self.writes.append((transfer.delivery, wire))
+        while self.writes and self.writes[0][0] <= now:
+            _, wire = self.writes.popleft()
+            self.channel.send(wire)
+            self.tx.sent(wire)
+
+    def _read_feedback(self, now: float) -> None:
+        for kind, body, size in self.channel.read(self._wait(now)):
+            recovered = self.tx.feedback(kind, body, size, now)
+            if recovered is not None and self.assembly is not None:
+                self.assembly.recover = True
+            self.eos_received = self.eos_received or kind == EOS
+        if self.channel.closed and not self.eos_received:
+            raise ConnectionError("receiver disconnected before confirming EOS")
 
     def _wait(self, now: float) -> float:
         delays = [0.002]
@@ -323,7 +341,8 @@ def run_sender(cfg: Config, args) -> dict:
         backend = build_backend(cfg.codec)
         hello = make_hello(cfg, backend, asset, video)
         encoder = backend.create_encoder()
-    policy = scheduler_for(cfg, args.prior, args.rd)
+    policy = scheduler_for(cfg, args.prior, args.rd, hello=hello,
+                           asset_key=asset.metadata["cache_key"] if asset else None)
     with socket.create_connection((args.host, args.port), timeout=args.timeout) as conn:
         tx = StreamSender(hello, cfg, policy)
         return SenderRuntime(cfg, Channel(conn, args.timeout), tx, asset=asset, video=video,

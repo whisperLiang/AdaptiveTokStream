@@ -7,19 +7,25 @@ from dataclasses import asdict, dataclass
 from .backends.contracts import EncodedUnit
 from .config import Config
 from .network import ThroughputEstimator
+from .playback import Playback
 from .protocol import (
     ACK,
     DATA,
+    DATA_HEADER_BYTES,
     DATA_LIMIT,
     EOS,
     RECOVER,
     STATUS,
     Hello,
     ProgressivePacket,
+    Status,
     read_ack,
     read_recover,
     read_status,
+    write_ack,
     write_hello,
+    write_recover,
+    write_status,
     write_unit,
 )
 from .scheduler import AdaptiveScheduler, SendState, UnitView
@@ -41,9 +47,9 @@ class ByteLedger:
         self.forward_application_bytes += wire_size
         self.forward_messages += 1
         if kind == DATA:
-            packet = ProgressivePacket.deserialize(body)
-            self.codec_payload_bytes += len(packet.payload)
-            self.data_framing_bytes += wire_size - len(packet.payload)
+            codec_size = len(body) - DATA_HEADER_BYTES
+            self.codec_payload_bytes += codec_size
+            self.data_framing_bytes += wire_size - codec_size
         else:
             self.forward_control_bytes += wire_size
 
@@ -108,8 +114,11 @@ class StreamSender:
     def state(self, now: float, available: float) -> SendState:
         unconfirmed = sum(p.queued_offset - p.acked_offset for p in self.pending.values())
         one_way = self.config.network.rtt_ms / 2000
-        return SendState(now, available, now, self.goodput.estimate, one_way, unconfirmed,
-                         self.config.streaming.max_bytes, self.decoder_ms)
+        backlog = sum(p.decoded_stage < p.unit.stage_for_bytes(p.acked_offset)
+                      for p in self.pending.values() if not p.abandoned)
+        decoder_available = now + backlog * self.decoder_ms / 1000
+        return SendState(now, available, decoder_available, self.goodput.estimate, one_way,
+                         unconfirmed, self.config.streaming.max_bytes, self.decoder_ms)
 
     def deadline(self, frame: int) -> float:
         return (self.hello.pts_us[frame] - self.hello.pts_us[0]) / 1e6 + (
@@ -122,19 +131,27 @@ class StreamSender:
         if not self.hello_sent:
             self.hello_sent = True
             return write_hello(self.hello)
-        next_unit = next((p for p in self.pending.values() if not p.announced and not p.abandoned), None)
-        reserved = sum(p.unit.descriptor.full_size for p in self.pending.values() if p.announced)
-        if next_unit is not None and reserved + next_unit.unit.descriptor.full_size <= self.config.streaming.max_bytes:
+        next_unit = self._next_unannounced()
+        if next_unit is not None and self._has_room(next_unit):
             next_unit.announced = True
             return write_unit(next_unit.unit.descriptor)
-        views = tuple(self._view(p) for p in self.pending.values() if p.announced and not p.abandoned)
-        decision = self.scheduler.choose(views, self.state(now, available))
-        if decision is not None:
+        views = self._views()
+        if decision := self.scheduler.choose(views, self.state(now, available)):
             return self._data(decision, now)
-        if self.exhausted and next_unit is None and not self.eos:
+        if self.exhausted and next_unit is None:
             self.eos = True
             return frame_message(EOS, b"")
         return None
+
+    def _next_unannounced(self) -> Pending | None:
+        return next((p for p in self.pending.values() if not p.announced and not p.abandoned), None)
+
+    def _views(self) -> tuple[UnitView, ...]:
+        return tuple(self._view(p) for p in self.pending.values() if p.announced and not p.abandoned)
+
+    def _has_room(self, next_unit: Pending) -> bool:
+        reserved = sum(p.unit.descriptor.full_size for p in self.pending.values() if p.announced)
+        return reserved + next_unit.unit.descriptor.full_size <= self.config.streaming.max_bytes
 
     def _view(self, pending: Pending) -> UnitView:
         d = pending.unit.descriptor
@@ -176,16 +193,24 @@ class StreamSender:
             self._status(body)
         elif kind == RECOVER:
             missing = read_recover(body)
-            self.suspended_until_intra = True
-            self.events.append({"kind": "REFERENCE_RECOVERY", "time": now, "missing": missing})
-            for p in self.pending.values():
-                if not p.unit.descriptor.is_intra:
-                    p.abandoned = True
-            return missing
+            if self._recover(missing, now):
+                self._prune()
+                return missing
         elif kind != EOS or body:
             raise ValueError("unknown reverse message or nonempty EOS")
         self._prune()
         return None
+
+    def _recover(self, missing: int, now: float) -> bool:
+        self.events.append({"kind": "REFERENCE_RECOVERY", "time": now, "missing": missing})
+        for pending in self.pending.values():
+            descriptor = pending.unit.descriptor
+            if descriptor.unit_id > missing and descriptor.is_intra:
+                return False
+            if not descriptor.is_intra:
+                pending.abandoned = True
+        self.suspended_until_intra = True
+        return True
 
     def _acknowledge(self, body: bytes) -> None:
         for ack in read_ack(body):
@@ -218,3 +243,47 @@ class StreamSender:
         for unit_id, p in list(self.pending.items()):
             if unit_id <= self.retired_through or (p.abandoned and not p.announced):
                 del self.pending[unit_id]
+
+
+class FeedbackState:
+    """Immediate reference ACKs share the wire with aggregated transport status."""
+
+    def __init__(self, interval: float, *, measured_link: bool):
+        self.interval = interval
+        self.measured_link = measured_link
+        self.last_status = 0.0
+        self.playback_frame = 0
+        self.bytes_since_status = 0
+        self.service_seconds = 0.0
+        self.decode_ms = 0.0
+
+    def observe(self, wire_bytes: int, service_seconds: float = 0.0) -> None:
+        self.bytes_since_status += wire_bytes
+        self.service_seconds += service_seconds
+
+    def pending(self, playback: Playback) -> bool:
+        return bool(playback.pending_acks or self.bytes_since_status
+                    or playback.next_frame != self.playback_frame)
+
+    def messages(self, play: Playback, now: float, *, final: bool = False) -> list[bytes]:
+        messages = []
+        if play.recovery is not None:
+            messages.append(write_recover(play.recovery))
+            play.recovery = None
+        due = final or (self.pending(play) and now >= self.last_status + self.interval - 1e-9)
+        if (due or play.urgent_ack) and (ack := play.acknowledgements()):
+            messages.append(write_ack(ack))
+        if due:
+            messages.append(self._status(play, now))
+        return messages
+
+    def _status(self, play: Playback, now: float) -> bytes:
+        elapsed = self.service_seconds if self.measured_link else now - self.last_status
+        goodput = self.bytes_since_status / elapsed if elapsed > 0 else 0.0
+        self.bytes_since_status = 0
+        self.service_seconds = 0.0
+        self.last_status = now
+        self.playback_frame = play.next_frame
+        return write_status(Status(play.receiver.reserved, round(self.decode_ms * 1000),
+                                   goodput, play.next_frame, round(play.stall_seconds * 1e6),
+                                   play.receiver.retired_through))

@@ -25,39 +25,50 @@ class _Spec:
     family: str
     frames: int
     layers: int
-    reference: int
 
     def capabilities(self, config: BackendConfig) -> CodecCapabilities:
         if self.family == "adaptok":
-            if config.layers is not None or config.reference_stage is not None:
-                raise ValueError("AdapTok uses all seven native token budgets without a reference stage")
-            if config.variant not in (None, "s128", "s96"):
-                raise ValueError("AdapTok variant must be s128 or s96")
-            require_int(config.tile_batch_size, 1, 135, "tile batch size")
-            return CodecCapabilities(16, 7)
+            return _adaptok_capabilities(config)
         if self.family == "native":
-            if any(x is not None for x in (config.variant, config.layers, config.reference_stage)):
-                raise ValueError("Native DCVC has one full prefix and no variant or layer overrides")
-            return CodecCapabilities(self.frames, 1, 1, QP_GRID, max_active_decode_sessions=1,
-                                     isolate_native_peers=True)
-        if config.variant not in (None, "a3", "a4"):
-            raise ValueError("Ordered PHT variant must be a3 or a4")
-        layers = self.layers if config.layers is None else config.layers
-        default = {(1, 8): 5, (1, 16): 10, (8, 8): 4, (8, 16): 8}
-        if type(layers) is not int or (self.frames, layers) not in default:
-            raise ValueError("Ordered supports eight or sixteen progressive layers")
-        reference = default[self.frames, layers] if config.reference_stage is None else config.reference_stage
-        require_int(reference, 1, layers, "Ordered reference stage")
-        return CodecCapabilities(self.frames, layers, reference, QP_GRID,
-                                 incremental_entropy_decode=True, max_active_decode_sessions=1)
+            return _native_capabilities(config, self.frames)
+        return _ordered_capabilities(config, self.frames, self.layers)
+
+
+def _adaptok_capabilities(config: BackendConfig) -> CodecCapabilities:
+    if config.layers is not None or config.reference_stage is not None:
+        raise ValueError("AdapTok uses all seven native token budgets without a reference stage")
+    if config.variant not in (None, "s128", "s96"):
+        raise ValueError("AdapTok variant must be s128 or s96")
+    require_int(config.tile_batch_size, 1, 135, "tile batch size")
+    return CodecCapabilities(16, 7)
+
+
+def _native_capabilities(config: BackendConfig, frames: int) -> CodecCapabilities:
+    if any(x is not None for x in (config.variant, config.layers, config.reference_stage)):
+        raise ValueError("Native DCVC has one full prefix and no variant or layer overrides")
+    return CodecCapabilities(frames, 1, 1, QP_GRID, max_active_decode_sessions=1,
+                             isolate_native_peers=True)
+
+
+def _ordered_capabilities(config: BackendConfig, frames: int, nominal: int) -> CodecCapabilities:
+    if config.variant not in (None, "a3", "a4"):
+        raise ValueError("Ordered PHT variant must be a3 or a4")
+    layers = nominal if config.layers is None else config.layers
+    defaults = {(1, 8): 5, (1, 16): 10, (8, 8): 4, (8, 16): 8}
+    if type(layers) is not int or (frames, layers) not in defaults:
+        raise ValueError("Ordered supports eight or sixteen progressive layers")
+    reference = defaults[frames, layers] if config.reference_stage is None else config.reference_stage
+    require_int(reference, 1, layers, "Ordered reference stage")
+    return CodecCapabilities(frames, layers, reference, QP_GRID,
+                             incremental_entropy_decode=True, max_active_decode_sessions=1)
 
 
 _REGISTRY = {
-    "adaptok": _Spec("adaptok", 16, 7, 0),
-    "pht_ld": _Spec("ordered", 1, 8, 5),
-    "pht_hts": _Spec("ordered", 8, 16, 8),
-    "native_ld": _Spec("native", 1, 1, 1),
-    "native_hts": _Spec("native", 8, 1, 1),
+    "adaptok": _Spec("adaptok", 16, 7),
+    "pht_ld": _Spec("ordered", 1, 8),
+    "pht_hts": _Spec("ordered", 8, 16),
+    "native_ld": _Spec("native", 1, 1),
+    "native_hts": _Spec("native", 8, 1),
 }
 
 

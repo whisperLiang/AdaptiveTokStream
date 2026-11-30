@@ -23,7 +23,18 @@ class QualityMetrics:
             from DISTS_pytorch import DISTS
 
             self.lpips = lpips.LPIPS(net="alex").to(device).eval().requires_grad_(False)
-            self.dists = DISTS().to(device).eval().requires_grad_(False)
+            class SharedReferenceDISTS(DISTS):
+                reference = None
+                features = None
+
+                def forward_once(self, x):
+                    if x is not self.reference:
+                        return super().forward_once(x)
+                    if self.features is None:
+                        self.features = super().forward_once(x)
+                    return self.features
+
+            self.dists = SharedReferenceDISTS().to(device).eval().requires_grad_(False)
 
     def _tensor(self, value):
         torch = self.torch
@@ -34,16 +45,29 @@ class QualityMetrics:
         return image.clamp(0, 1)
 
     def frames(self, reference, reconstruction) -> list[dict[str, float]]:
-        if reference.shape != reconstruction.shape:
+        return self.compare_prefixes(reference, [reconstruction])[0]
+
+    def compare_prefixes(self, reference, reconstructions) -> list[list[dict[str, float]]]:
+        if any(reference.shape != pixels.shape for pixels in reconstructions):
             raise ValueError("source and reconstruction geometry differ")
-        rows = []
+        rows: list[list[dict[str, float]]] = [[] for _ in reconstructions]
         with self.torch.inference_mode():
             for index in range(0, len(reference), self.batch_size):
                 stop = index + self.batch_size
                 a = self._tensor(reference[index:stop])
-                b = self._tensor(reconstruction[index:stop])
-                rows.extend(self._batch(a, b))
+                self._compare_batch(rows, a, reconstructions, index, stop)
         return rows
+
+    def _compare_batch(self, rows, source, reconstructions, start, stop):
+        dists = self.dists
+        if dists is not None:
+            dists.reference = source
+        try:
+            for collected, pixels in zip(rows, reconstructions, strict=True):
+                collected.extend(self._batch(source, self._tensor(pixels[start:stop])))
+        finally:
+            if dists is not None:
+                dists.reference = dists.features = None
 
     def _batch(self, a, b) -> list[dict[str, float]]:
         mses = (a - b).square().mean(dim=(1, 2, 3)).tolist()

@@ -69,14 +69,10 @@ def prepare_video(source: Path, directory: Path, limit_frames: int | None = None
     temporary = directory / "frames.tmp.rgb"
     with av.open(str(source)) as container, temporary.open("wb") as out:
         stream = container.streams.video[0]
-        fps = Fraction(fps_override) if fps_override else stream.average_rate
-        if fps is None or fps <= 0:
-            raise ValueError("video FPS unavailable, supply --fps")
+        fps = _source_rate(stream, fps_override)
         width, height = stream.width, stream.height
         pts = _export_frames(container, stream, out, width, height, start, limit_frames)
-    if not pts or any(b <= a for a, b in pairwise(pts)):
-        raise ValueError("source video is empty or PTS are not strictly increasing")
-    output_pts = [pts[0] + round(i * 1_000_000 / fps) for i in range(len(pts))] if fps_override else pts
+    output_pts = _validate_timestamps(pts, fps if fps_override else None)
     metadata = {
         "source": str(source.resolve()), "input_sha256": sha256(source), "start": start,
         "width": width, "height": height, "fps": str(fps), "length": len(pts),
@@ -86,6 +82,21 @@ def prepare_video(source: Path, directory: Path, limit_frames: int | None = None
     temporary.replace(directory / "frames.rgb")
     write_json(directory / "video.json", metadata)
     return metadata
+
+
+def _source_rate(stream, override: str | None) -> Fraction:
+    fps = Fraction(override) if override else stream.average_rate
+    if fps is None or fps <= 0:
+        raise ValueError("video FPS unavailable, supply --fps")
+    return fps
+
+
+def _validate_timestamps(pts: list[int], override: Fraction | None) -> list[int]:
+    if not pts or any(b <= a for a, b in pairwise(pts)):
+        raise ValueError("source video is empty or PTS are not strictly increasing")
+    if override is None:
+        return pts
+    return [pts[0] + round(i * 1_000_000 / override) for i in range(len(pts))]
 
 
 def _export_frames(container, stream, out, width, height, start, limit):

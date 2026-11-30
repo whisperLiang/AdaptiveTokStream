@@ -5,12 +5,13 @@ from __future__ import annotations
 import heapq
 import itertools
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from .asset import VideoAsset
-from .backends.contracts import EncodedUnit, ProgressiveBackend
+from .backends.contracts import EncodedUnit, ProgressiveBackend, ProgressiveEncoder, UnitDecoder
 from .buffer import ProgressiveReceiver
 from .config import Config
 from .estimator import OfflineRDEstimator, OracleEstimator, QualityEstimator, StagePriorEstimator
@@ -24,15 +25,11 @@ from .protocol import (
     UNIT,
     Hello,
     ProgressivePacket,
-    Status,
     read_hello,
     read_unit,
-    write_ack,
-    write_recover,
-    write_status,
 )
 from .scheduler import AdaptiveScheduler, Policy
-from .streaming import ByteLedger, StreamSender
+from .streaming import ByteLedger, FeedbackState, StreamSender
 from .transport import frame_message
 
 
@@ -44,16 +41,18 @@ def configured_trace(cfg: Config) -> BandwidthTrace:
 
 
 def scheduler_for(cfg: Config, prior_path: Path | None, rd_path: Path | None,
-                  future_service=None) -> AdaptiveScheduler:
+                  future_service=None, *, hello: Hello | None = None,
+                  asset_key: str | None = None) -> AdaptiveScheduler:
     mode = cfg.streaming.mode
     policy = Policy(cfg.streaming.policy)
-    prior = StagePriorEstimator.load(prior_path)
+    codec = hello.codec if hello is not None else None
+    prior = StagePriorEstimator.load(prior_path, codec)
     if rd_path is not None and mode == "live":
         raise ValueError("Live scheduling cannot read a source-dependent offline RD table")
     quality: QualityEstimator = prior
     if rd_path is not None:
         rd_type = OracleEstimator if policy is Policy.ORACLE else OfflineRDEstimator
-        quality = rd_type.load(prior, rd_path)
+        quality = rd_type.load(prior, rd_path, codec, asset_key)
     if policy is Policy.ORACLE and rd_path is None:
         raise ValueError("restricted oracle requires real offline RD evidence")
     return AdaptiveScheduler(policy, quality, prior, fixed_stage=cfg.streaming.fixed_stage,
@@ -85,18 +84,29 @@ class Event:
 class Simulation:
     def __init__(self, cfg: Config, hello: Hello, backend: ProgressiveBackend,
                  scheduler: AdaptiveScheduler, trace: BandwidthTrace, asset: VideoAsset | None,
-                 video: PreparedVideo | None, writer: VideoWriter | None = None):
+                 video: PreparedVideo | None, sink: Callable[[Any, int], None] | None = None, *,
+                 encoder: ProgressiveEncoder | None = None, decoder: UnitDecoder | None = None):
         self.config = cfg
         self.hello = hello
         self.tx = StreamSender(hello, cfg, scheduler)
         self.forward = TraceLink(trace, cfg.network.rtt_ms, cfg.network.jitter_ms, cfg.seed)
         self.reverse = TraceLink(BandwidthTrace.constant(100), cfg.network.rtt_ms, 0, cfg.seed)
         self.rx_ledger = ByteLedger()
-        self.play = Playback(hello, ProgressiveReceiver(
-            backend.create_decoder(isolated=hello.mode == "live" and backend.capabilities.isolate_native_peers),
-            backend.identity, backend.capabilities,
-            cfg.streaming.max_bytes, cfg.streaming.max_units), writer.write if writer else None)
-        self.encoder = backend.create_encoder() if hello.mode == "live" else None
+        self.reuse_decoder = decoder is not None
+        self.reuse_encoder = encoder is not None
+        if decoder is None:
+            decoder = backend.create_decoder(
+                isolated=hello.mode == "live" and backend.capabilities.isolate_native_peers)
+        else:
+            decoder.reset()
+        receiver = ProgressiveReceiver(decoder, backend.identity, backend.capabilities,
+                                       cfg.streaming.max_bytes, cfg.streaming.max_units)
+        self.play = Playback(hello, receiver, sink)
+        self.encoder: ProgressiveEncoder | None = None
+        if hello.mode == "live":
+            self.encoder = encoder if encoder is not None else backend.create_encoder()
+            if encoder is not None:
+                encoder.reset()
         self.asset = iter(asset) if asset is not None else None
         self.assembly: FrameAssembler | None
         if hello.mode == "live":
@@ -110,11 +120,7 @@ class Simulation:
         self.hello_arrived = False
         self.eos_acked = False
         self.eos_reply_sent = False
-        self.last_feedback = -cfg.streaming.feedback_ms / 1000
-        self.last_playback_feedback = 0
-        self.last_decode_ms = 0.0
-        self.observed_bytes = 0
-        self.observed_service = 0.0
+        self.feedback = FeedbackState(cfg.streaming.feedback_ms / 1000, measured_link=True)
         self.queue: list[tuple[float, int, Event]] = []
         self.sequence = itertools.count()
         self.wake_at: float | None = None
@@ -131,8 +137,13 @@ class Simulation:
         try:
             return self._run()
         finally:
-            self.play.receiver.close()
-            if self.encoder is not None:
+            if self.play.receiver.in_flight is not None:
+                self.play.receiver.fail_decode(self.play.receiver.in_flight)
+            if self.reuse_decoder:
+                self.play.receiver.reset()
+            else:
+                self.play.receiver.close()
+            if self.encoder is not None and not self.reuse_encoder:
                 self.encoder.close()
 
     def _run(self) -> dict:
@@ -140,10 +151,7 @@ class Simulation:
         if self.assembly is not None:
             self.push(0, "FRAME_CAPTURED")
         while self.queue:
-            self.now, _, event = heapq.heappop(self.queue)
-            self._dispatch(event)
-            while self.queue and self.queue[0][0] == self.now:
-                self._dispatch(heapq.heappop(self.queue)[2])
+            self._next_events()
             self._drive()
             if self.eos_acked and self.play.done and self.play.receiver.in_flight is None:
                 break
@@ -158,6 +166,12 @@ class Simulation:
                 "clock": "event simulation with measured CUDA service and serialized application bytes",
                 "encoder_compute_online": self.hello.mode == "live"}
 
+    def _next_events(self) -> None:
+        self.now, _, event = heapq.heappop(self.queue)
+        self._dispatch(event)
+        while self.queue and self.queue[0][0] == self.now:
+            self._dispatch(heapq.heappop(self.queue)[2])
+
     def _dispatch(self, event: Event) -> None:
         if event.kind == "FORWARD":
             self._arrive(*event.value)
@@ -170,7 +184,7 @@ class Simulation:
         elif event.kind == "DECODE_DONE":
             job, result = event.value
             self.play.decoded(job, result, self.now)
-            self.last_decode_ms = result.cost.elapsed_ms
+            self.feedback.decode_ms = result.cost.elapsed_ms
         elif event.kind == "PLAYBACK" and self.now == self.wake_at:
             self.wake_at = None
         elif event.kind == "FEEDBACK" and self.now == self.feedback_at:
@@ -202,9 +216,13 @@ class Simulation:
             self.play.begin_unit(read_unit(body, self.hello))
             self.peak_reserved = max(self.peak_reserved, self.play.receiver.reserved)
         elif kind == DATA:
-            self.play.receive(ProgressivePacket.deserialize(body), self.now)
-            self.observed_bytes += len(wire)
-            self.observed_service += transfer.service_end - transfer.service_start
+            packet = ProgressivePacket.deserialize(body)
+            self.play.receive(packet, self.now)
+            self.play.events[-1].update(
+                network_service_ms=(transfer.service_end - transfer.service_start) * 1000,
+                propagation_ms=(transfer.delivery - transfer.service_end) * 1000,
+            )
+            self.feedback.observe(len(wire), transfer.service_end - transfer.service_start)
         elif kind == EOS:
             self.play.eos = True
         else:
@@ -244,19 +262,22 @@ class Simulation:
                 state=self.tx.state(self.now, self.forward.available_at), deadline=self.tx.deadline(frame),
                 duration=duration,
             )
-            self.play.log("ENCODE_START", self.now, unit=frame, qp=qp)
+            last_capture = (frames.pts_us[-1] - self.hello.pts_us[0]) / 1e6
+            self.play.log("ENCODE_START", self.now, unit=frame, qp=qp,
+                          encode_queue_ms=max(0, self.now - last_capture) * 1000)
             began = time.perf_counter()
             assert self.encoder is not None
             packet = self.encoder.encode(frames, qp=qp, force_intra=intra)
             elapsed = time.perf_counter() - began
             self.encode_busy = True
-            self.push(self.now + elapsed, "ENCODE_DONE", (packet, elapsed))
+            serialized_ms = getattr(self.encoder, "last_serialize_ms", None)
+            self.push(self.now + elapsed, "ENCODE_DONE", (packet, elapsed, serialized_ms))
 
-    def _encode_done(self, value: tuple[EncodedUnit, float]) -> None:
-        encoded, elapsed = value
+    def _encode_done(self, value: tuple[EncodedUnit, float, float | None]) -> None:
+        encoded, elapsed, serialized_ms = value
         self.encode_busy = False
         self.play.log("ENCODE_DONE", self.now, unit=encoded.descriptor.unit_id, encode_ms=1000 * elapsed,
-                      qp=encoded.descriptor.qp)
+                      qp=encoded.descriptor.qp, serialize_ms=serialized_ms)
         self.tx.offer(encoded)
         assert self.assembly is not None
         self.tx.exhausted = self.assembly.plan() is None
@@ -284,34 +305,17 @@ class Simulation:
         self.push(result.delivery, "REVERSE", wire)
 
     def _send_feedback(self) -> None:
-        delay = self.config.streaming.feedback_ms / 1000
-        pending = bool(self.play.pending_acks or self.play.next_frame != self.last_playback_feedback)
-        due = pending and self.now >= self.last_feedback + delay - 1e-9
-        final = self.play.eos and self.play.done and self.play.receiver.in_flight is None
-        if self.play.recovery is not None:
-            self._feedback(write_recover(self.play.recovery))
-            self.play.recovery = None
-        if due or self.play.urgent_ack or (final and not self.eos_reply_sent):
-            self._flush_feedback()
-        elif pending and self.feedback_at is None:
-            self.feedback_at = self.last_feedback + delay
+        finished = self.play.eos and self.play.done and self.play.receiver.in_flight is None
+        final = finished and not self.eos_reply_sent
+        for wire in self.feedback.messages(self.play, self.now, final=final):
+            self._feedback(wire)
+        if self.feedback.pending(self.play) and self.feedback_at is None:
+            next_status = self.feedback.last_status + self.feedback.interval
+            self.feedback_at = max(self.now, next_status)
             self.push(self.feedback_at, "FEEDBACK")
-        if final and not self.eos_reply_sent:
+        if final:
             self.eos_reply_sent = True
             self._feedback(frame_message(EOS, b""))
-
-    def _flush_feedback(self) -> None:
-        if acks := self.play.acknowledgements():
-            self._feedback(write_ack(acks))
-        goodput = self.observed_bytes / self.observed_service if self.observed_service else 0.0
-        self._feedback(write_status(Status(self.play.receiver.reserved, round(self.last_decode_ms * 1000),
-                                           goodput, self.play.next_frame,
-                                           round(self.play.stall_seconds * 1e6),
-                                           self.play.receiver.retired_through)))
-        self.observed_bytes = 0
-        self.observed_service = 0.0
-        self.last_feedback = self.now
-        self.last_playback_feedback = self.play.next_frame
 
     def _feedback_arrive(self, wire: bytes) -> None:
         kind = wire[4:5]
@@ -328,11 +332,13 @@ def simulate(config: Config, backend: ProgressiveBackend, output: Path, *,
     asset = VideoAsset.load(asset_path) if asset_path else None
     hello = make_hello(config, backend, asset, video)
     trace = trace or configured_trace(config)
-    scheduler = scheduler_for(config, prior_path, rd_path,
-                              trace.finish if config.streaming.policy == "oracle" else None)
+    scheduler = scheduler_for(
+        config, prior_path, rd_path, trace.finish if config.streaming.policy == "oracle" else None,
+        hello=hello, asset_key=asset.metadata["cache_key"] if asset is not None else None,
+    )
     if save_video:
         with VideoWriter(output / "reconstruction.nut", hello.width, hello.height, hello.fps) as writer:
-            report = Simulation(config, hello, backend, scheduler, trace, asset, video, writer).run()
+            report = Simulation(config, hello, backend, scheduler, trace, asset, video, writer.write).run()
     else:
         report = Simulation(config, hello, backend, scheduler, trace, asset, video).run()
     report["effective_config"] = config.to_dict()

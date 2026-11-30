@@ -109,6 +109,7 @@ class AdapTokEndpoint:
         import torch
 
         self.torch = torch
+        self.last_serialize_ms = 0.0
         self.backend = backend
         self.tiling = upstream_import("baselines.adaptok.tiling")
         self.reader = upstream_import("baselines.adaptok.video_reader")
@@ -137,8 +138,10 @@ class AdapTokEndpoint:
             clip = self.torch.from_numpy(frames.frames).to(self.adapter.device, dtype=self.torch.float32)
             window = next(self.reader.temporal_windows(clip.div_(255), WINDOW))
             ids = self._encode_tiles(window.frames, layout)
+        encode_done = time.perf_counter()
         payload, points = serialize_layers(ids, self.backend.stride, frames.width, frames.height,
                                            window.valid_frames)
+        self.last_serialize_ms = (time.perf_counter() - encode_done) * 1000
         return make_unit(frames, self.backend.identity, payload, points)
 
     def _encode_tiles(self, window: Any, layout: Any) -> NDArray[np.uint16]:

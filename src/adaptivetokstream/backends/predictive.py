@@ -39,10 +39,13 @@ class PredictiveTimeline:
         if len(frames.frame_ids) > limit:
             raise ValueError(f"native unit accepts at most {limit} new frames")
         version = 0 if self.key is None else self.key.version + int(intra)
-        reset = bool(not intra and self.reset_interval > 0 and (
-            first - self.first_frame + limit - 1
-        ) % self.reset_interval == 0)
-        return intra, reset, version, None if intra else self.key
+        at_reset = not intra and self._reset_due(first, limit)
+        return intra, at_reset, version, None if intra else self.key
+
+    def _reset_due(self, first: int, coded: int) -> bool:
+        return self.reset_interval > 0 and (
+            first - self.first_frame + coded - 1
+        ) % self.reset_interval == 0
 
     def commit(self, frames: FrameBatch, version: int, intra: bool) -> None:
         first = frames.frame_ids[0]

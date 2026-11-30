@@ -50,14 +50,17 @@ def activate(family: str) -> Path:
     check_checkout(root, ORDERED if family == "ordered" else MAIN)
     name = "AdapTok" if family == "adaptok" else "DCVC"
     check_checkout(root / "third_party" / name, ADAPTOK if family == "adaptok" else DCVC)
-    if any(name in sys.modules for name in ("common.paths", "pht_tok.codec", "models.adaptok")):
-        for name in ("common.paths", "pht_tok.codec", "models.adaptok"):
-            if name in sys.modules:
-                _check_origin(sys.modules[name], root)
+    _check_loaded_namespaces(root)
     if not sys.path or sys.path[0] != str(root):
         sys.path.insert(0, str(root))
     _active = root, family
     return root
+
+
+def _check_loaded_namespaces(root: Path) -> None:
+    for name in ("common.paths", "pht_tok.codec", "models.adaptok"):
+        if name in sys.modules:
+            _check_origin(sys.modules[name], root)
 
 
 def _check_origin(module: ModuleType, root: Path) -> ModuleType:

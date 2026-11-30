@@ -188,7 +188,7 @@ class UnitDescriptor:
             raise ValueError("an immutable index of legal prefixes is required")
         prior_offset = prior_container = 0
         for stage, p in enumerate(self.prefixes, 1):
-            if p.stage != stage or p.end_offset <= prior_offset:
+            if not isinstance(p, PrefixPoint) or p.stage != stage or p.end_offset <= prior_offset:
                 raise ValueError("prefix stages and byte offsets must strictly increase")
             if not 0 <= p.container_bytes - prior_container <= p.end_offset - prior_offset:
                 raise ValueError("invalid prefix container overhead")
@@ -206,7 +206,8 @@ class UnitDescriptor:
         if self.is_intra != (self.dependency is None):
             raise ValueError("predicted units require exactly one parent reference")
         if self.dependency is not None and (
-            self.dependency.unit_id >= self.unit_id
+            not isinstance(self.dependency, ReferenceDependency)
+            or self.dependency.unit_id >= self.unit_id
             or self.dependency.version != self.reference_version
         ):
             raise ValueError("parent must precede the unit and match its reference version")
@@ -285,6 +286,7 @@ class DecodeCost:
     stitching_ms: float | None = None
     ipc_ms: float = 0.0
     ipc_bytes: int = 0
+    shared_output_bytes: int = 0
     native_ms: float | None = None
 
 

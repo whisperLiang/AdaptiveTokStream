@@ -17,25 +17,37 @@ from .profiling import write_csv
 
 def evaluate_reconstruction(video: PreparedVideo, reconstruction: Path, log: Path | None, output: Path,
                             *, device: str, perceptual: bool) -> dict[str, Any]:
+    playback, display = _display_log(log, len(video.pts_us))
+    metrics = QualityMetrics(device, perceptual)
+    rows = _scan_video(video, reconstruction, metrics, display)
+    summary = _summarize_display(rows)
+    if display:
+        summary.update(_qoe_metrics(playback, display, len(rows)))
+    csv_rows = [{k: v for k, v in row.items() if k != "quality"} | row["quality"] for row in rows]
+    write_csv(output / "display_metrics.csv", csv_rows)
+    write_json(output / "evaluation.json", summary)
+    return summary
+
+
+def _display_log(log: Path | None, frames: int) -> tuple[dict, list[dict]]:
     playback = json.loads(log.read_bytes()) if log is not None else {}
     if "receiver" in playback and "playback" not in playback:
         playback = playback["receiver"]
     display = playback.get("playback", [])
-    if display and len(display) != len(video.pts_us):
+    if display and len(display) != frames:
         raise ValueError("playback log does not cover the source PTS")
-    metrics = QualityMetrics(device, perceptual)
-    rows = _scan_video(video, reconstruction, metrics, display)
+    return playback, display
+
+
+def _summarize_display(rows):
     timely = [row["quality"] for row in rows if row["on_time"]]
-    summary = {
+    changes = [abs(a["quality"]["psnr"] - b["quality"]["psnr"]) for a, b in pairwise(rows)]
+    return {
         "frames": len(rows), "on_time_frames": len(timely),
         "actual_displayed_quality": aggregate_quality(row["quality"] for row in rows),
         "conditional_on_time_quality": aggregate_quality(timely),
+        "mean_quality_change_db": float(np.mean(changes)) if changes else 0.0,
     }
-    if display:
-        summary.update(_qoe_metrics(playback, display, len(rows)))
-    write_csv(output / "display_metrics.csv", [{k: v for k, v in row.items() if k != "quality"} | row["quality"] for row in rows])
-    write_json(output / "evaluation.json", summary)
-    return summary
 
 
 def _scan_video(video, reconstruction, metrics, display):
