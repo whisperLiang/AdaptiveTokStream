@@ -1,0 +1,20 @@
+{
+  "source_sha256": "1346894070cf027b9ebf97ac6007be12c044178a502256e828afbfd6f4746ecf",
+  "backend": "pht_hts",
+  "repeats": 3,
+  "upstream_fps": {
+    "encode": 102.20785074875239,
+    "decode": 228.4945552247086,
+    "serial": 70.61919410161093
+  },
+  "unified_fps": {
+    "encode": 103.00066281127002,
+    "decode": 226.95820649399846,
+    "serial": 70.84775671755422
+  },
+  "overhead_percent": {
+    "encode": -0.7697154958801633,
+    "decode": 0.6769302394671328,
+    "serial": -0.3226109428623003
+  }
+}

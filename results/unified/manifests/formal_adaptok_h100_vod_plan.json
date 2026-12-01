@@ -1,0 +1,45 @@
+{
+  "source_plan": "results/unified/manifests/long.json",
+  "rtt_ms": 40,
+  "initial_estimate_mbps": 3.0,
+  "conditions": [
+    {
+      "case": "s128",
+      "video": "dance-twirl",
+      "mode": "vod",
+      "trace": "stable",
+      "delay_ms": 1000,
+      "seed": 272026,
+      "policy": "prefix_only"
+    },
+    {
+      "case": "s128",
+      "video": "dance-twirl",
+      "mode": "vod",
+      "trace": "post_encode_drop",
+      "delay_ms": 1000,
+      "seed": 272026,
+      "policy": "prefix_only"
+    },
+    {
+      "case": "s96",
+      "video": "dance-twirl",
+      "mode": "vod",
+      "trace": "stable",
+      "delay_ms": 1000,
+      "seed": 272026,
+      "policy": "prefix_only"
+    },
+    {
+      "case": "s96",
+      "video": "dance-twirl",
+      "mode": "vod",
+      "trace": "post_encode_drop",
+      "delay_ms": 1000,
+      "seed": 272026,
+      "policy": "prefix_only"
+    }
+  ],
+  "metric_scope": "PSNR, LPIPS-Alex, DISTS on actual complete displays",
+  "reason": "hardware-controlled VOD preencoding"
+}

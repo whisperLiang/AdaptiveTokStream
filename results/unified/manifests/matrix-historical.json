@@ -1,0 +1,19 @@
+{
+  "phases": [
+    "historical"
+  ],
+  "cases": [
+    "s128",
+    "s96",
+    "ld-a3-l8",
+    "ld-a3-l16",
+    "hts-a3-l16",
+    "hts-a3-l8",
+    "ld-a4-l8",
+    "hts-a4-l8",
+    "native-ld",
+    "native-hts"
+  ],
+  "videos": null,
+  "failures": []
+}

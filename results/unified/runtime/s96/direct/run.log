@@ -1,0 +1,11 @@
+train_deterministic=False
+eval_deterministic=True
+encoder_attn_type=full_causal_type1
+decoder_attn_type=full_causal_type2
+scorer_attn_type=None
+train_deterministic=False
+eval_deterministic=True
+encoder_attn_type=full_causal_type1
+decoder_attn_type=full_causal_type2
+scorer_attn_type=None
+{"command": "benchmark", "output": "/home/whisperliang/AdaptiveTokStream/results/unified/runtime/s96/direct"}

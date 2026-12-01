@@ -1,0 +1,15 @@
+case,stage,train_videos,pooled_psnr
+s128,1,"car-turn,mallard-fly,surf,train",14.863709858152685
+s128,2,"car-turn,mallard-fly,surf,train",16.841939443412294
+s128,3,"car-turn,mallard-fly,surf,train",18.997887304822015
+s128,4,"car-turn,mallard-fly,surf,train",21.861413682199323
+s128,5,"car-turn,mallard-fly,surf,train",23.863912929588768
+s128,6,"car-turn,mallard-fly,surf,train",25.822021083310016
+s128,7,"car-turn,mallard-fly,surf,train",26.643036444642018
+s96,1,car-turn,15.70596533523507
+s96,2,car-turn,18.1885658833094
+s96,3,car-turn,20.678925972287736
+s96,4,car-turn,23.203412855749864
+s96,5,car-turn,24.87715790665343
+s96,6,car-turn,26.307501521179326
+s96,7,car-turn,26.980879992104082

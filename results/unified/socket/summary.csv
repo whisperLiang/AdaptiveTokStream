@@ -1,0 +1,19 @@
+case,mode,frames,frame_drops,deadline_misses,reconstruction_format,byte_difference,independent_processes,independent_hosts,preencode_platform,forward_application_bytes,forward_control_bytes,codec_payload_bytes,codec_container_bytes_at_sent_boundaries,data_framing_bytes,reverse_application_bytes
+hts-a3-l16,netem,32,0,0,NUT/rgb24,0,True,False,,156805,1553,155097,732,155,812
+s128,netem,32,0,0,NUT/rgb24,0,True,False,,225942,1068,224750,110,124,527
+hts-a3-l16,live,50,0,0,NUT/ffv1,0,True,False,,270249,2157,267844,1248,248,1085
+hts-a3-l16,vod,50,0,0,NUT/ffv1,0,True,False,,270248,2156,267844,1248,248,1038
+ld-a3-l8,live,50,0,0,NUT/rgb24,0,True,False,,271894,5444,264900,5336,1550,2457
+ld-a3-l8,vod,50,0,0,NUT/rgb24,0,True,False,,271893,5443,264900,5336,1550,2425
+native-hts,live,50,0,0,NUT/ffv1,0,True,False,,286674,1325,285101,61,248,1080
+native-hts,vod,50,0,0,NUT/ffv1,0,True,False,,286673,1324,285101,61,248,954
+native-ld,live,50,0,0,NUT/rgb24,0,True,False,,347591,2710,343331,257,1550,2335
+native-ld,vod,50,0,0,NUT/rgb24,0,True,False,,347590,2709,343331,257,1550,2408
+s128,live,50,50,50,NUT/rgb24,0,True,False,,263642,1374,262144,0,124,990
+s128,vod,50,1,4,NUT/rgb24,0,True,False,,1799645,1373,1797404,284,868,1032
+s96,live,50,50,50,NUT/rgb24,0,True,False,,263641,1373,262144,0,124,990
+s96,vod,50,1,5,NUT/rgb24,0,True,False,,2931784,1372,2928924,284,1488,1267
+s128,cross-host,96,0,1,NUT/ffv1,0,True,True,,676526,1904,674250,330,372,647
+ld-a3-l8,cross-host,32,0,0,NUT/rgb24,0,True,True,"H100, completed offline",192188,3697,187499,3392,992,1598
+hts-a3-l16,cross-host sm86,32,0,0,NUT/ffv1,0,True,True,"A6000, completed offline",156740,1553,155032,732,155,728
+ld-a3-l8,cross-host sm86,32,0,0,NUT/ffv1,0,True,True,"A6000, completed offline",192011,3697,187322,3392,992,1576

@@ -1,0 +1,36 @@
+{
+  "s128": {
+    "source_sha256": "476af009578a854e2868383698d62767744f3e30d77766de21837e9e36213320",
+    "h100_payload_sha256": "9789d56636a8908de364a0ad7403ca5f3f84b0fb9653860cebccc3c81d225d8d",
+    "a6000_payload_sha256": "76426e7d16f6619d62e1a4a4a4b217bb67f34ac3da9e0bd0bf410e1c7c09b3b2",
+    "windows": [
+      {
+        "ids": 276480,
+        "different": 2,
+        "fraction": 7.2337962962962966e-06
+      },
+      {
+        "ids": 276480,
+        "different": 0,
+        "fraction": 0.0
+      }
+    ]
+  },
+  "s96": {
+    "source_sha256": "476af009578a854e2868383698d62767744f3e30d77766de21837e9e36213320",
+    "h100_payload_sha256": "dac142410a2a5006af9af76d3d6f48b1fcc395270d94decac41b28d572831aab",
+    "a6000_payload_sha256": "a010e18b4352b8fb0f0f3fc6fa4d8a657bf581794f8397cf31260605038e285e",
+    "windows": [
+      {
+        "ids": 450560,
+        "different": 1,
+        "fraction": 2.219460227272727e-06
+      },
+      {
+        "ids": 450560,
+        "different": 1,
+        "fraction": 2.219460227272727e-06
+      }
+    ]
+  }
+}

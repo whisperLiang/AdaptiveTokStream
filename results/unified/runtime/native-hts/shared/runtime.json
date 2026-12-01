@@ -1,0 +1,43 @@
+{
+  "codec": {
+    "backend": "native_hts",
+    "variant": "official",
+    "upstream_commit": "a1c1997c2117321d26ffbedcbe2d433d560904df",
+    "weights_sha256": [
+      "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+      "565607d84943ee79072a5760d34a200d5724b4bb72c6bc24bfab41e8ae4f5f47"
+    ],
+    "bitstream_config": "dcvc-uf-nal-s0.15"
+  },
+  "source_sha256": "1346894070cf027b9ebf97ac6007be12c044178a502256e828afbfd6f4746ecf",
+  "qp": 32,
+  "repeats": 3,
+  "incremental": false,
+  "steady_frames": 270,
+  "encoder_load_ms": 2654.875839012675,
+  "decoder_load_ms": 4795.588947017677,
+  "peak_cuda_bytes": 2293617152,
+  "ipc_payload_bytes": 1303042,
+  "ipc_ms": 5211.292702588253,
+  "shared_output_bytes": 7390310400,
+  "peak_decoder_worker_gpu_bytes": 2194844160,
+  "samples": 36,
+  "encode_fps": 103.26254006533915,
+  "encode_latency_ms": {
+    "p50": 73.79604293964803,
+    "p95": 85.4873922362458,
+    "p99": 86.22540460783057
+  },
+  "decode_fps": 44.78767984001426,
+  "decode_latency_ms": {
+    "p50": 176.7585395136848,
+    "p95": 178.5290498228278,
+    "p99": 178.660913486965
+  },
+  "serial_fps": 31.238653930198062,
+  "serial_latency_ms": {
+    "p50": 251.4229550724849,
+    "p95": 262.3485820076894,
+    "p99": 264.28648633882403
+  }
+}

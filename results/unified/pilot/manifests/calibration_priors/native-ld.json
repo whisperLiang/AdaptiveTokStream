@@ -1,0 +1,101 @@
+{
+  "cohort": "calibration",
+  "profiles": [
+    "a1c9cded4147e231d27f28a7a474c1da6a015ef1fdce1317439fb079307bf09f",
+    "67fcb97d4cad47e7aef8ce755fc4c58a4de849db0d16f44d473c27f0364cd3c9",
+    "04c75930771c6c5b45e29c0ab263390fb13656929ae0c62a7fdfde6290401d23",
+    "b8568e79f4f732bc34b5386f99a18342d553d641884791f7add7c15be4fcfcab"
+  ],
+  "codec": {
+    "backend": "native_ld",
+    "variant": "official",
+    "upstream_commit": "a1c1997c2117321d26ffbedcbe2d433d560904df",
+    "weights_sha256": [
+      "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+      "263172f25e04f3db6fd95487e1895df6f0fc2a5084e6e21d9016934fcdabc799"
+    ],
+    "bitstream_config": "dcvc-uf-nal-s0.15"
+  },
+  "rows": [
+    {
+      "intra": true,
+      "qp": 48,
+      "stage": 1,
+      "quality": 36.839540884575285,
+      "decode_ms": 83.34335591644049,
+      "wire_bytes_per_frame": 69316.0,
+      "units": 1,
+      "frames": 1
+    },
+    {
+      "intra": false,
+      "qp": 48,
+      "stage": 1,
+      "quality": 33.372511964559486,
+      "decode_ms": 3.0984319746494293,
+      "wire_bytes_per_frame": 23404.677419354837,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": true,
+      "qp": 63,
+      "stage": 1,
+      "quality": 40.30794871564508,
+      "decode_ms": 68.8884670380503,
+      "wire_bytes_per_frame": 138242.0,
+      "units": 1,
+      "frames": 1
+    },
+    {
+      "intra": false,
+      "qp": 63,
+      "stage": 1,
+      "quality": 36.71270792218499,
+      "decode_ms": 3.5654150415211916,
+      "wire_bytes_per_frame": 63208.58064516129,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": true,
+      "qp": 32,
+      "stage": 1,
+      "quality": 33.362356723593535,
+      "decode_ms": 65.5583729967475,
+      "wire_bytes_per_frame": 29431.0,
+      "units": 1,
+      "frames": 1
+    },
+    {
+      "intra": false,
+      "qp": 32,
+      "stage": 1,
+      "quality": 30.28700551163214,
+      "decode_ms": 2.802280941978097,
+      "wire_bytes_per_frame": 6716.064516129032,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": true,
+      "qp": 16,
+      "stage": 1,
+      "quality": 30.316198752378906,
+      "decode_ms": 70.01590298023075,
+      "wire_bytes_per_frame": 11526.0,
+      "units": 1,
+      "frames": 1
+    },
+    {
+      "intra": false,
+      "qp": 16,
+      "stage": 1,
+      "quality": 27.94534164488117,
+      "decode_ms": 2.608607057482004,
+      "wire_bytes_per_frame": 1882.483870967742,
+      "units": 31,
+      "frames": 31
+    }
+  ]
+}

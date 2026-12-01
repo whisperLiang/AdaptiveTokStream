@@ -1,0 +1,381 @@
+{
+  "cohort": "calibration",
+  "profiles": [
+    "eae8a3b4af8c2c443ea605a530b65d7ebffaa459f83414691e870c471b1a03b7",
+    "528c7f6bdeff922e1e56d6a42d3dca6b06a3eba0347eb6c44f19e84be1ea587b",
+    "6a0511990612ce147de8578758a78a16e5412b7067cad91d7b45efa6ca5b4c95",
+    "b8e32b2b3d903c85570783c5392367dbe16e7a2be909dee8380f5b7f09481c3c"
+  ],
+  "codec": {
+    "backend": "pht_ld",
+    "variant": "a3",
+    "upstream_commit": "73946752f8f8b6fe2c93a9954faa7140c1e3c458",
+    "weights_sha256": [
+      "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+      "311e88b80d98b6b35bc8673c9ad2803c6c1a032f1c0be2c719ba73bbdbfbae06"
+    ],
+    "bitstream_config": "pht2-l8-r5-s0.15"
+  },
+  "rows": [
+    {
+      "intra": true,
+      "qp": 48,
+      "stage": 1,
+      "quality": 36.839540884575285,
+      "decode_ms": 109.29503501392901,
+      "wire_bytes_per_frame": 69360.0,
+      "units": 1,
+      "frames": 1
+    },
+    {
+      "intra": false,
+      "qp": 48,
+      "stage": 1,
+      "quality": 30.17944493254676,
+      "decode_ms": 14.988584094680846,
+      "wire_bytes_per_frame": 8931.354838709678,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 48,
+      "stage": 2,
+      "quality": 30.909088115728093,
+      "decode_ms": 18.8973251497373,
+      "wire_bytes_per_frame": 11889.548387096775,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 48,
+      "stage": 3,
+      "quality": 31.041625089284373,
+      "decode_ms": 21.002733847126365,
+      "wire_bytes_per_frame": 12589.290322580646,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 48,
+      "stage": 4,
+      "quality": 31.059146737660363,
+      "decode_ms": 22.664457908831537,
+      "wire_bytes_per_frame": 12708.612903225807,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 48,
+      "stage": 5,
+      "quality": 32.67241234286041,
+      "decode_ms": 27.83453988377005,
+      "wire_bytes_per_frame": 18262.83870967742,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 48,
+      "stage": 6,
+      "quality": 32.91780146678226,
+      "decode_ms": 30.477965832687914,
+      "wire_bytes_per_frame": 19615.90322580645,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 48,
+      "stage": 7,
+      "quality": 32.95868366492609,
+      "decode_ms": 32.62915997765958,
+      "wire_bytes_per_frame": 19887.516129032258,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 48,
+      "stage": 8,
+      "quality": 32.9638018557952,
+      "decode_ms": 34.385715960524976,
+      "wire_bytes_per_frame": 19934.83870967742,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": true,
+      "qp": 63,
+      "stage": 1,
+      "quality": 40.30794871564508,
+      "decode_ms": 96.74192103557289,
+      "wire_bytes_per_frame": 138286.0,
+      "units": 1,
+      "frames": 1
+    },
+    {
+      "intra": false,
+      "qp": 63,
+      "stage": 1,
+      "quality": 30.882626090171765,
+      "decode_ms": 14.359517022967339,
+      "wire_bytes_per_frame": 18651.90322580645,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 63,
+      "stage": 2,
+      "quality": 32.398206722377054,
+      "decode_ms": 19.600102095864713,
+      "wire_bytes_per_frame": 29058.09677419355,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 63,
+      "stage": 3,
+      "quality": 32.894148098516986,
+      "decode_ms": 23.352005053311586,
+      "wire_bytes_per_frame": 33507.354838709674,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 63,
+      "stage": 4,
+      "quality": 33.00079221191596,
+      "decode_ms": 26.262435014359653,
+      "wire_bytes_per_frame": 34695.45161290323,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 63,
+      "stage": 5,
+      "quality": 35.24753039271915,
+      "decode_ms": 31.33347409311682,
+      "wire_bytes_per_frame": 46855.54838709677,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 63,
+      "stage": 6,
+      "quality": 36.01049612813895,
+      "decode_ms": 36.052689189091325,
+      "wire_bytes_per_frame": 53029.48387096774,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 63,
+      "stage": 7,
+      "quality": 36.27687193565629,
+      "decode_ms": 39.88957975525409,
+      "wire_bytes_per_frame": 55601.67741935484,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 63,
+      "stage": 8,
+      "quality": 36.33418642347755,
+      "decode_ms": 42.23474080208689,
+      "wire_bytes_per_frame": 56282.25806451613,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": true,
+      "qp": 32,
+      "stage": 1,
+      "quality": 33.362356723593535,
+      "decode_ms": 91.87327499967068,
+      "wire_bytes_per_frame": 29475.0,
+      "units": 1,
+      "frames": 1
+    },
+    {
+      "intra": false,
+      "qp": 32,
+      "stage": 1,
+      "quality": 28.740403719667093,
+      "decode_ms": 13.196388026699424,
+      "wire_bytes_per_frame": 3166.8064516129034,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 32,
+      "stage": 2,
+      "quality": 28.890904820066165,
+      "decode_ms": 15.160691924393177,
+      "wire_bytes_per_frame": 3449.2903225806454,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 32,
+      "stage": 3,
+      "quality": 28.90381710225061,
+      "decode_ms": 16.680813976563513,
+      "wire_bytes_per_frame": 3492.0,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 32,
+      "stage": 4,
+      "quality": 28.90417270855226,
+      "decode_ms": 18.159062950871885,
+      "wire_bytes_per_frame": 3507.516129032258,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 32,
+      "stage": 5,
+      "quality": 29.78166609768338,
+      "decode_ms": 21.70031308196485,
+      "wire_bytes_per_frame": 5099.709677419355,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 32,
+      "stage": 6,
+      "quality": 29.80949708874091,
+      "decode_ms": 23.46606890205294,
+      "wire_bytes_per_frame": 5188.387096774193,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 32,
+      "stage": 7,
+      "quality": 29.811482646443913,
+      "decode_ms": 24.972265935502946,
+      "wire_bytes_per_frame": 5207.322580645161,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 32,
+      "stage": 8,
+      "quality": 29.811793534998188,
+      "decode_ms": 26.442847913131118,
+      "wire_bytes_per_frame": 5219.612903225807,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": true,
+      "qp": 16,
+      "stage": 1,
+      "quality": 30.316198752378906,
+      "decode_ms": 92.45839505456388,
+      "wire_bytes_per_frame": 11570.0,
+      "units": 1,
+      "frames": 1
+    },
+    {
+      "intra": false,
+      "qp": 16,
+      "stage": 1,
+      "quality": 26.877881713024205,
+      "decode_ms": 11.57790794968605,
+      "wire_bytes_per_frame": 990.7096774193549,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 16,
+      "stage": 2,
+      "quality": 26.896184196490285,
+      "decode_ms": 13.172526960261166,
+      "wire_bytes_per_frame": 1017.483870967742,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 16,
+      "stage": 3,
+      "quality": 26.89807258073646,
+      "decode_ms": 14.687443966977298,
+      "wire_bytes_per_frame": 1029.6129032258063,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 16,
+      "stage": 4,
+      "quality": 26.89717515264481,
+      "decode_ms": 16.177205950953066,
+      "wire_bytes_per_frame": 1041.6129032258063,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 16,
+      "stage": 5,
+      "quality": 27.246522212088536,
+      "decode_ms": 18.77461199183017,
+      "wire_bytes_per_frame": 1338.032258064516,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 16,
+      "stage": 6,
+      "quality": 27.249471783187648,
+      "decode_ms": 20.270920009352267,
+      "wire_bytes_per_frame": 1351.8709677419354,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 16,
+      "stage": 7,
+      "quality": 27.249734792460032,
+      "decode_ms": 21.75161801278591,
+      "wire_bytes_per_frame": 1363.8709677419354,
+      "units": 31,
+      "frames": 31
+    },
+    {
+      "intra": false,
+      "qp": 16,
+      "stage": 8,
+      "quality": 27.24964940755241,
+      "decode_ms": 23.23823992628604,
+      "wire_bytes_per_frame": 1375.8709677419354,
+      "units": 31,
+      "frames": 31
+    }
+  ]
+}

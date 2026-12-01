@@ -1,0 +1,29 @@
+{
+  "verified_media_hashes": [
+    "hts-a3-l16",
+    "ld-a3-l8",
+    "native-hts",
+    "native-ld",
+    "s128",
+    "s96"
+  ],
+  "full_source_pts": {
+    "dynamic": {
+      "conditions": 204,
+      "display_frames": 19872
+    },
+    "ablation": {
+      "conditions": 152,
+      "display_frames": 15048
+    }
+  },
+  "all_socket_byte_differences_zero": 18,
+  "runtime_groups": 22,
+  "formal_completion": 64,
+  "formal_planned": 64,
+  "figures": 12,
+  "historical_clip_points_verified": 834,
+  "historical_source_frame_rows": 47676,
+  "trace_hashes_verified": 12,
+  "test_pixel_reads": 0
+}

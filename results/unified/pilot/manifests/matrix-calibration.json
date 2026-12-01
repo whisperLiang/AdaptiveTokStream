@@ -1,0 +1,15 @@
+{
+  "phases": [
+    "calibration"
+  ],
+  "cases": [
+    "ld-a3-l8",
+    "hts-a3-l16",
+    "native-ld",
+    "native-hts"
+  ],
+  "videos": [
+    "car-turn"
+  ],
+  "failures": []
+}

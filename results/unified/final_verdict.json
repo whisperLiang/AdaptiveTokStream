@@ -1,0 +1,423 @@
+{
+  "schema": 1,
+  "branch": "refactor/unified-progressive-streaming",
+  "baseline_commit": "4ba56750e6209da1db800d4cbe11974828c9247e",
+  "production_commit": "53d4e687ed5e68710454681edd4773a3a741924a",
+  "engineering": {
+    "status": "PARTIAL_PASS",
+    "gates": {
+      "native_1080p": {
+        "status": "PASS",
+        "evidence": [
+          "contracts",
+          "socket/summary.csv"
+        ],
+        "geometry": [
+          1920,
+          1080
+        ]
+      },
+      "codec_adapters": {
+        "status": "PASS",
+        "evidence": [
+          "contracts",
+          "../../docs/DOMAIN.md"
+        ],
+        "progressive": [
+          "AdapTok-S128/S96",
+          "PHT-LD",
+          "PHT-HT-S"
+        ],
+        "native_controls": [
+          "Native LD",
+          "Native HT-S"
+        ]
+      },
+      "adaptok_official_id_path": {
+        "status": "PASS",
+        "evidence": [
+          "contracts/adaptok-s128-equivalence.json",
+          "contracts/adaptok-s96-equivalence.json"
+        ]
+      },
+      "adaptok_original_float_forward": {
+        "status": "PARTIAL_PASS",
+        "evidence": [
+          "contracts/adaptok-all-budgets-a6000",
+          "phase0/adaptok-roundoff.log"
+        ],
+        "rgb_full_range_max_abs": {
+          "s128": 2.8312206268310547e-05,
+          "s96": 3.1948089599609375e-05
+        }
+      },
+      "adaptok_upstream_original_test_clip_replay": {
+        "status": "BLOCKED",
+        "evidence": [
+          "phase0/adaptok_saved_acceptance.json"
+        ],
+        "sealed_test_reads": 0
+      },
+      "prefix_generation_and_decode_equivalence": {
+        "status": "PASS",
+        "evidence": [
+          "contracts",
+          "static_rd/representative",
+          "quality/test_groups.csv"
+        ]
+      },
+      "predictive_reference_chain": {
+        "status": "PASS",
+        "evidence": [
+          "contracts",
+          "socket/e2/retransmission/recovery.json"
+        ],
+        "reference_drift": 0
+      },
+      "tcp_byte_ledgers": {
+        "status": "PASS",
+        "evidence": [
+          "socket/summary.csv"
+        ],
+        "byte_difference": 0,
+        "sessions": {
+          "live": 6,
+          "vod": 6,
+          "netem": 2,
+          "cross-host": 2,
+          "cross-host sm86": 2
+        }
+      },
+      "receiver_file_isolation": {
+        "status": "PASS",
+        "evidence": [
+          "socket/e3/cross_host.json",
+          "quality/test_groups.csv"
+        ],
+        "source_rgb_reads": 0,
+        "sender_token_reads": 0,
+        "sender_reference_tensor_reads": 0
+      },
+      "cross_gpu_pht_compatibility": {
+        "status": "FAIL",
+        "evidence": [
+          "socket/e3/heterogeneous/predictive_context_comparison.json"
+        ]
+      },
+      "data_sealing": {
+        "status": "PASS",
+        "evidence": [
+          "manifests/calibration.json",
+          "manifests/validation.json",
+          "manifests/long.json"
+        ],
+        "model_optimizer_updates": 0,
+        "test_pixel_reads": 0
+      },
+      "perceptual_qoe_numeric_freeze": {
+        "status": "PARTIAL_PASS",
+        "evidence": [
+          "manifests/perceptual_calibration_plan.json",
+          "manifests/qoe_calibration_provenance.json"
+        ],
+        "train_points": 40,
+        "evaluation_points": 0,
+        "numeric_bounds_written_after_first_raw_formal_replay": true
+      },
+      "feedback_compression": {
+        "status": "PASS",
+        "evidence": [
+          "engineering/feedback_replay.json"
+        ],
+        "reduction_percent": 95.41762276273519
+      },
+      "pht_h100_performance": {
+        "status": "PASS",
+        "evidence": [
+          "runtime/summary.csv",
+          "runtime/paired-pht_ld/paired.json",
+          "runtime/paired-pht_hts/paired.json"
+        ],
+        "fps": {
+          "ld-a3-l8": {
+            "encode": 136.7724234345697,
+            "decode": 97.3665067918685,
+            "serial": 56.87671453185203
+          },
+          "hts-a3-l16": {
+            "encode": 105.67745410168405,
+            "decode": 222.99052443878801,
+            "serial": 71.6987125309157
+          },
+          "s128": {
+            "encode": 2.7515338044549953,
+            "decode": 2.780000325602428,
+            "serial": 1.382846908731189
+          },
+          "s96": {
+            "encode": 1.696171461260042,
+            "decode": 1.6995182653326242,
+            "serial": 0.8489216069926178
+          }
+        },
+        "layer_overhead_percent": {
+          "pht_ld": {
+            "encode": -4.018954423824816,
+            "decode": 0.16592340922021442,
+            "serial": -1.8286979083145916
+          },
+          "pht_hts": {
+            "encode": -0.7697154958801633,
+            "decode": 0.6769302394671328,
+            "serial": -0.3226109428623003
+          }
+        }
+      },
+      "test_and_quality": {
+        "status": "PASS",
+        "evidence": [
+          "engineering",
+          "quality"
+        ],
+        "cpu_tests": 159,
+        "cuda_tests": 13,
+        "baseline_tests": 101,
+        "coverage_core_percent": 93.87840670859539,
+        "max_complexity": 9,
+        "max_crap": 9.95088279489106,
+        "targeted_mutations": 16,
+        "mutants_killed": 16,
+        "ruff_errors": 0,
+        "mypy_errors": 0
+      }
+    }
+  },
+  "research": {
+    "status": "PARTIAL_PASS",
+    "questions": {
+      "PHT_vs_AdapTok_at_equal_rate": {
+        "status": "PARTIAL_PASS",
+        "evidence": [
+          "static_rd/equal_bytes_quality.csv"
+        ],
+        "finding": "A3 leads in PSNR. AdapTok leads in LPIPS and DISTS against A3. A4 improves LPIPS in the measured overlap."
+      },
+      "A3_vs_A4": {
+        "status": "PASS",
+        "evidence": [
+          "static_rd/equal_bytes_quality.csv",
+          "static_rd/equal_quality_rates.csv"
+        ],
+        "finding": "A3 preserves more pixel fidelity. A4 improves perceptual quality in observed overlap."
+      },
+      "PHT_vs_native_dynamic_qp": {
+        "status": "PARTIAL_PASS",
+        "evidence": [
+          "dynamic/paired_summary.csv"
+        ],
+        "vod": [
+          {
+            "case": "ld-a3-l8",
+            "policy": "joint",
+            "control": "native-ld",
+            "control_policy": "qp_only",
+            "mode": "vod",
+            "replay_set": "formal",
+            "delay_ms": "1000",
+            "video_trace_pairs": "4",
+            "videos": "2",
+            "delta_display_psnr_db": "-1.4416253146471938",
+            "delta_lpips": "0.046949503510588325",
+            "delta_dists": "0.024362285390044702",
+            "delta_deadline_miss_rate": "0.0",
+            "delta_frame_drop_rate": "0.0",
+            "delta_stall_seconds": "0.0",
+            "delta_freeze_seconds": "0.0",
+            "delta_latency_ms_p95": "0.0",
+            "delta_forward_application_bytes": "-169954",
+            "delta_psnr_qoe": "-0.00020975290863511908",
+            "delta_perceptual_qoe": "-0.1494164315838264",
+            "delta_prefix_ms": "5.30434775",
+            "delta_qp_ms": "0.0"
+          },
+          {
+            "case": "hts-a3-l16",
+            "policy": "joint",
+            "control": "native-hts",
+            "control_policy": "qp_only",
+            "mode": "vod",
+            "replay_set": "formal",
+            "delay_ms": "1000",
+            "video_trace_pairs": "4",
+            "videos": "2",
+            "delta_display_psnr_db": "-0.2481529933267268",
+            "delta_lpips": "0.017894184047525574",
+            "delta_dists": "0.011698264425451105",
+            "delta_deadline_miss_rate": "0.0",
+            "delta_frame_drop_rate": "0.0",
+            "delta_stall_seconds": "0.0",
+            "delta_freeze_seconds": "0.0",
+            "delta_latency_ms_p95": "0.0",
+            "delta_forward_application_bytes": "-36432.5",
+            "delta_psnr_qoe": "0.000424174799972421",
+            "delta_perceptual_qoe": "-0.06348868994108689",
+            "delta_prefix_ms": "1.24772675",
+            "delta_qp_ms": "0.0"
+          }
+        ],
+        "live": [
+          {
+            "case": "ld-a3-l8",
+            "policy": "joint",
+            "control": "native-ld",
+            "control_policy": "qp_only",
+            "mode": "live",
+            "replay_set": "warm-live",
+            "delay_ms": "500",
+            "video_trace_pairs": "2",
+            "videos": "1",
+            "delta_display_psnr_db": "0.9563265828096839",
+            "delta_lpips": "",
+            "delta_dists": "",
+            "delta_deadline_miss_rate": "-0.010101010101010102",
+            "delta_frame_drop_rate": "-0.010101010101010102",
+            "delta_stall_seconds": "0.0",
+            "delta_freeze_seconds": "-0.033333166666666664",
+            "delta_latency_ms_p95": "0.0",
+            "delta_forward_application_bytes": "15389",
+            "delta_psnr_qoe": "0.02352294283790829",
+            "delta_perceptual_qoe": "",
+            "delta_prefix_ms": "-11.9492195",
+            "delta_qp_ms": "-0.041655999999999915"
+          },
+          {
+            "case": "hts-a3-l16",
+            "policy": "joint",
+            "control": "native-hts",
+            "control_policy": "qp_only",
+            "mode": "live",
+            "replay_set": "warm-live",
+            "delay_ms": "500",
+            "video_trace_pairs": "2",
+            "videos": "1",
+            "delta_display_psnr_db": "14.174123766648663",
+            "delta_lpips": "",
+            "delta_dists": "",
+            "delta_deadline_miss_rate": "-0.7525252525252525",
+            "delta_frame_drop_rate": "-0.7525252525252525",
+            "delta_stall_seconds": "0.0",
+            "delta_freeze_seconds": "-2.4833333333333334",
+            "delta_latency_ms_p95": "0.0",
+            "delta_forward_application_bytes": "234586",
+            "delta_psnr_qoe": "2.50900096997813",
+            "delta_perceptual_qoe": "",
+            "delta_prefix_ms": "8.328888",
+            "delta_qp_ms": "0.20702949999999998"
+          }
+        ],
+        "scope": "limited paired conditions and sharded batch stages"
+      },
+      "joint_qp_prefix": {
+        "status": "PARTIAL_PASS",
+        "evidence": [
+          "ablation/paired_summary.csv"
+        ],
+        "finding": "Direction varies with native backend and condition."
+      },
+      "content_contribution": {
+        "status": "FAIL",
+        "evidence": [
+          "ablation/summary.csv"
+        ],
+        "scope": "no consistent incremental display-quality benefit in the audited VOD control traces"
+      },
+      "mpc_vs_joint": {
+        "status": "FAIL",
+        "evidence": [
+          "ablation/summary.csv"
+        ],
+        "finding": "Joint is still the default. The recorded control offers no consistent MPC improvement."
+      },
+      "ld_vs_hts_deadline": {
+        "status": "PARTIAL_PASS",
+        "evidence": [
+          "dynamic/summary.csv",
+          "runtime/summary.csv"
+        ],
+        "scope": "delay scan and the codec service/capture contributions"
+      },
+      "adaptok_perceptual_tradeoff": {
+        "status": "PARTIAL_PASS",
+        "evidence": [
+          "static_rd/equal_bytes_quality.csv",
+          "dynamic/summary.csv",
+          "runtime/summary.csv"
+        ],
+        "finding": "Lower historical perceptual distance at some equal-byte points. Live compute and capture cannot meet 500 ms in the recorded replay."
+      }
+    }
+  },
+  "experiment_A": {
+    "status": "PASS",
+    "evidence": [
+      "static_rd/curves.csv"
+    ],
+    "cases": 10,
+    "historical_points": 278,
+    "frames": 174
+  },
+  "experiment_B": {
+    "status": "PASS",
+    "evidence": [
+      "runtime/summary.csv"
+    ],
+    "runs": 22,
+    "gpu": "NVIDIA H100 PCIe"
+  },
+  "experiment_C": {
+    "status": "PASS",
+    "evidence": [
+      "dynamic/summary.csv",
+      "manifests/formal_dynamic_completion.json"
+    ],
+    "observed_rows": 204,
+    "formal_completed": 64,
+    "formal_planned": 64
+  },
+  "experiment_D": {
+    "status": "PASS",
+    "evidence": [
+      "ablation/summary.csv"
+    ],
+    "repaired_rows": 44,
+    "other_recorded_rows": 108
+  },
+  "experiment_E": {
+    "status": "PARTIAL_PASS",
+    "evidence": [
+      "socket/summary.csv",
+      "socket/e3/heterogeneous"
+    ],
+    "recorded_sessions": 18
+  },
+  "figures": {
+    "status": "PASS",
+    "evidence": [
+      "figures/README.md"
+    ],
+    "figures": {
+      "figure_01": "rendered",
+      "figure_02": "rendered",
+      "figure_03": "rendered",
+      "figure_04": "rendered",
+      "figure_05": "rendered",
+      "figure_06": "rendered",
+      "figure_07": "rendered",
+      "figure_08": "rendered",
+      "figure_09": "rendered",
+      "figure_10": "rendered",
+      "figure_11": "rendered",
+      "figure_12": "rendered"
+    }
+  }
+}

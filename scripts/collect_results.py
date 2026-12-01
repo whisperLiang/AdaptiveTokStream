@@ -12,6 +12,7 @@ from statistics import mean
 import numpy as np
 import yaml
 
+from adaptivetokstream.backends.upstream import sha256
 from adaptivetokstream.evaluation import bdrate
 from adaptivetokstream.media import write_json
 from adaptivetokstream.metrics import psnr
@@ -35,6 +36,12 @@ def curves(artifacts, results):
                              **{key: value for key, value in row.items()}})
     out = results / "static_rd"
     write_csv(out / "curves_by_clip.csv", rows)
+    raw = []
+    history = artifacts / "historical"
+    for path in sorted(history.glob("*/*/*/rd/frames.csv")):
+        case, video, qp = path.relative_to(history).parts[:3]
+        raw.append(({"case": case, "video": video, "qp": qp}, path))
+    _archive_rows(raw, out / "historical_frames.csv.gz", ("unit_id", "stage", "frame_id", "mse", "psnr", "lpips", "dists"))
     by_point = defaultdict(list)
     for row in rows:
         by_point[row["cohort"], row["case"], row["qp"], row["stage"]].append(row)
@@ -153,7 +160,8 @@ def dynamics(roots, results):
         write_csv(results / phase / "summary.csv", rows)
         output[phase] = len(rows)
         if rows:
-            _archive_display(paths, results / phase / "display_by_frame.csv.gz")
+            _archive_rows(paths, results / phase / "display_by_frame.csv.gz",
+                          ("frame", "pts_us", "on_time", "mse", "psnr", "lpips", "dists"))
             _paired(rows, results / phase / "paired_summary.csv")
         if phase == "dynamic":
             _formal_completion(rows, results / "manifests")
@@ -234,10 +242,10 @@ def _ipc_observations(log):
             if any(item.get(key) is not None for item in decoded)}
 
 
-def _archive_display(paths, output):
+def _archive_rows(paths, output, fields):
     if not paths:
         return
-    keys = [*paths[0][0], "frame", "pts_us", "on_time", "mse", "psnr", "lpips", "dists"]
+    keys = [*paths[0][0], *fields]
     temporary = output.with_suffix(".tmp")
     with (temporary.open("wb") as raw,
           gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as archive,
@@ -259,6 +267,8 @@ def _paired(rows, path):
     targets = [
         ("ld-a3-l8", "joint", "native-ld", "qp_only"),
         ("hts-a3-l16", "joint", "native-hts", "qp_only"),
+        ("ld-a4-l8", "joint", "ld-a3-l8", "joint"),
+        ("hts-a4-l8", "joint", "hts-a3-l16", "joint"),
     ]
     metrics = ("pooled_psnr", "lpips", "dists", "deadline_miss_rate", "frame_drop_rate",
                "stall_seconds", "freeze_seconds", "latency_ms_p95", "forward_application_bytes",
@@ -393,7 +403,8 @@ def comparison_controls(results, fixed_root, balanced_root):
         rows = []
         for path in sorted(balanced_root.glob("historical/*/blackswan/*/rd/curve.csv")):
             _, case, video, qp = path.relative_to(balanced_root).parts[:4]
-            rows.extend({"case": case, "video": video, "qp": qp, **r} for r in read_csv(path))
+            if qp in ("qp32", "native_budget"):
+                rows.extend({"case": case, "video": video, "qp": qp, **r} for r in read_csv(path))
         write_csv(output / "blackswan_qp32_control.csv", rows)
 
 
@@ -430,6 +441,11 @@ def export_replay_provenance(roots, artifacts, results):
                 rows.append({"artifact": str(path.relative_to(directory)), "replay_set": directory.name,
                              "request": request})
     write_json(results / "manifests/experiment_runs.json", rows)
+    trace_paths = sorted(results.glob("**/manifests/traces/*.txt"))
+    hashes = {str(path.relative_to(results)): sha256(path) for path in trace_paths}
+    swift = Path("third_party/swift/streamer/datasets/test/oboe_trace_2")
+    hashes[str(swift)] = sha256(ROOT / swift)
+    write_json(results / "manifests/trace_hashes.json", hashes)
 
 
 def sockets(results):

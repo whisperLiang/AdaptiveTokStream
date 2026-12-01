@@ -422,7 +422,10 @@ def save(fig, path, qa_tools):
         require_matplotlib_panel_alignment(fig, json_out=str(path) + ".alignment.json",
                                            tolerance_pt=1.5, gutter_tolerance_pt=1.5, strict=True)
     fig.savefig(path.with_suffix(".pdf"), bbox_inches="tight")
-    fig.savefig(path.with_suffix(".svg"), bbox_inches="tight")
+    svg = path.with_suffix(".svg")
+    fig.savefig(svg, bbox_inches="tight")
+    lines = svg.read_text(encoding="utf-8").splitlines()
+    svg.write_text("\n".join(line.rstrip() for line in lines) + "\n", encoding="utf-8")
     fig.savefig(path.with_suffix(".png"), dpi=450, bbox_inches="tight")
     fig.savefig(path.with_suffix(".tiff"), dpi=600, bbox_inches="tight",
                 pil_kwargs={"compression": "tiff_lzw"})
