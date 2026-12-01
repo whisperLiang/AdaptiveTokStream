@@ -24,6 +24,7 @@ CASES = {
                                      "state.descriptor.reference_stage > 0"),
     "old_session_enhancement": ("buffer.py", "unit_id < self.last_started", "False"),
     "backfill_expired_frame": ("playback.py", "self.advance(nextafter(now, -inf))", "pass"),
+    "drop_final_reference_expiry": ("playback.py", "return min(wakeup, self._reference_expiry(state))", "return wakeup"),
     "future_frames_into_encoder": ("media.py", "plan[1] > captured_frames", "False"),
     "decode_before_completion": ("simulator.py", "self.now + result.cost.elapsed_ms / 1000",
                                 "self.now"),

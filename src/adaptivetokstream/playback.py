@@ -53,8 +53,15 @@ class Playback:
         return self.hello.delay_ms / 1000 + (self.hello.pts_us[frame] - self.hello.pts_us[0]) / 1e6
 
     def next_wakeup(self) -> float:
+        wakeup = self._display_wakeup()
+        state = next(iter(self.receiver.states.values()), None)
+        if state is None or self.receiver.in_flight is not None or not state.display_frozen:
+            return wakeup
+        return min(wakeup, self._reference_expiry(state))
+
+    def _display_wakeup(self) -> float:
         if self.done:
-            return float("inf")
+            return inf
         if self.stall is not None:
             return self.stall + self.max_stall
         return self.nominal(self.next_frame) + self.stall_seconds
@@ -221,9 +228,11 @@ class Playback:
         if not state.display_frozen or state.decode_in_flight:
             return False
         d = state.descriptor
-        timeout = self.nominal(d.frame_ids[-1]) + self.stall_seconds + self.max_stall
         return (not d.reference_stage or state.reference_committed
-                or self.receiver.superseded(d.unit_id) or self.eos or now >= timeout)
+                or self.receiver.superseded(d.unit_id) or self.eos or now >= self._reference_expiry(state))
+
+    def _reference_expiry(self, state: UnitState) -> float:
+        return self.nominal(state.descriptor.frame_ids[-1]) + self.stall_seconds + self.max_stall
 
     def log(self, kind: str, now: float, **fields: Any) -> None:
         self.events.append({"kind": kind, "time": now, **fields})

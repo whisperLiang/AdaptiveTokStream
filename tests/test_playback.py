@@ -1,5 +1,8 @@
 from fractions import Fraction
 
+import pytest
+
+from adaptivetokstream.backends.contracts import CodecCapabilities, PrefixPoint, make_unit
 from adaptivetokstream.buffer import ProgressiveReceiver
 from adaptivetokstream.playback import Playback
 from adaptivetokstream.protocol import Hello, ProgressivePacket
@@ -78,4 +81,22 @@ def test_decode_callback_after_deadline_cannot_backfill_an_already_due_frame(pre
     play.advance(0.135)
     assert [r.stage for r in play.rows] == [0, 1]
     assert play.rows[0].displayed_from is None
+
+
+def test_unreceived_reference_expires_after_the_last_live_deadline(prepared, fake_backend):
+    backend = fake_backend(1)
+    capabilities = CodecCapabilities(1, 3, 1, (32,))
+    hello = Hello(9, backend.identity, capabilities, prepared.width, prepared.height,
+                  prepared.fps, prepared.pts_us[:1], "live", 100)
+    receiver = ProgressiveReceiver(backend.create_decoder(), backend.identity, capabilities)
+    play = Playback(hello, receiver)
+    unit = make_unit(prepared.batch(0, 1), backend.identity, b"data", (PrefixPoint(1, 4),),
+                     qp=32, reference_stage=1, reference_version=0)
+    play.begin_unit(unit.descriptor)
+    play.advance(0.1)
+    assert play.done and receiver.reserved == 4
+    assert play.next_wakeup() == pytest.approx(2.1)
+    play.advance(play.next_wakeup())
+    assert receiver.reserved == 0
+    assert play.next_wakeup() == float("inf")
     assert play.rows[0].missed

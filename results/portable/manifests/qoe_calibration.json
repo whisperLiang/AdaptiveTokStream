@@ -1,0 +1,51 @@
+{
+  "cohort": "train",
+  "observations": 40,
+  "videos": [
+    "car-turn"
+  ],
+  "train_table_sha256": "0bb42098951de2040b56efcf81b99ecc4a11911bfe3bdab5507ef197ffdc927c",
+  "cohort_manifest_sha256": "5d21fc2a3ef5207d11a96b446f7332b0b38a188cf6515798f0c28de86cbec892",
+  "normalization": "unclipped Train P10\u2013P90",
+  "ranges": {
+    "pooled_psnr": [
+      19.396083768188102,
+      29.815649923518393
+    ],
+    "lpips": [
+      0.22816793718375267,
+      0.5288236048072577
+    ],
+    "dists": [
+      0.08899118583649397,
+      0.2602474670857191
+    ]
+  },
+  "quality_component": "mean of the three normalized quality metrics",
+  "display_variation": "mean absolute PSNR step divided by Train PSNR span",
+  "weights": {
+    "miss": 1.0,
+    "drop": 0.0,
+    "stall": 0.2,
+    "variation": 0.05,
+    "latency": 0.05
+  },
+  "sensitivity": [
+    {
+      "miss": 0.5,
+      "drop": 0.5,
+      "stall": 0.2,
+      "variation": 0.05,
+      "latency": 0.05
+    },
+    {
+      "miss": 2.0,
+      "drop": 0.0,
+      "stall": 0.2,
+      "variation": 0.05,
+      "latency": 0.05
+    }
+  ],
+  "latency_unit": "seconds at P50",
+  "validation_inputs": 0
+}

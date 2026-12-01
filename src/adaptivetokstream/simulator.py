@@ -291,8 +291,9 @@ class Simulation:
     def _encode_done(self, value: tuple[EncodedUnit, float, float | None]) -> None:
         encoded, elapsed, serialized_ms = value
         self.encode_busy = False
-        self.play.log("ENCODE_DONE", self.now, unit=encoded.descriptor.unit_id, encode_ms=1000 * elapsed,
-                      qp=encoded.descriptor.qp, serialize_ms=serialized_ms)
+        d = encoded.descriptor
+        self.play.log("ENCODE_DONE", self.now, unit=d.unit_id, encode_ms=1000 * elapsed,
+                      qp=d.qp, serialize_ms=serialized_ms, full_stage=d.full_stage)
         self.tx.offer(encoded)
         assert self.assembly is not None
         self.tx.exhausted = self.assembly.plan() is None
