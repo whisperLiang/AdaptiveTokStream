@@ -1,0 +1,24 @@
+{
+  "phase0_and_drec_operator": {
+    "manifest": "../phase0/baseline_manifest.json"
+  },
+  "historical_regression": {
+    "metadata_file": "../../unified/manifests/validation.json",
+    "available_frames": 174,
+    "pixels_used_in_this_batch": 0
+  },
+  "validation": {
+    "metadata_file": "../../unified/manifests/long.json",
+    "known_video_count": 2,
+    "known_frames": [
+      99,
+      90
+    ],
+    "formal_status": "BLOCKED"
+  },
+  "independent_test": {
+    "authorization": "not present",
+    "pixel_reads": 0,
+    "status": "BLOCKED"
+  }
+}

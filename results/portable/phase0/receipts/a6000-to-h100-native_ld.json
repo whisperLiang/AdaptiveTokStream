@@ -1,0 +1,322 @@
+{
+  "status": "PASS",
+  "backend": "native_ld",
+  "geometry": [
+    1920,
+    1080
+  ],
+  "payload_sha256": "9d4db046cd6e3218ef4d861e168244cbb92720b541088fdd5e72cff4ac14893f",
+  "hello_sha256": "c1f9d32a1aaa1af7fd4401eb14b711ade3ceb1542d8afbb6d59833fb204fad33",
+  "weights_sha256": [
+    "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+    "263172f25e04f3db6fd95487e1895df6f0fc2a5084e6e21d9016934fcdabc799"
+  ],
+  "events": [
+    {
+      "unit": 0,
+      "intra": true,
+      "frames": 1,
+      "bytes": 29394,
+      "display_sha256": "fc107348abc300ae30691245f1be149a1231aead78917248e98eff9ec2b460f4"
+    },
+    {
+      "unit": 1,
+      "intra": false,
+      "frames": 1,
+      "bytes": 14935,
+      "display_sha256": "6de6a17f6e719c135756da401d11a9bea5778bf79b116b4f475a403d8b2573a9"
+    },
+    {
+      "unit": 2,
+      "intra": false,
+      "frames": 1,
+      "bytes": 3470,
+      "display_sha256": "2853d7663a6ff93ad71adc7848af5b87eeaa31b9daac7330e218dc4a6917b903"
+    },
+    {
+      "unit": 3,
+      "intra": false,
+      "frames": 1,
+      "bytes": 6342,
+      "display_sha256": "66dba5e5d5cceea4536dc2daafeacbb29a6c5a67228ad61a98e9b236d1b69363"
+    },
+    {
+      "unit": 4,
+      "intra": false,
+      "frames": 1,
+      "bytes": 2950,
+      "display_sha256": "d1a59f602662c817a1cdc9dbf955d0a6a497f022cf747e8278c01eef92899461"
+    },
+    {
+      "unit": 5,
+      "intra": false,
+      "frames": 1,
+      "bytes": 5293,
+      "display_sha256": "926ecc1994095d8ea9cbe64931d6ab04e7a2e205abc2f6f625394814154f1571"
+    },
+    {
+      "unit": 6,
+      "intra": false,
+      "frames": 1,
+      "bytes": 2962,
+      "display_sha256": "f3da60afe0799f08048902b73e5a25ebff605e6dbaa205f5e86531b745745474"
+    },
+    {
+      "unit": 7,
+      "intra": false,
+      "frames": 1,
+      "bytes": 6072,
+      "display_sha256": "e3162fc56bfe9b713198148a0d207c9d941175d6c3842cddc2c079dcae0f21ca"
+    },
+    {
+      "unit": 8,
+      "intra": false,
+      "frames": 1,
+      "bytes": 3850,
+      "display_sha256": "f4109a5d7031f974c130af36a03327a90b6bb44ec47c5a96276b3a0f42e8525b"
+    },
+    {
+      "unit": 9,
+      "intra": false,
+      "frames": 1,
+      "bytes": 6683,
+      "display_sha256": "16680281efa9680e7278fff7f309051abac212590356b97f8d9efef5b65e1130"
+    },
+    {
+      "unit": 10,
+      "intra": false,
+      "frames": 1,
+      "bytes": 3896,
+      "display_sha256": "6ed866ea46b1ea250aa7f7ff03ca3e674963c3ba47c8999908ebb912655fcca0"
+    },
+    {
+      "unit": 11,
+      "intra": false,
+      "frames": 1,
+      "bytes": 6847,
+      "display_sha256": "40c4841d1982cf6d746fd92408b078c8afb7fb00823ecaa76d8ae77352006a2f"
+    },
+    {
+      "unit": 12,
+      "intra": false,
+      "frames": 1,
+      "bytes": 4193,
+      "display_sha256": "19d430ff6f3a866e21eaf2d95629b5cc16f6a6b2a52776d8fa7249d1b08279ad"
+    },
+    {
+      "unit": 13,
+      "intra": false,
+      "frames": 1,
+      "bytes": 7308,
+      "display_sha256": "f12ed234a25e757912c16f4a78188400e03588b54b52c81976b27054c9e23df1"
+    },
+    {
+      "unit": 14,
+      "intra": false,
+      "frames": 1,
+      "bytes": 4806,
+      "display_sha256": "f93dcfe299be59e951a8b9112fc3a4d0bf4a33d4a8a139d87893e2d8a87b7742"
+    },
+    {
+      "unit": 15,
+      "intra": false,
+      "frames": 1,
+      "bytes": 7906,
+      "display_sha256": "b59ed857ce95dc13348da6cc95846589e0d81c9f8a296242242c2a17dd66aeec"
+    },
+    {
+      "unit": 16,
+      "intra": false,
+      "frames": 1,
+      "bytes": 5332,
+      "display_sha256": "2cdd3afcf44c0424606ac1053eb01f8812914ff98d5364cf815c27fe03a8d377"
+    },
+    {
+      "unit": 17,
+      "intra": false,
+      "frames": 1,
+      "bytes": 8510,
+      "display_sha256": "d3ac2586e0eb4c2b5d6014be0ace2c88a5d57d3ddbab4bee288d437952a131db"
+    },
+    {
+      "unit": 18,
+      "intra": false,
+      "frames": 1,
+      "bytes": 5874,
+      "display_sha256": "1ccf651071d95f37a77ab4a29a1260623da32c43cf3599d2c0d7f7a162798eee"
+    },
+    {
+      "unit": 19,
+      "intra": false,
+      "frames": 1,
+      "bytes": 9018,
+      "display_sha256": "1f94e83efe95c054662b97b178c6243b9e3dc566d3fa6fae51dca7efb5316c54"
+    },
+    {
+      "unit": 20,
+      "intra": false,
+      "frames": 1,
+      "bytes": 6021,
+      "display_sha256": "18eb5ea6e6b1e74188ef1357ecdcd1647f8447b0b295ee868d4f25147b41189c"
+    },
+    {
+      "unit": 21,
+      "intra": false,
+      "frames": 1,
+      "bytes": 9102,
+      "display_sha256": "08ba08c4c2562e123e45c7c6110da4b88b4267cca94c8e0a5287f2853ac3b26e"
+    },
+    {
+      "unit": 22,
+      "intra": false,
+      "frames": 1,
+      "bytes": 6271,
+      "display_sha256": "00067fda54764d21af7bd147b3c596fc72ca547771c22e2ef3a97dbb11b7237e"
+    },
+    {
+      "unit": 23,
+      "intra": false,
+      "frames": 1,
+      "bytes": 9147,
+      "display_sha256": "5fb3af0a94bdaa631bb78a39ca8316bdd7cbb67d8bf11596c9f12ca6d5965d3d"
+    },
+    {
+      "unit": 24,
+      "intra": false,
+      "frames": 1,
+      "bytes": 6135,
+      "display_sha256": "5fb3af0a94bdaa631bb78a39ca8316bdd7cbb67d8bf11596c9f12ca6d5965d3d"
+    },
+    {
+      "unit": 25,
+      "intra": false,
+      "frames": 1,
+      "bytes": 9267,
+      "display_sha256": "5fb3af0a94bdaa631bb78a39ca8316bdd7cbb67d8bf11596c9f12ca6d5965d3d"
+    },
+    {
+      "unit": 26,
+      "intra": false,
+      "frames": 1,
+      "bytes": 6054,
+      "display_sha256": "5fb3af0a94bdaa631bb78a39ca8316bdd7cbb67d8bf11596c9f12ca6d5965d3d"
+    },
+    {
+      "unit": 27,
+      "intra": false,
+      "frames": 1,
+      "bytes": 8704,
+      "display_sha256": "5fb3af0a94bdaa631bb78a39ca8316bdd7cbb67d8bf11596c9f12ca6d5965d3d"
+    },
+    {
+      "unit": 28,
+      "intra": false,
+      "frames": 1,
+      "bytes": 5971,
+      "display_sha256": "5fb3af0a94bdaa631bb78a39ca8316bdd7cbb67d8bf11596c9f12ca6d5965d3d"
+    },
+    {
+      "unit": 29,
+      "intra": false,
+      "frames": 1,
+      "bytes": 8564,
+      "display_sha256": "5fb3af0a94bdaa631bb78a39ca8316bdd7cbb67d8bf11596c9f12ca6d5965d3d"
+    },
+    {
+      "unit": 30,
+      "intra": false,
+      "frames": 1,
+      "bytes": 5927,
+      "display_sha256": "5fb3af0a94bdaa631bb78a39ca8316bdd7cbb67d8bf11596c9f12ca6d5965d3d"
+    },
+    {
+      "unit": 31,
+      "intra": false,
+      "frames": 1,
+      "bytes": 8947,
+      "display_sha256": "5fb3af0a94bdaa631bb78a39ca8316bdd7cbb67d8bf11596c9f12ca6d5965d3d"
+    }
+  ],
+  "expected_units": 32,
+  "gpu": "NVIDIA H100 PCIe",
+  "sm": [
+    9,
+    0
+  ],
+  "pytorch": "2.9.1+cu130",
+  "cuda": "13.0",
+  "cudnn": 91300,
+  "tf32": false,
+  "cudnn_deterministic": false,
+  "native_trace_sha256": null,
+  "graphs_disabled": false,
+  "graphs_disabled_during_operator_capture": false,
+  "driver": "580.159.03",
+  "extensions_sha256": {
+    "inference_extensions_cuda": "d1ddb116cbf50ccc3da939227a1cf8f587b3e4362213f6ae13116bcb9d7e9cd8",
+    "MLCodec_extensions_cpp": "7b763478abcc0fdab2a58415ff8fa1b711daf432e83469bf368e20106bc2c0bb"
+  },
+  "trace": {
+    "intra_y_cdf": {
+      "shape": [
+        128,
+        19
+      ],
+      "dtype": "<i4",
+      "stride": [
+        19,
+        1
+      ],
+      "sha256": "ebfecda1fe69b4abc84501ebf3ad6b101a345acdbe61f0c06d0f6fb83c35c67d"
+    },
+    "intra_y_sizes": {
+      "shape": [
+        128
+      ],
+      "dtype": "<i4",
+      "stride": [
+        1
+      ],
+      "sha256": "ec89e77281dd367055c063a73f86a7e2af939cdfcc2bb44bc0ce156e95952abf"
+    },
+    "intra_z_cdf": {
+      "shape": [
+        8192,
+        19
+      ],
+      "dtype": "<i4",
+      "stride": [
+        19,
+        1
+      ],
+      "sha256": "1c4ab9e41076ced1e54a8cbe35f3dc0af4174781d5e652c4569cbb96a59c5a90"
+    },
+    "intra_z_sizes": {
+      "shape": [
+        8192
+      ],
+      "dtype": "<i4",
+      "stride": [
+        1
+      ],
+      "sha256": "b52483c642da3ca6e4491e7f3223f1ff1493953d9da4e2f146b04fd3e7e4d7c8"
+    },
+    "000_intra_reconstruction": {
+      "shape": [
+        1,
+        3,
+        1088,
+        1920
+      ],
+      "dtype": "<f2",
+      "stride": [
+        6266880,
+        1,
+        5760,
+        3
+      ],
+      "sha256": "de020da8dcf10da5e93769ec23f64c9faa227b560d4adc59b0abd6709f22a83f"
+    }
+  },
+  "trace_sha256": "eabb0930719c0fd26431f1b4abd5b07f16b31cd7b9abae083203e6d602daae90"
+}

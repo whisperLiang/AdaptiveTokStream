@@ -1,0 +1,63 @@
+experiment_id: pps-2026-12-01
+baseline_commit: f2f372a4cf9e1a194d0c722968cc80e8cf3a8cb3
+calibration_availability:
+  source: car-turn
+  scope: controlled Train case with shared decode and forward schedule
+  seed: 272026
+  qp: 32
+  rtt_ms: 40
+  initial_estimate_mbps: 3.0
+  delay_ms: {pht_ld: 250, pht_hts: 500}
+  traces:
+    stable: [[0.0, 5.0], [3.0, 3.0]]
+    drop_recovery: [[0.0, 0.35, 0.75, 5.0], [3.0, 3.0, 0.35, 3.0]]
+gates:
+  runtime:
+    max_shared_core_relative_difference: 0.05
+    max_shared_output_relative_difference: 0.05
+  G1:
+    cross_gpu_decode_fraction: 1.0
+    minimum_continuous_units_per_backend: 1000
+    reference_integer_mismatches: 0
+    entropy_index_mismatches: 0
+    keep_mask_mismatches: 0
+    rans_errors: 0
+    reference_chain_drift: 0
+    legal_prefix_decode_fraction: 1.0
+    tcp_bidirectional_application_byte_difference: 0
+  G2:
+    native_psnr_bd_rate_increase_percent_max: 3
+    full_segment_bytes_increase_percent_max: 3
+    second_enhancement_prefix_same_psnr_bytes_increase_percent_max: 15
+    h100_encode_fps_min: 30
+    h100_direct_decode_fps_min: 30
+    h100_online_decode_fps_min: 30
+    byte_prefix_correctness_fraction: 1.0
+    incremental_equivalence_fraction: 1.0
+  G3:
+    p3_minus_p2_dynamic_qoe_min: 0.025
+    paired_ci_95_lower_exclusive: 0.0
+    paired_win_fraction_min: 0.70
+    m1_positive: true
+    max_bytes_over_hard_budget: 0
+    stable_qoe_noninferiority_margin: -0.01
+  G4:
+    p4_minus_n1_dynamic_qoe_min: 0.025
+    paired_ci_95_lower_exclusive: 0.0
+    paired_win_fraction_min: 0.70
+    deadline_miss_relative_reduction_min: 0.20
+    if_native_deadline_miss_is_zero: require_absolute_difference_at_most_zero_and_report_relative_na
+    min_equal_bytes_display_quality_delta: 0.0
+    stable_qoe_noninferiority_margin: -0.01
+    max_equal_qoe_bytes_increase: 0
+    cross_host_gain_direction_must_agree: true
+formal_statistical_plan:
+  unit: independent_source_video_x_independent_network_trace
+  aggregate_seeds_within_pair: true
+  paired_crossed_bootstrap_replicates: 10000
+  alpha: 0.05
+  multiple_comparison_correction: holm
+  minimum_independent_validation_videos: 20
+  minimum_independent_validation_traces: 20
+  minimum_source_frames_per_video: 300
+  qoe_scale_status: BLOCKED_PENDING_TRAIN_ONLY_FREEZE_AND_MATCHED_CODECS

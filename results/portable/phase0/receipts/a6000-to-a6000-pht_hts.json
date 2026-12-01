@@ -1,0 +1,440 @@
+{
+  "status": "PASS",
+  "backend": "pht_hts",
+  "geometry": [
+    1920,
+    1080
+  ],
+  "payload_sha256": "d4a9c77e1911c8e5da873fd1cea16d23dfd99fb1981c6e36152c71e44a14495b",
+  "hello_sha256": "99b78cb048e0cbed297f18f0692d78178591201077bfb4b6e4a469ddb8ce89c5",
+  "weights_sha256": [
+    "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+    "060eabd98d5bcbb55571343bef3838155b4af857136c22bb8b39ee93ba0c5ed8"
+  ],
+  "events": [
+    {
+      "unit": 0,
+      "intra": true,
+      "frames": 1,
+      "bytes": 29438,
+      "display_sha256": "92297d9ebbdf5e334d4bbd7aedecda99f4e0d5d9d8fc1545ef2ae9647982522a",
+      "reference_sha256": "1:7ae3e8f872f84bd4f67a128f2e1650bec6e361302de45e70603e43f45b5acfea"
+    },
+    {
+      "unit": 1,
+      "intra": false,
+      "frames": 8,
+      "bytes": 29604,
+      "display_sha256": "9b0a9a0b0ea223e9bbe666044c5976e5cd9ceafc8ee28c04a88ba3f163139b7e",
+      "reference_sha256": "0:0cd0a747c63b2995023213ac0e03af6ec4e8763924d1200b57fb31cef8880886"
+    },
+    {
+      "unit": 9,
+      "intra": false,
+      "frames": 8,
+      "bytes": 30604,
+      "display_sha256": "aad001633fc1977f8a82428e40c58a0e2f8fba673acee53c87e850e8064207e4",
+      "reference_sha256": "0:2b87c71772fda9649446a580c36022a1b8b7b2c4c50654cf308e9fb8fe49810c"
+    },
+    {
+      "unit": 17,
+      "intra": false,
+      "frames": 8,
+      "bytes": 33379,
+      "display_sha256": "726298850e2d16cf2ae0ae2858fbef5943798247e8a263841baeadc4b9a4a285",
+      "reference_sha256": "0:44ee7b9b401b64cda45fcbed2d4b9d5e8f1dd5b155163ef9c88152d43f9c19be"
+    },
+    {
+      "unit": 25,
+      "intra": false,
+      "frames": 7,
+      "bytes": 32007,
+      "display_sha256": "6d53633166fbd0beb1945fed81390198ec8f06f35a8fe5a6b86d7c25bbd859cd",
+      "reference_sha256": "0:d260781fd3d5349d2c768331b19724a6fe2baf5bb5662345f7fce735e440786e"
+    }
+  ],
+  "expected_units": 5,
+  "gpu": "NVIDIA RTX A6000",
+  "sm": [
+    8,
+    6
+  ],
+  "pytorch": "2.9.1+cu130",
+  "cuda": "13.0",
+  "cudnn": 91300,
+  "tf32": false,
+  "cudnn_deterministic": false,
+  "driver": "580.126.09",
+  "extensions_sha256": {
+    "inference_extensions_cuda": "54012c40461a6ee21ab51ca30aaabbf93b37b3a42b97f43ec6980ee7897c3b03",
+    "MLCodec_extensions_cpp": "0b3227a2a299d85e36f72e3e3d9c2fa406f9092fed29ef51b89b22c31bb74eba",
+    "pht_entropy_native": "968d4028328e7355444847da9cc1cbaa553290e460525667f99332be55a26c67"
+  },
+  "trace": {
+    "predictive_y_cdf": {
+      "shape": [
+        128,
+        19
+      ],
+      "dtype": "<i4",
+      "stride": [
+        19,
+        1
+      ],
+      "sha256": "712894be548cb9076bd58cf9ed826f173cae12b91a033c26919d6a24fdf176d4"
+    },
+    "predictive_y_sizes": {
+      "shape": [
+        128
+      ],
+      "dtype": "<i4",
+      "stride": [
+        1
+      ],
+      "sha256": "ec89e77281dd367055c063a73f86a7e2af939cdfcc2bb44bc0ce156e95952abf"
+    },
+    "predictive_z_cdf": {
+      "shape": [
+        8192,
+        19
+      ],
+      "dtype": "<i4",
+      "stride": [
+        19,
+        1
+      ],
+      "sha256": "41cc0236e3d9040a949d2ce975a5427f6301189f089f265a23f6206bce76cc38"
+    },
+    "predictive_z_sizes": {
+      "shape": [
+        8192
+      ],
+      "dtype": "<i4",
+      "stride": [
+        1
+      ],
+      "sha256": "7d0d223cae56235653a3806299aed32714db19ce5fa9f1371e64a2dfda006b4a"
+    },
+    "intra_y_cdf": {
+      "shape": [
+        128,
+        19
+      ],
+      "dtype": "<i4",
+      "stride": [
+        19,
+        1
+      ],
+      "sha256": "712894be548cb9076bd58cf9ed826f173cae12b91a033c26919d6a24fdf176d4"
+    },
+    "intra_y_sizes": {
+      "shape": [
+        128
+      ],
+      "dtype": "<i4",
+      "stride": [
+        1
+      ],
+      "sha256": "ec89e77281dd367055c063a73f86a7e2af939cdfcc2bb44bc0ce156e95952abf"
+    },
+    "intra_z_cdf": {
+      "shape": [
+        8192,
+        19
+      ],
+      "dtype": "<i4",
+      "stride": [
+        19,
+        1
+      ],
+      "sha256": "1c4ab9e41076ced1e54a8cbe35f3dc0af4174781d5e652c4569cbb96a59c5a90"
+    },
+    "intra_z_sizes": {
+      "shape": [
+        8192
+      ],
+      "dtype": "<i4",
+      "stride": [
+        1
+      ],
+      "sha256": "b52483c642da3ca6e4491e7f3223f1ff1493953d9da4e2f146b04fd3e7e4d7c8"
+    },
+    "000_intra_reconstruction": {
+      "shape": [
+        1,
+        3,
+        1088,
+        1920
+      ],
+      "dtype": "<f2",
+      "stride": [
+        6266880,
+        1,
+        5760,
+        3
+      ],
+      "sha256": "171e02e1201dbe1c9804be6e585c396303947b2ca272ba9aad7cbc92defc2434"
+    },
+    "000_reference_0": {
+      "shape": [
+        1,
+        192,
+        136,
+        240
+      ],
+      "dtype": "<f2",
+      "stride": [
+        6266880,
+        1,
+        46080,
+        192
+      ],
+      "sha256": "e45dd516ca781e2bb686378dbb7d62f2c6d1142e19b1d30d0e43a3bf4020facc"
+    },
+    "001_predictive_hyperlatent": {
+      "shape": [
+        1,
+        128,
+        17,
+        30
+      ],
+      "dtype": "|i1",
+      "stride": [
+        65280,
+        1,
+        3840,
+        128
+      ],
+      "sha256": "261753331ec6ca8aee34d508b9bfb1f224b21dc1b9cc7f3f8cfee503fc750fcb"
+    },
+    "001_predictive_entropy_indexes": {
+      "shape": [
+        2088960
+      ],
+      "dtype": "|u1",
+      "stride": [
+        1
+      ],
+      "sha256": "dae10a2e378c15a3f269dec223db0e7230fcb2551e2f856ecafdc2b0bec96694"
+    },
+    "001_predictive_keep_mask": {
+      "shape": [
+        2088960
+      ],
+      "dtype": "|b1",
+      "stride": [
+        1
+      ],
+      "sha256": "96407c676a0efb51b46ff26383f0884e4b311247e7835bcaec4211fd036877a8"
+    },
+    "001_layer_00_positions": {
+      "shape": [
+        60520
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "98d903cf584248c4ab7886be33379f07aa6c1817438e6ef0c55cf8657efddf24"
+    },
+    "001_layer_01_positions": {
+      "shape": [
+        28753
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "748a98a9c9f3bab5e9f59aca2c9a908d819dcf9b2cbe23ef497c31fb158c12e7"
+    },
+    "001_layer_02_positions": {
+      "shape": [
+        16963
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "1d7512f5d25a61318c68ba13047a430f3784a913130c47de91e502e9a4852ffa"
+    },
+    "001_layer_03_positions": {
+      "shape": [
+        5213
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "5c21bc5b2b06192208112e2c9a3e25e021129473b13cb61b5fa8785e992ea341"
+    },
+    "001_layer_04_positions": {
+      "shape": [
+        46851
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "1611a8786b13d5e08773eeb31ac2a4501f17a5f16c31be9d70398d38cddfbe36"
+    },
+    "001_layer_05_positions": {
+      "shape": [
+        24574
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "451c21c014c7d018a42638f371f7df4f3f782177cc63249668f11a8c92550e56"
+    },
+    "001_layer_06_positions": {
+      "shape": [
+        14515
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "3cc0274ceedbef1e3e270c9d20a4af926a57220a5c394988917325313b713862"
+    },
+    "001_layer_07_positions": {
+      "shape": [
+        3947
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "5e9ed36970659467f9a5ee66f6f812467a760abf0b5791f0a7bcb6f407587129"
+    },
+    "001_layer_08_positions": {
+      "shape": [
+        41132
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "d92b75bacfb2c215b0c646c3ef535e929e7b77880d913b407794c0fc2cfd56f6"
+    },
+    "001_layer_09_positions": {
+      "shape": [
+        21637
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "e07212d97c3c36e5d5123e8cdd3ee0fcd27b833844271356a1dcc58caece78b3"
+    },
+    "001_layer_10_positions": {
+      "shape": [
+        11641
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "7c786f423fcdcbf0ad279a8f4a0e81f8cf77949dc5af6d3923a9b9d6d9b5c7c3"
+    },
+    "001_layer_11_positions": {
+      "shape": [
+        2647
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "90e97b53f88f0102b072a659a1e00818942deaecafb622eaae2077ab98580712"
+    },
+    "001_layer_12_positions": {
+      "shape": [
+        37365
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "bb863014280010c00d01c60ddee613485caeb5a08a55dd7a9306ffdbd99d26fa"
+    },
+    "001_layer_13_positions": {
+      "shape": [
+        19678
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "08372fdf5d655ad6effef4488c098fe54eb780debee61d94abccbca74f33d281"
+    },
+    "001_layer_14_positions": {
+      "shape": [
+        9837
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "2af0b8c6811424520da8d0f1df23d8cfec8d222976c6189d2ebca592b6e8c883"
+    },
+    "001_layer_15_positions": {
+      "shape": [
+        2070
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "233cc5eb6a776898e7cc26c76f7d548b37c2133d2252139bf9a651ab790c5168"
+    },
+    "001_reference_0": {
+      "shape": [
+        1,
+        512,
+        136,
+        240
+      ],
+      "dtype": "<f2",
+      "stride": [
+        16711680,
+        1,
+        122880,
+        512
+      ],
+      "sha256": "1cea6975fc4353a60dba8ac3853ab541f24adac7ad2471154ccb738ab0522305"
+    },
+    "001_reference_1": {
+      "shape": [
+        1,
+        512,
+        136,
+        240
+      ],
+      "dtype": "<f2",
+      "stride": [
+        16711680,
+        1,
+        122880,
+        512
+      ],
+      "sha256": "4f7707512078b8195acbffec130fa46f27eb048c02979a9c1148c358ee755df8"
+    },
+    "001_predictive_rans_symbols": {
+      "shape": [
+        1,
+        256,
+        68,
+        120
+      ],
+      "dtype": "|i1",
+      "stride": [
+        2088960,
+        1,
+        30720,
+        256
+      ],
+      "sha256": "2d3970d6c3505787194cd9e1676241b799408843eefdc564c41c76e30d9c0c35"
+    }
+  },
+  "trace_sha256": "01542b594b21893c9d27641fb218698b46b4482b35292b1da0f89ae67d9c1e04"
+}

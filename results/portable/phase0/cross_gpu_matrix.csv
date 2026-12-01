@@ -1,0 +1,17 @@
+encoder,decoder,backend,status,decode_status,payload_sha256,expected_units,decoded_units,decoded_frames,first_display_mismatch,first_reference_mismatch,error
+h100,h100,native_ld,PASS,PASS,24ed2a8fd622dee8ae8408be10d04d65d9720400e4f008d0f9ee748d58a4307a,32,32,32,,,
+h100,h100,native_hts,PASS,PASS,274d80ddb834fb2f54c51390b2f474d33e7ad24093ecaca6b253af4e04048be3,5,5,32,,,
+h100,h100,pht_ld,PASS,PASS,49aa6c78e7bc98a2a325f63ecce110a072a778a76939644220ad2ab635b8fe93,32,32,32,,,
+h100,h100,pht_hts,PASS,PASS,378373b65d29ae890c8a2762c8e901adbd4f5c5ae7307866f4256edb9073a842,5,5,32,,,
+h100,a6000,native_ld,FAIL,PASS,24ed2a8fd622dee8ae8408be10d04d65d9720400e4f008d0f9ee748d58a4307a,32,32,32,0,,
+h100,a6000,native_hts,FAIL,PASS,274d80ddb834fb2f54c51390b2f474d33e7ad24093ecaca6b253af4e04048be3,5,5,32,0,,
+h100,a6000,pht_ld,FAIL,FAIL,49aa6c78e7bc98a2a325f63ecce110a072a778a76939644220ad2ab635b8fe93,32,1,1,0,0,invalid or truncated PHT rANS record
+h100,a6000,pht_hts,FAIL,FAIL,378373b65d29ae890c8a2762c8e901adbd4f5c5ae7307866f4256edb9073a842,5,1,1,0,0,invalid or truncated PHT rANS record
+a6000,h100,native_ld,FAIL,PASS,9d4db046cd6e3218ef4d861e168244cbb92720b541088fdd5e72cff4ac14893f,32,32,32,0,,
+a6000,h100,native_hts,FAIL,PASS,a68e564334296ff8464f5ab36f1c27b4d3bd2e88001d2a317ca25903e364013c,5,5,32,0,,
+a6000,h100,pht_ld,FAIL,FAIL,6e0acf40ef265bcd250cb0174736c562f275e90d698973c2713590bbf8eb19b8,32,1,1,0,0,invalid or truncated PHT rANS record
+a6000,h100,pht_hts,FAIL,FAIL,d4a9c77e1911c8e5da873fd1cea16d23dfd99fb1981c6e36152c71e44a14495b,5,1,1,0,0,invalid or truncated PHT rANS record
+a6000,a6000,native_ld,PASS,PASS,9d4db046cd6e3218ef4d861e168244cbb92720b541088fdd5e72cff4ac14893f,32,32,32,,,
+a6000,a6000,native_hts,PASS,PASS,a68e564334296ff8464f5ab36f1c27b4d3bd2e88001d2a317ca25903e364013c,5,5,32,,,
+a6000,a6000,pht_ld,PASS,PASS,6e0acf40ef265bcd250cb0174736c562f275e90d698973c2713590bbf8eb19b8,32,32,32,,,
+a6000,a6000,pht_hts,PASS,PASS,d4a9c77e1911c8e5da873fd1cea16d23dfd99fb1981c6e36152c71e44a14495b,5,5,32,,,

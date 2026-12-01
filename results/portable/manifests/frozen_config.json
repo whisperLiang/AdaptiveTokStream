@@ -1,0 +1,6 @@
+{
+  "file": "../../../configs/experiments/portable.yaml",
+  "sha256": "2c302780c6a3741aedc21d6f93b3540f1fe004b32b0159c5c3965d8b34a5eb7d",
+  "formal_evaluation_runs": 0,
+  "numeric_qoe_scales_frozen": false
+}
