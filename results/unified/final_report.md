@@ -7,6 +7,8 @@
 | 目标分支 | `refactor/unified-progressive-streaming` |
 | 基线 | `4ba56750e6209da1db800d4cbe11974828c9247e` |
 | 生产实现 | `53d4e687ed5e68710454681edd4773a3a741924a` |
+| 最终代码与实测数据 | `b1d7e97bad3d5397722f3e18b7e2d3308d3b3e69` |
+| 工作树核对 | 上述版本的 `git status --porcelain` 为空，固定子模块版本一致。 |
 | CP-AdapTok main | `a1c1997c2117321d26ffbedcbe2d433d560904df` |
 | CP-AdapTok Ordered | `73946752f8f8b6fe2c93a9954faa7140c1e3c458` |
 | 原版 AdapTok / DCVC / Swift | `a72076cf6474f930a181aa78971de70d65289b49` / `cbdae87a5445114cdc7f48816da63ea80bdeac40` / `622d125e0af04a45622312361a91ee79849d47c6` |
