@@ -1,0 +1,158 @@
+{
+  "status": "PASS",
+  "gpu": "NVIDIA RTX A6000",
+  "sm": [
+    8,
+    6
+  ],
+  "spec_sha256": "7e0c33f430c802a9ce0c7977e62ffcd83032d3b2fb4df5962df302acafb0a118",
+  "result_sha256": "690ec14de891198808475997dbeb6c844c06823f50f5591e16d4fcc72b4d23ef",
+  "elements": 261120,
+  "check_cpu_vs_cuda": {
+    "comparable": true,
+    "elements": 261120,
+    "mismatched_elements": 0,
+    "mismatch_rate": 0.0,
+    "integer_mismatches": 0,
+    "first_mismatch": null,
+    "nonfinite_elements": 0,
+    "max_abs_error": 0.0,
+    "mean_abs_error": 0.0
+  },
+  "single_sample_cuda_ms": 0.5135430037626065,
+  "fixed_point_vs_cpu_float64": {
+    "comparable": true,
+    "elements": 261120,
+    "mismatched_elements": 261073,
+    "mismatch_rate": 0.999820006127451,
+    "integer_mismatches": null,
+    "first_mismatch": [
+      0,
+      0
+    ],
+    "nonfinite_elements": 0,
+    "max_abs_error": 0.0003082752227783203,
+    "mean_abs_error": 4.3630420440293855e-05
+  },
+  "unfused_float_controls": [
+    {
+      "dtype": "torch.float32",
+      "tf32": false,
+      "cudnn": true,
+      "cudnn_deterministic": true,
+      "sha256": "63f57cc9fc65a176b3f6f0469e061858669d70b75d06104ff14da4fd282ddef5",
+      "error_vs_cpu_float64": {
+        "comparable": true,
+        "elements": 261120,
+        "mismatched_elements": 190021,
+        "mismatch_rate": 0.7277152267156862,
+        "integer_mismatches": null,
+        "first_mismatch": [
+          0,
+          0
+        ],
+        "nonfinite_elements": 0,
+        "max_abs_error": 1.1920928955078125e-06,
+        "mean_abs_error": 3.357444263413767e-08
+      }
+    },
+    {
+      "dtype": "torch.float32",
+      "tf32": true,
+      "cudnn": true,
+      "cudnn_deterministic": true,
+      "sha256": "5d71d9953fc97a2846454f3dc8b48d2aa24a457bea9644f3246bcf8155f39ee7",
+      "error_vs_cpu_float64": {
+        "comparable": true,
+        "elements": 261120,
+        "mismatched_elements": 223664,
+        "mismatch_rate": 0.8565563725490196,
+        "integer_mismatches": null,
+        "first_mismatch": [
+          0,
+          0
+        ],
+        "nonfinite_elements": 0,
+        "max_abs_error": 3.0994415283203125e-06,
+        "mean_abs_error": 8.012921753788273e-08
+      }
+    },
+    {
+      "dtype": "torch.float32",
+      "tf32": false,
+      "cudnn": false,
+      "cudnn_deterministic": false,
+      "sha256": "63f57cc9fc65a176b3f6f0469e061858669d70b75d06104ff14da4fd282ddef5",
+      "error_vs_cpu_float64": {
+        "comparable": true,
+        "elements": 261120,
+        "mismatched_elements": 190021,
+        "mismatch_rate": 0.7277152267156862,
+        "integer_mismatches": null,
+        "first_mismatch": [
+          0,
+          0
+        ],
+        "nonfinite_elements": 0,
+        "max_abs_error": 1.1920928955078125e-06,
+        "mean_abs_error": 3.357444263413767e-08
+      }
+    },
+    {
+      "dtype": "torch.float16",
+      "tf32": false,
+      "cudnn": true,
+      "cudnn_deterministic": true,
+      "sha256": "4a9be67498ed4adf47f3b38bf306cd76a87812860ac86359b2bcecd036dffcab",
+      "error_vs_cpu_float64": {
+        "comparable": true,
+        "elements": 261120,
+        "mismatched_elements": 261101,
+        "mismatch_rate": 0.9999272365196078,
+        "integer_mismatches": null,
+        "first_mismatch": [
+          0,
+          0
+        ],
+        "nonfinite_elements": 0,
+        "max_abs_error": 0.002712726593017578,
+        "mean_abs_error": 0.00010986974643321929
+      }
+    },
+    {
+      "dtype": "torch.bfloat16",
+      "tf32": false,
+      "cudnn": true,
+      "cudnn_deterministic": true,
+      "sha256": "1e260c37c18512bc634ba415e6b99b757945aa742c1b0576fe7e7454a4f44cee",
+      "error_vs_cpu_float64": {
+        "comparable": true,
+        "elements": 261120,
+        "mismatched_elements": 261116,
+        "mismatch_rate": 0.999984681372549,
+        "integer_mismatches": null,
+        "first_mismatch": [
+          0,
+          0
+        ],
+        "nonfinite_elements": 0,
+        "max_abs_error": 0.016901016235351562,
+        "mean_abs_error": 0.0010693516674991225
+      }
+    }
+  ],
+  "h100_fused_vs_cpu_float64": {
+    "comparable": true,
+    "elements": 261120,
+    "mismatched_elements": 261097,
+    "mismatch_rate": 0.9999119178921568,
+    "integer_mismatches": null,
+    "first_mismatch": [
+      0,
+      0
+    ],
+    "nonfinite_elements": 0,
+    "max_abs_error": 0.0028753280639648438,
+    "mean_abs_error": 9.76104213854636e-05
+  }
+}

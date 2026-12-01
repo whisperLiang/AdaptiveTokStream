@@ -1,0 +1,291 @@
+{
+  "status": "FAIL",
+  "backend": "pht_ld",
+  "geometry": [
+    1920,
+    1080
+  ],
+  "payload_sha256": "49aa6c78e7bc98a2a325f63ecce110a072a778a76939644220ad2ab635b8fe93",
+  "hello_sha256": "6bdd1d04151e81e79b5d282b8e1045f5051caa1d0a8a3ea386b0448f162d2868",
+  "weights_sha256": [
+    "b3b900de23f30e4fc437010ddffe6a5413a56d6cfd97fb6235adbcd2b6973302",
+    "311e88b80d98b6b35bc8673c9ad2803c6c1a032f1c0be2c719ba73bbdbfbae06"
+  ],
+  "events": [
+    {
+      "unit": 0,
+      "intra": true,
+      "frames": 1,
+      "bytes": 29411,
+      "display_sha256": "cda4bf0d241b620e309f2aa6cc5b2ac93b2f7a98fcec1cff3e80408ae864ef63",
+      "reference_sha256": "1:4839a5060119752762188f2ca802d474e7bc7356c6be92a6fb1b8d38b0c6b2f8"
+    },
+    {
+      "unit": 1,
+      "intra": false,
+      "frames": 0,
+      "bytes": 9178,
+      "error": "invalid or truncated PHT rANS record"
+    }
+  ],
+  "expected_units": 32,
+  "gpu": "NVIDIA RTX A6000",
+  "sm": [
+    8,
+    6
+  ],
+  "pytorch": "2.9.1+cu130",
+  "cuda": "13.0",
+  "cudnn": 91300,
+  "tf32": false,
+  "cudnn_deterministic": false,
+  "native_trace_sha256": null,
+  "graphs_disabled": false,
+  "graphs_disabled_during_operator_capture": false,
+  "diagnostic_fixed_gaussian_cdf_sha256": "ebfecda1fe69b4abc84501ebf3ad6b101a345acdbe61f0c06d0f6fb83c35c67d",
+  "driver": "580.126.09",
+  "extensions_sha256": {
+    "inference_extensions_cuda": "54012c40461a6ee21ab51ca30aaabbf93b37b3a42b97f43ec6980ee7897c3b03",
+    "MLCodec_extensions_cpp": "0b3227a2a299d85e36f72e3e3d9c2fa406f9092fed29ef51b89b22c31bb74eba",
+    "pht_entropy_native": "968d4028328e7355444847da9cc1cbaa553290e460525667f99332be55a26c67"
+  },
+  "trace": {
+    "predictive_y_cdf": {
+      "shape": [
+        128,
+        19
+      ],
+      "dtype": "<i4",
+      "stride": [
+        19,
+        1
+      ],
+      "sha256": "ebfecda1fe69b4abc84501ebf3ad6b101a345acdbe61f0c06d0f6fb83c35c67d"
+    },
+    "predictive_y_sizes": {
+      "shape": [
+        128
+      ],
+      "dtype": "<i4",
+      "stride": [
+        1
+      ],
+      "sha256": "ec89e77281dd367055c063a73f86a7e2af939cdfcc2bb44bc0ce156e95952abf"
+    },
+    "predictive_z_cdf": {
+      "shape": [
+        8192,
+        19
+      ],
+      "dtype": "<i4",
+      "stride": [
+        19,
+        1
+      ],
+      "sha256": "a6ded3edc47bddffa8d9381b262e9dda1db73e455a7fea0f08f9bd70e52b71aa"
+    },
+    "predictive_z_sizes": {
+      "shape": [
+        8192
+      ],
+      "dtype": "<i4",
+      "stride": [
+        1
+      ],
+      "sha256": "8eaa7645883d66384b3fb65e4ea935bd45cef0095e40604d8be1b1e4f5c13263"
+    },
+    "intra_y_cdf": {
+      "shape": [
+        128,
+        19
+      ],
+      "dtype": "<i4",
+      "stride": [
+        19,
+        1
+      ],
+      "sha256": "ebfecda1fe69b4abc84501ebf3ad6b101a345acdbe61f0c06d0f6fb83c35c67d"
+    },
+    "intra_y_sizes": {
+      "shape": [
+        128
+      ],
+      "dtype": "<i4",
+      "stride": [
+        1
+      ],
+      "sha256": "ec89e77281dd367055c063a73f86a7e2af939cdfcc2bb44bc0ce156e95952abf"
+    },
+    "intra_z_cdf": {
+      "shape": [
+        8192,
+        19
+      ],
+      "dtype": "<i4",
+      "stride": [
+        19,
+        1
+      ],
+      "sha256": "1c4ab9e41076ced1e54a8cbe35f3dc0af4174781d5e652c4569cbb96a59c5a90"
+    },
+    "intra_z_sizes": {
+      "shape": [
+        8192
+      ],
+      "dtype": "<i4",
+      "stride": [
+        1
+      ],
+      "sha256": "b52483c642da3ca6e4491e7f3223f1ff1493953d9da4e2f146b04fd3e7e4d7c8"
+    },
+    "000_intra_reconstruction": {
+      "shape": [
+        1,
+        3,
+        1088,
+        1920
+      ],
+      "dtype": "<f2",
+      "stride": [
+        6266880,
+        1,
+        5760,
+        3
+      ],
+      "sha256": "e2a7b79b9e0622b2de7098e4288785ccb68a0a35b1d639a4179226f5f87ad60e"
+    },
+    "000_reference_0": {
+      "shape": [
+        1,
+        192,
+        136,
+        240
+      ],
+      "dtype": "<f2",
+      "stride": [
+        6266880,
+        1,
+        46080,
+        192
+      ],
+      "sha256": "4b526ac7f30ab87ec1095daefe2c1fd5e4ebc3aeb977f6250d91115838f0c771"
+    },
+    "001_predictive_hyperlatent": {
+      "shape": [
+        1,
+        128,
+        17,
+        30
+      ],
+      "dtype": "|i1",
+      "stride": [
+        65280,
+        1,
+        3840,
+        128
+      ],
+      "sha256": "a328b4fcb03f4de71914f217a0443a322a5d514689809b4c6607808825f95246"
+    },
+    "001_predictive_entropy_indexes": {
+      "shape": [
+        1044480
+      ],
+      "dtype": "|u1",
+      "stride": [
+        1
+      ],
+      "sha256": "caf9a259fc11dadf604d4acf0498ccb31249a88c30b1b8d6fa39b27e7fb8e3f8"
+    },
+    "001_predictive_keep_mask": {
+      "shape": [
+        1044480
+      ],
+      "dtype": "|b1",
+      "stride": [
+        1
+      ],
+      "sha256": "9dddf5a4374fffabacc4c4b7f2a4989d511504891879bb974c56bb1a3e0385c6"
+    },
+    "001_layer_00_positions": {
+      "shape": [
+        51343
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "5f766112959fda6c727b4a7f8d76c306bd9d84537b1a94cf9eb17724a7718fc8"
+    },
+    "001_layer_01_positions": {
+      "shape": [
+        23249
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "35ce297d6320e47c0d3d7f96ccda3e551fb1a4c0fd569d2cfaee135c0d9821ed"
+    },
+    "001_layer_02_positions": {
+      "shape": [
+        4934
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "46284c6afab2e02d64844233a0789eafdd162097310fd7aa97e652f8a2d4055a"
+    },
+    "001_layer_03_positions": {
+      "shape": [
+        716
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "eb8de3aba6bd02cce03f0dadcdac7416a19dcf3dd58996e7c20cab9d12275bde"
+    },
+    "001_layer_04_positions": {
+      "shape": [
+        42190
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "0a295f3831101e115af99770d0babff6886219e223ba81a7be11c0481985b21a"
+    },
+    "001_layer_05_positions": {
+      "shape": [
+        12999
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "27da2a958d04c331f9aec4366f6ad303f947a310d50859c1a88ff4a7208950d4"
+    },
+    "001_layer_06_positions": {
+      "shape": [
+        2239
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "f7ebdcd759e405a244f4caba3e9693f0da5495a4d185295414aae2d2e65c4bd3"
+    },
+    "001_layer_07_positions": {
+      "shape": [
+        345
+      ],
+      "dtype": "<i8",
+      "stride": [
+        1
+      ],
+      "sha256": "3bd1f63b3ceffa3a47ba80c446eb1c0f75b9329577f17ae200714f27de2e45a7"
+    }
+  },
+  "trace_sha256": "4ee871ca4c1c73f24670c91cda51e5c086cc4ae934348864ee0ad2505433463a"
+}

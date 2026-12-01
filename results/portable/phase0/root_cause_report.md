@@ -20,4 +20,6 @@
 
 PHT 第一 P 单元的 Hyperprior 整数及对应 Z CDF 一致。初始化时，I/P 的 Gaussian Y CDF 各有 4/2,432 个表项相差 1。该差异早于 GPU 算子，来自原运行时在每台主机重新生成表的路径。随后观测到的 I 帧 GPU 算子、重建与参考分歧进入第一 P 单元的熵上下文。融合卷积与 WSiLU 各子步骤的误差贡献仍待分离，Official Native 也缺少对所有跨卡符号的独立核对。[数值分歧](numerical_divergence.csv) · [熵上下文](entropy_context_comparison.json)
 
+控制实验在目标 GPU 上固定使用对应来源 GPU 的 Gaussian Y CDF，原码流和全部检查点保持一致。LD 和 HT-S 的两个互换方向仍然在第一 P 单元触发同一错误。规范 CDF 需要冻结，预测链中的算子仍需要独立的确定性实现。[同表控制](cdf_control)
+
 闭环确定性需要覆盖 I 帧 Hyperprior、逐组主潜变量熵上下文、I 帧参考合成，以及 P 帧参考适配、时序先验、尺度、均值、熵索引、掩码、分组与参考合成。只消费已提交参考且不反馈到预测链的显示重建、颜色转换与感知增强适合保留浮点。规范链版本、CDF 和合法前缀仍需端到端验证。

@@ -1,0 +1,32 @@
+{
+  "cohort": "train",
+  "video": "DAVIS2017:car-turn",
+  "source_sha256": "476af009578a854e2868383698d62767744f3e30d77766de21837e9e36213320",
+  "input_sha256": "ea3ac51a4b7df3c4bc1f9777f3a6225ad596cc665f8cabf00032a6f70105ca91",
+  "trace_sha256": "f87ce2789db2f8cce6e9df93a471b21cff4bae18d43b1cca292ea89a45f2e86e",
+  "tensor_keys": {
+    "input": "000_operator_005_conv1x1_bias_wsilu.input",
+    "weight": "000_operator_006_conv1x1_bias_wsilu.weight",
+    "bias": "000_operator_007_conv1x1_bias_wsilu.bias",
+    "output": "000_operator_008_conv1x1_bias_wsilu.output"
+  },
+  "spec": {
+    "input_bits": 13,
+    "weight_bits": 15,
+    "activation_bits": 13
+  },
+  "activation_lut_sha256": "dddc859491a7ad82bad38e0403ffa14a08c1baeface3ad4532f99e3eed920601",
+  "rounding": "signed nearest even",
+  "accumulation": "bounded int32 limb products, int64 combination and bias",
+  "saturation": [
+    -32768,
+    32767
+  ],
+  "byte_order": "little",
+  "lut_decimal_precision": 50,
+  "calibrated_abs_max": {
+    "input": 2.52734375,
+    "weight": 0.78759765625,
+    "preactivation": 3.4654235265916213
+  }
+}

@@ -1,0 +1,158 @@
+{
+  "status": "PASS",
+  "gpu": "NVIDIA H100 PCIe",
+  "sm": [
+    9,
+    0
+  ],
+  "spec_sha256": "7e0c33f430c802a9ce0c7977e62ffcd83032d3b2fb4df5962df302acafb0a118",
+  "result_sha256": "690ec14de891198808475997dbeb6c844c06823f50f5591e16d4fcc72b4d23ef",
+  "elements": 261120,
+  "check_cpu_vs_cuda": {
+    "comparable": true,
+    "elements": 261120,
+    "mismatched_elements": 0,
+    "mismatch_rate": 0.0,
+    "integer_mismatches": 0,
+    "first_mismatch": null,
+    "nonfinite_elements": 0,
+    "max_abs_error": 0.0,
+    "mean_abs_error": 0.0
+  },
+  "single_sample_cuda_ms": 1.2127449735999107,
+  "fixed_point_vs_cpu_float64": {
+    "comparable": true,
+    "elements": 261120,
+    "mismatched_elements": 261073,
+    "mismatch_rate": 0.999820006127451,
+    "integer_mismatches": null,
+    "first_mismatch": [
+      0,
+      0
+    ],
+    "nonfinite_elements": 0,
+    "max_abs_error": 0.0003082752227783203,
+    "mean_abs_error": 4.3630420440293855e-05
+  },
+  "unfused_float_controls": [
+    {
+      "dtype": "torch.float32",
+      "tf32": false,
+      "cudnn": true,
+      "cudnn_deterministic": true,
+      "sha256": "63f57cc9fc65a176b3f6f0469e061858669d70b75d06104ff14da4fd282ddef5",
+      "error_vs_cpu_float64": {
+        "comparable": true,
+        "elements": 261120,
+        "mismatched_elements": 190021,
+        "mismatch_rate": 0.7277152267156862,
+        "integer_mismatches": null,
+        "first_mismatch": [
+          0,
+          0
+        ],
+        "nonfinite_elements": 0,
+        "max_abs_error": 1.1920928955078125e-06,
+        "mean_abs_error": 3.357444263413767e-08
+      }
+    },
+    {
+      "dtype": "torch.float32",
+      "tf32": true,
+      "cudnn": true,
+      "cudnn_deterministic": true,
+      "sha256": "283528ba08c167fdb126fe80a8ce962392eb1744f9b9bc479586b4a571e9396d",
+      "error_vs_cpu_float64": {
+        "comparable": true,
+        "elements": 261120,
+        "mismatched_elements": 217523,
+        "mismatch_rate": 0.8330384497549019,
+        "integer_mismatches": null,
+        "first_mismatch": [
+          0,
+          0
+        ],
+        "nonfinite_elements": 0,
+        "max_abs_error": 1.430511474609375e-06,
+        "mean_abs_error": 5.933450765443939e-08
+      }
+    },
+    {
+      "dtype": "torch.float32",
+      "tf32": false,
+      "cudnn": false,
+      "cudnn_deterministic": false,
+      "sha256": "63f57cc9fc65a176b3f6f0469e061858669d70b75d06104ff14da4fd282ddef5",
+      "error_vs_cpu_float64": {
+        "comparable": true,
+        "elements": 261120,
+        "mismatched_elements": 190021,
+        "mismatch_rate": 0.7277152267156862,
+        "integer_mismatches": null,
+        "first_mismatch": [
+          0,
+          0
+        ],
+        "nonfinite_elements": 0,
+        "max_abs_error": 1.1920928955078125e-06,
+        "mean_abs_error": 3.357444263413767e-08
+      }
+    },
+    {
+      "dtype": "torch.float16",
+      "tf32": false,
+      "cudnn": true,
+      "cudnn_deterministic": true,
+      "sha256": "922da005e1058811b8155746b456dec55d6ddb1d84fc46e2356a3e3e98df9128",
+      "error_vs_cpu_float64": {
+        "comparable": true,
+        "elements": 261120,
+        "mismatched_elements": 261101,
+        "mismatch_rate": 0.9999272365196078,
+        "integer_mismatches": null,
+        "first_mismatch": [
+          0,
+          0
+        ],
+        "nonfinite_elements": 0,
+        "max_abs_error": 0.002712726593017578,
+        "mean_abs_error": 0.00010987084720981508
+      }
+    },
+    {
+      "dtype": "torch.bfloat16",
+      "tf32": false,
+      "cudnn": true,
+      "cudnn_deterministic": true,
+      "sha256": "f978be2c496b91cacb9569a18521e3e55b805d6ef2774761096519a4a1cc7284",
+      "error_vs_cpu_float64": {
+        "comparable": true,
+        "elements": 261120,
+        "mismatched_elements": 261116,
+        "mismatch_rate": 0.999984681372549,
+        "integer_mismatches": null,
+        "first_mismatch": [
+          0,
+          0
+        ],
+        "nonfinite_elements": 0,
+        "max_abs_error": 0.016901016235351562,
+        "mean_abs_error": 0.0010693215145611773
+      }
+    }
+  ],
+  "h100_fused_vs_cpu_float64": {
+    "comparable": true,
+    "elements": 261120,
+    "mismatched_elements": 261097,
+    "mismatch_rate": 0.9999119178921568,
+    "integer_mismatches": null,
+    "first_mismatch": [
+      0,
+      0
+    ],
+    "nonfinite_elements": 0,
+    "max_abs_error": 0.0028753280639648438,
+    "mean_abs_error": 9.76104213854636e-05
+  }
+}
