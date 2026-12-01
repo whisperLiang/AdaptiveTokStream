@@ -1,4 +1,5 @@
 from dataclasses import replace
+from pathlib import Path
 
 from adaptivetokstream.asset import cache_key
 from adaptivetokstream.backends.registry import BackendConfig
@@ -39,6 +40,7 @@ def test_replay_only_resumes_a_complete_matching_result(tmp_path, prepared, fake
 
 
 def test_warm_live_uses_two_train_units_and_clears_the_reference_chain(prepared, fake_backend, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from scripts.replay_batch import warm_live
 
     backend = fake_backend(8)
