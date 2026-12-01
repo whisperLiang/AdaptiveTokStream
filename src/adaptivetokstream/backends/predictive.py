@@ -1,10 +1,53 @@
 """The frame timeline shared by the two DCVC-derived model families."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from .contracts import CodecCapabilities, FrameBatch, ReferenceDependency
+from .upstream import activate, native_extensions
+
+
+class PredictiveRuntime:
+    """Load one pinned predictive extension family per interpreter."""
+
+    def __init__(self, family: str, device: str):
+        import torch
+
+        self.torch = torch
+        self.device = torch.device(device)
+        if self.device.type != "cuda" or not torch.cuda.is_available():
+            raise ValueError(f"{family} predictive codecs require CUDA")
+        self.root = activate(family)
+        self.extensions = native_extensions(family)
+
+    def load_networks(self, factory: Any, weights: Path, mode: str, skip: float) -> Any:
+        with self.torch.cuda.device(self.device):
+            return factory(weights, mode, skip)
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeSettings:
+    threads: int
+    matmul_tf32: bool
+    cudnn_tf32: bool
+    cudnn_deterministic: bool
+    cudnn_benchmark: bool
+
+    @classmethod
+    def current(cls, torch: Any) -> "RuntimeSettings":
+        cudnn = torch.backends.cudnn
+        return cls(torch.get_num_threads(), torch.backends.cuda.matmul.allow_tf32,
+                   cudnn.allow_tf32, cudnn.deterministic, cudnn.benchmark)
+
+    def apply(self, torch: Any) -> None:
+        torch.set_num_threads(self.threads)
+        torch.backends.cuda.matmul.allow_tf32 = self.matmul_tf32
+        cudnn = torch.backends.cudnn
+        cudnn.allow_tf32 = self.cudnn_tf32
+        cudnn.deterministic = self.cudnn_deterministic
+        cudnn.benchmark = self.cudnn_benchmark
 
 
 def weight_directory(checkpoint: Path, video_file: str) -> Path:
@@ -75,3 +118,10 @@ class CudaLane:
                 yield
         finally:
             caller.wait_stream(self.stream)
+
+    def output(self, rgb: Any, host_output: Any) -> Any:
+        if host_output is None:
+            return rgb
+        self.torch.from_numpy(host_output).copy_(rgb.contiguous(), non_blocking=True)
+        self.stream.synchronize()
+        return None

@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from numpy.typing import NDArray
+
 from .contracts import (
     CodecCapabilities,
     CodecIdentity,
@@ -14,26 +16,20 @@ from .contracts import (
     EncodedUnit,
     FrameBatch,
     PrefixPoint,
+    UnitDecoder,
     UnitDescriptor,
     make_unit,
 )
-from .predictive import CudaLane, PredictiveTimeline, weight_directory
-from .upstream import ORDERED, activate, native_extensions, read_json, upstream_import, verify_hash
+from .predictive import CudaLane, PredictiveRuntime, PredictiveTimeline, weight_directory
+from .upstream import ORDERED, read_json, upstream_import, verify_hash
 
 
-class PHTTokBackend:
+class PHTTokBackend(PredictiveRuntime):
     def __init__(self, name: str, variant: str, capabilities: CodecCapabilities,
                  checkpoint: Path, device: str):
-        import torch
-
-        root = activate("ordered")
-        self.extensions = native_extensions("ordered")
-        self.torch = torch
+        super().__init__("ordered", device)
         self.name = name
         self.mode_name = name.removeprefix("pht_")
-        self.device = torch.device(device)
-        if self.device.type != "cuda" or not torch.cuda.is_available():
-            raise ValueError("Ordered PHT requires CUDA")
         self.capabilities = capabilities
         api = upstream_import("pht_tok.api")
         self.color = upstream_import("third_party.DCVC.src.utils.transforms")
@@ -42,7 +38,7 @@ class PHTTokBackend:
         self.networks = upstream_import("baselines.dcvc_uf.native").NativeNetworks
         self.to_yuv = api.centered_yuv
         self.mode = api.PHTTok._mode(self.mode_name, capabilities.layers)
-        manifest = read_json(root / "results/pht_tok/ordered/checkpoint_manifest.json")
+        manifest = read_json(self.root / "results/pht_tok/ordered/checkpoint_manifest.json")
         video = f"cvpr2026_video_{self.mode_name}.pth.tar"
         self.weights = weight_directory(checkpoint, video)
         lock = manifest["bundles"][variant]["files"]
@@ -56,14 +52,21 @@ class PHTTokBackend:
         self.identity = CodecIdentity(name, variant, ORDERED, hashes, profile)
 
     def _peer(self, kind: Any) -> Any:
+        networks = self.load_networks(self.networks, self.weights, self.mode_name, self.skip)
         with self.torch.cuda.device(self.device):
-            networks = self.networks(self.weights, self.mode_name, self.skip)
             return kind(networks, self.native_id, backend=self.mode_name)
 
     def create_encoder(self) -> PHTEncoder:
         return PHTEncoder(self)
 
-    def create_decoder(self, *, isolated: bool = False) -> PHTDecoder:
+    def create_decoder(self, *, isolated: bool = False) -> UnitDecoder:
+        if isolated:
+            from .registry import BackendConfig
+            from .worker import IsolatedDecoder
+
+            config = BackendConfig(self.name, self.identity.variant, self.capabilities.layers,
+                                   self.capabilities.reference_stage, self.weights, str(self.device))
+            return IsolatedDecoder(config)
         return PHTDecoder(self)
 
 
@@ -122,7 +125,8 @@ class PHTDecoder:
         self.peer.check_header(header)
 
     def decode_fragment(self, descriptor: UnitDescriptor, offset: int, payload: bytes,
-                        stage: int, *, render: bool = True) -> DecodeResult:
+                        stage: int, *, render: bool = True,
+                        host_output: NDArray | None = None) -> DecodeResult:
         b = self.backend
         if descriptor.codec != b.identity or not stage or offset + len(payload) != descriptor.end_offset(stage):
             raise ValueError("Ordered decode requires a matching legal byte prefix")
@@ -134,10 +138,11 @@ class PHTDecoder:
             parsed = time.perf_counter()
             rgb = b.color.ycbcr2rgb(b.torch.cat(session.reconstruct()) + 0.5).float() if render else None
             self.lane.stream.synchronize()
-        completed = time.perf_counter()
-        return DecodeResult(descriptor.unit_id, stage, rgb, session.reference_committed,
-                            DecodeCost((completed - began) * 1000, (parsed - began) * 1000,
-                                       (completed - parsed) * 1000))
+            completed = time.perf_counter()
+            rgb = self.lane.output(rgb, host_output)
+        cost = DecodeCost((time.perf_counter() - began) * 1000, (parsed - began) * 1000,
+                          (completed - parsed) * 1000, native_ms=(completed - began) * 1000)
+        return DecodeResult(descriptor.unit_id, stage, rgb, session.reference_committed, cost)
 
     def _append(self, descriptor: UnitDescriptor, offset: int, payload: bytes) -> Any:
         if offset == 0:

@@ -12,6 +12,7 @@ import pytest
 from adaptivetokstream.backends.contracts import FrameBatch
 from adaptivetokstream.backends.registry import BackendConfig, build_backend
 from adaptivetokstream.backends.upstream import upstream_import
+from adaptivetokstream.backends.worker import IsolatedDecoder
 from adaptivetokstream.buffer import ProgressiveReceiver
 
 pytestmark = pytest.mark.model
@@ -108,6 +109,46 @@ def test_ordered_native_bytes_incremental_and_dynamic_reference(inputs, backend,
         rx.retire(d.unit_id)
         independent.retire(d.unit_id)
     archive(f"{backend}-{variant}-l{layers}", input_digest, records, b.identity)
+
+
+@pytest.mark.parametrize("name", ["pht_ld", "pht_hts"])
+def test_ordered_isolated_worker_matches_gpu_output_and_recovers(inputs, name):
+    if os.environ.get("ATS_TEST_FAMILY") != "ordered":
+        pytest.skip("run Ordered and official CUDA extensions in separate interpreters")
+    torch, rgb, pts, _ = inputs
+    backend = build_backend(BackendConfig(name, checkpoint=Path(os.environ["ATS_PREDICTIVE_WEIGHTS"]) / "a3"))
+    encoder = backend.create_encoder()
+    direct = backend.create_decoder()
+    worker = backend.create_decoder(isolated=True)
+    try:
+        assert isinstance(worker, IsolatedDecoder)
+        first, second = list(batches(rgb, pts, backend.capabilities.frames_per_unit))[:2]
+        intra = encoder.encode(first[0], qp=32, force_intra=True)
+        predict = encoder.encode(second[0], qp=48)
+        with pytest.raises(ValueError, match="requires a matching legal byte prefix"):
+            worker.decode_fragment(intra.descriptor, 0, intra.payload[:-1], 1)
+        for unit in (intra, predict):
+            d = unit.descriptor
+            rgb_gpu = direct.decode_fragment(d, 0, unit.payload, d.full_stage).frames
+            offset = 0
+            for stage in range(1, d.full_stage + 1):
+                stop = d.end_offset(stage)
+                visible = stage == d.full_stage
+                result = worker.decode_fragment(d, offset, unit.payload[offset:stop], stage, render=visible)
+                assert result.reference_committed == (stage >= d.reference_stage)
+                if result.reference_committed:
+                    assert worker.reference_digest() == direct.reference_digest()
+                assert (result.frames is None) == (not visible)
+                offset = stop
+            assert isinstance(result.frames, np.memmap)
+            assert result.cost.shared_output_bytes == result.frames.nbytes
+            assert torch.equal(rgb_gpu.cpu(), torch.from_numpy(result.frames))
+            worker.retire(d.unit_id)
+            direct.retire(d.unit_id)
+    finally:
+        worker.close()
+        direct.close()
+        encoder.close()
 
 
 @pytest.mark.parametrize("name", ["native_ld", "native_hts"])

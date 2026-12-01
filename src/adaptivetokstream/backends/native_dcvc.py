@@ -21,30 +21,23 @@ from .contracts import (
     UnitDescriptor,
     make_unit,
 )
-from .predictive import CudaLane, PredictiveTimeline, weight_directory
-from .upstream import MAIN, activate, native_extensions, read_json, upstream_import, verify_hash
+from .predictive import CudaLane, PredictiveRuntime, PredictiveTimeline, weight_directory
+from .upstream import MAIN, read_json, upstream_import, verify_hash
 
 
-class NativeDCVCBackend:
+class NativeDCVCBackend(PredictiveRuntime):
     def __init__(self, name: str, capabilities: CodecCapabilities, checkpoint: Path, device: str):
-        import torch
-
-        root = activate("native")
-        self.extensions = native_extensions("native")
-        self.torch = torch
+        super().__init__("native", device)
         self.mode = name.removeprefix("native_")
-        self.device = torch.device(device)
-        if self.device.type != "cuda" or not torch.cuda.is_available():
-            raise ValueError("official DCVC-UF requires CUDA")
         self.capabilities = capabilities
         self.native = upstream_import("baselines.dcvc_uf.native")
         self.nal_type = upstream_import("baselines.dcvc_uf.official").NativeNAL
         self.unit_type = upstream_import("baselines.dcvc_uf.units").Unit
-        lock = read_json(root / "configs/baselines/dcvc_uf.json")["weights"]
+        lock = read_json(self.root / "configs/baselines/dcvc_uf.json")["weights"]
         self.weights = weight_directory(checkpoint, lock[self.mode]["filename"])
         hashes = tuple(verify_hash(self.weights / lock[x]["filename"], lock[x]["sha256"])
                        for x in ("intra", self.mode))
-        spec = read_json(root / "configs/baselines/dcvc_profiles.json")["official"]
+        spec = read_json(self.root / "configs/baselines/dcvc_profiles.json")["official"]
         self.skip = spec["skip_threshold"]
         self.reset_interval = spec["reset_interval"]
         if spec["temporal_delay"][self.mode] != capabilities.frames_per_unit:
@@ -52,8 +45,7 @@ class NativeDCVCBackend:
         self.identity = CodecIdentity(name, "official", MAIN, hashes, f"dcvc-uf-nal-s{self.skip}")
 
     def networks(self) -> Any:
-        with self.torch.cuda.device(self.device):
-            return self.native.NativeNetworks(self.weights, self.mode, self.skip)
+        return self.load_networks(self.native.NativeNetworks, self.weights, self.mode, self.skip)
 
     def create_encoder(self) -> NativeEncoder:
         return NativeEncoder(self)
@@ -136,9 +128,7 @@ class NativeDecoder:
             rgb = b.native.restore_native_rgb(decoded, plan, info.height, info.width) if render else None
             self.lane.stream.synchronize()
             native_ms = (time.perf_counter() - began) * 1000
-            if host_output is not None:
-                b.torch.from_numpy(host_output).copy_(rgb)
-                rgb = None
+            rgb = self.lane.output(rgb, host_output)
         self.nal = nal
         return DecodeResult(descriptor.unit_id, stage, rgb, True,
                             DecodeCost((time.perf_counter() - began) * 1000, native_ms=native_ms))
