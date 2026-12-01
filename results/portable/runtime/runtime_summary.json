@@ -1,0 +1,726 @@
+{
+  "status": "DIAGNOSTIC",
+  "h100_exclusive": false,
+  "matched_native_available": false,
+  "scope": "same 32-frame Train workload, distinct official and A3 weights",
+  "measurements": [
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "native_hts",
+      "mode": "host",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 48.298666454598454,
+      "elapsed_ms": {
+        "p50": 163.84621600445826,
+        "p95": 164.44281000003684,
+        "p99": 164.50908680038992
+      },
+      "output_stage_ms": {
+        "p50": 121.44595599966124,
+        "p95": 121.50752039451618,
+        "p99": 121.51316007657442
+      },
+      "provenance_sha256": "6c691f05a126dcbc89703339bce87690236b37f8c57c0c249679dea6b773649f",
+      "input_sha256": "a68e564334296ff8464f5ab36f1c27b4d3bd2e88001d2a317ca25903e364013c"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "native_hts",
+      "mode": "worker",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 47.67502830158618,
+      "elapsed_ms": {
+        "p50": 165.8948159965803,
+        "p95": 166.65299700107425,
+        "p99": 166.65506260003895
+      },
+      "output_stage_ms": {
+        "p50": 123.50071199762169,
+        "p95": 123.65609940316062,
+        "p99": 123.69444628187921
+      },
+      "provenance_sha256": "1e2bca5d9e09e2103fd8743287b8657f63bb3e39328a5506087bda33da021238",
+      "input_sha256": "a68e564334296ff8464f5ab36f1c27b4d3bd2e88001d2a317ca25903e364013c"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "native_hts",
+      "mode": "gpu",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 170.89747515336222,
+      "elapsed_ms": {
+        "p50": 45.083981996867806,
+        "p95": 45.33674500125926,
+        "p99": 45.33895940228831
+      },
+      "output_stage_ms": {
+        "p50": 0.021402993297670037,
+        "p95": 0.039452400233130895,
+        "p99": 0.04516568238614127
+      },
+      "provenance_sha256": "2a40f713dec9ca636247a47aaa71297efbfdc52a0186062cc88a65feb403ac07",
+      "input_sha256": "a68e564334296ff8464f5ab36f1c27b4d3bd2e88001d2a317ca25903e364013c"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "native_hts",
+      "mode": "core",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 196.53527732078805,
+      "elapsed_ms": {
+        "p50": 38.963931998296175,
+        "p95": 39.410785399377346,
+        "p99": 39.43645387887955
+      },
+      "output_stage_ms": {
+        "p50": 0.023025000700727105,
+        "p95": 0.025671994080767035,
+        "p99": 0.026663992321118712
+      },
+      "provenance_sha256": "f036671066edc84e30f7a08ccb4f4244ab4b4221d9bb8ece6fd22d50e557a92a",
+      "input_sha256": "a68e564334296ff8464f5ab36f1c27b4d3bd2e88001d2a317ca25903e364013c"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "pht_hts",
+      "mode": "host",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 41.97925522798444,
+      "elapsed_ms": {
+        "p50": 187.81778999982635,
+        "p95": 188.69758959772298,
+        "p99": 188.84913391812006
+      },
+      "output_stage_ms": {
+        "p50": 121.44194899883587,
+        "p95": 121.46585860027699,
+        "p99": 121.4675741220708
+      },
+      "provenance_sha256": "0ca74981a85ed57ce1f354b88fd04327c509fa6e50263e972b6dfa38f30080fc",
+      "input_sha256": "d4a9c77e1911c8e5da873fd1cea16d23dfd99fb1981c6e36152c71e44a14495b"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "pht_hts",
+      "mode": "worker",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 41.36523693625658,
+      "elapsed_ms": {
+        "p50": 190.80924699665047,
+        "p95": 191.07032460160553,
+        "p99": 191.1091153230518
+      },
+      "output_stage_ms": {
+        "p50": 123.52144799660891,
+        "p95": 123.57917299523251,
+        "p99": 123.58186579571338
+      },
+      "provenance_sha256": "211803430335d629040a41572ffda4d50dbf9104ea78c59c2f452186582b9133",
+      "input_sha256": "d4a9c77e1911c8e5da873fd1cea16d23dfd99fb1981c6e36152c71e44a14495b"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "pht_hts",
+      "mode": "gpu",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 113.1922354838536,
+      "elapsed_ms": {
+        "p50": 68.12186400202336,
+        "p95": 68.66945139772724,
+        "p99": 68.68533907632809
+      },
+      "output_stage_ms": {
+        "p50": 0.02710999979171902,
+        "p95": 0.054179196013137684,
+        "p99": 0.06591263809241354
+      },
+      "provenance_sha256": "705a615b2756a15a06d324ecff1fbeaab90ddde3b4e7f90626bfe77d96703d32",
+      "input_sha256": "d4a9c77e1911c8e5da873fd1cea16d23dfd99fb1981c6e36152c71e44a14495b"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "pht_hts",
+      "mode": "core",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 229.2650937956507,
+      "elapsed_ms": {
+        "p50": 33.287564998317976,
+        "p95": 34.3928168003913,
+        "p99": 34.60372496047057
+      },
+      "output_stage_ms": {
+        "p50": 0.02826999843819067,
+        "p95": 0.03462240129010752,
+        "p99": 0.03655648120911792
+      },
+      "provenance_sha256": "7e6e3f1d1403e7c78beddccca71783bf12271935258712460b22b07390f6c081",
+      "input_sha256": "d4a9c77e1911c8e5da873fd1cea16d23dfd99fb1981c6e36152c71e44a14495b"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "native_ld",
+      "mode": "host",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 46.20552589650944,
+      "elapsed_ms": {
+        "p50": 21.634497999912128,
+        "p95": 21.66608660190832,
+        "p99": 21.788746600359445
+      },
+      "output_stage_ms": {
+        "p50": 15.225311497488292,
+        "p95": 15.254904151152004,
+        "p99": 15.260170673282119
+      },
+      "provenance_sha256": "3bd0c54e602b92870af1efdda9fa0bc207b3d1fefe84e1244b284475d83397e4",
+      "input_sha256": "9d4db046cd6e3218ef4d861e168244cbb92720b541088fdd5e72cff4ac14893f"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "native_ld",
+      "mode": "worker",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 44.10912312236066,
+      "elapsed_ms": {
+        "p50": 22.39426099913544,
+        "p95": 22.618907851574477,
+        "p99": 25.448790912414538
+      },
+      "output_stage_ms": {
+        "p50": 15.956285002175719,
+        "p95": 16.12280995650508,
+        "p99": 19.0046535807778
+      },
+      "provenance_sha256": "e4926bcd4b3b003d64f5eb3880d32177e29bad0e489ded429da9e572ff40f9a3",
+      "input_sha256": "9d4db046cd6e3218ef4d861e168244cbb92720b541088fdd5e72cff4ac14893f"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "native_ld",
+      "mode": "gpu",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 150.3798987190009,
+      "elapsed_ms": {
+        "p50": 6.639894501859089,
+        "p95": 6.765485948562855,
+        "p99": 6.80957577234949
+      },
+      "output_stage_ms": {
+        "p50": 0.022353004169417545,
+        "p95": 0.02367830566072371,
+        "p99": 0.024804929053061642
+      },
+      "provenance_sha256": "39963e32c8e16267ada6b63fd8518711686a1bbb574b13afcda4289e9594bafb",
+      "input_sha256": "9d4db046cd6e3218ef4d861e168244cbb92720b541088fdd5e72cff4ac14893f"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "native_ld",
+      "mode": "core",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 172.01845087018333,
+      "elapsed_ms": {
+        "p50": 5.807927002024371,
+        "p95": 5.89847159862984,
+        "p99": 5.959720386745175
+      },
+      "output_stage_ms": {
+        "p50": 0.00992549757938832,
+        "p95": 0.02592754681245424,
+        "p99": 0.0285616658948129
+      },
+      "provenance_sha256": "98f3338dc8ee622b6b90a8c7c2ad3d27b8ec756480b4793a80c4b95a64c0308a",
+      "input_sha256": "9d4db046cd6e3218ef4d861e168244cbb92720b541088fdd5e72cff4ac14893f"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "pht_ld",
+      "mode": "host",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 33.89853107538802,
+      "elapsed_ms": {
+        "p50": 29.380490002949955,
+        "p95": 30.64829790237127,
+        "p99": 32.235274502018
+      },
+      "output_stage_ms": {
+        "p50": 15.2274864994979,
+        "p95": 15.261702945281286,
+        "p99": 15.289797231307602
+      },
+      "provenance_sha256": "5bc3dbd59e8606a3480163ed2068653bb4807696128ab5e98eb25cc58cee8d5c",
+      "input_sha256": "6e0acf40ef265bcd250cb0174736c562f275e90d698973c2713590bbf8eb19b8"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "pht_ld",
+      "mode": "worker",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 32.13118247317353,
+      "elapsed_ms": {
+        "p50": 31.00796600119793,
+        "p95": 32.04612445078965,
+        "p99": 33.882332381544984
+      },
+      "output_stage_ms": {
+        "p50": 15.958828000293579,
+        "p95": 16.079415196873015,
+        "p99": 16.148377584613627
+      },
+      "provenance_sha256": "70ad17a3854ffb3a6a03d80d5837f045aa7668ac0f7bc11e381a41ac88aeafa3",
+      "input_sha256": "6e0acf40ef265bcd250cb0174736c562f275e90d698973c2713590bbf8eb19b8"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "pht_ld",
+      "mode": "gpu",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 70.94702793516664,
+      "elapsed_ms": {
+        "p50": 14.005798500875244,
+        "p95": 14.763808353018248,
+        "p99": 16.09441052620241
+      },
+      "output_stage_ms": {
+        "p50": 0.02039349783444777,
+        "p95": 0.02428980078548193,
+        "p99": 0.03525428583088796
+      },
+      "provenance_sha256": "e57d3473d338105bcb490d46688fe5a16a2a859328f2c709ae2450d0444617b7",
+      "input_sha256": "6e0acf40ef265bcd250cb0174736c562f275e90d698973c2713590bbf8eb19b8"
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "backend": "pht_ld",
+      "mode": "core",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 90.63014085656143,
+      "elapsed_ms": {
+        "p50": 10.876607502723346,
+        "p95": 12.168253801064566,
+        "p99": 13.876346948891296
+      },
+      "output_stage_ms": {
+        "p50": 0.018475002434570342,
+        "p95": 0.022369402722688392,
+        "p99": 0.024357193397008807
+      },
+      "provenance_sha256": "1777552f2633834422d2ba408be951a643475ecded51f2fa9a00ac9077d71ef6",
+      "input_sha256": "6e0acf40ef265bcd250cb0174736c562f275e90d698973c2713590bbf8eb19b8"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "pht_hts",
+      "mode": "core",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 229.45432928471493,
+      "elapsed_ms": {
+        "p50": 33.83587405551225,
+        "p95": 34.89040257409215,
+        "p99": 34.94446529075503
+      },
+      "output_stage_ms": {
+        "p50": 0.05647598300129175,
+        "p95": 0.07230837363749743,
+        "p99": 0.07448886055499315
+      },
+      "provenance_sha256": "fdddd8ff0191fd88499dfe0e640e4af3526020263583fcf6fdfabbade74de1d0",
+      "input_sha256": "378373b65d29ae890c8a2762c8e901adbd4f5c5ae7307866f4256edb9073a842"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "pht_hts",
+      "mode": "gpu",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 125.07556901129344,
+      "elapsed_ms": {
+        "p50": 62.72706598974764,
+        "p95": 65.4282633215189,
+        "p99": 65.44464059174061
+      },
+      "output_stage_ms": {
+        "p50": 0.07260008715093136,
+        "p95": 0.09430935606360435,
+        "p99": 0.09830107912421227
+      },
+      "provenance_sha256": "a28a1eb46ff7f757586df92d9c3a804ce39e9bd4ee546e1a5c48c00c4f57481d",
+      "input_sha256": "378373b65d29ae890c8a2762c8e901adbd4f5c5ae7307866f4256edb9073a842"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "pht_hts",
+      "mode": "host",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 52.946145696763985,
+      "elapsed_ms": {
+        "p50": 145.76282200869173,
+        "p95": 171.4551493525505,
+        "p99": 172.092547416687
+      },
+      "output_stage_ms": {
+        "p50": 80.85977204609662,
+        "p95": 111.82769178412855,
+        "p99": 113.75591191463172
+      },
+      "provenance_sha256": "7f865b1fa84bcb80fc82ba18c7fbd103a860e7579db5a91daa9f93c68d26aaa5",
+      "input_sha256": "378373b65d29ae890c8a2762c8e901adbd4f5c5ae7307866f4256edb9073a842"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "pht_hts",
+      "mode": "worker",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 33.44960949077356,
+      "elapsed_ms": {
+        "p50": 226.877917884849,
+        "p95": 252.46364162303507,
+        "p99": 254.20233794488013
+      },
+      "output_stage_ms": {
+        "p50": 163.26268401462585,
+        "p95": 191.88565106596798,
+        "p99": 192.82078546937555
+      },
+      "provenance_sha256": "508d2cbcdabd8f1b717f34048ed24297d4ad601ca5a4a0798aedfcd445e10f66",
+      "input_sha256": "378373b65d29ae890c8a2762c8e901adbd4f5c5ae7307866f4256edb9073a842"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "pht_ld",
+      "mode": "core",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 76.00050041603556,
+      "elapsed_ms": {
+        "p50": 13.7527110055089,
+        "p95": 15.85845013614744,
+        "p99": 16.127859182888642
+      },
+      "output_stage_ms": {
+        "p50": 0.04688947228714824,
+        "p95": 0.06444102618843317,
+        "p99": 0.10472424793988463
+      },
+      "provenance_sha256": "8e6cdcffdae2654fa2197fb305761a1bcbbdbabfd84f351dba4a45d787baff1b",
+      "input_sha256": "49aa6c78e7bc98a2a325f63ecce110a072a778a76939644220ad2ab635b8fe93"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "pht_ld",
+      "mode": "gpu",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 60.40300575383428,
+      "elapsed_ms": {
+        "p50": 17.296772450208664,
+        "p95": 19.377284782240167,
+        "p99": 19.72671231487766
+      },
+      "output_stage_ms": {
+        "p50": 0.05718250758945942,
+        "p95": 0.0620081031229347,
+        "p99": 0.06394994212314487
+      },
+      "provenance_sha256": "463e3906698ef969bc7e04d6638e2af7da6ec4d96bf5bded2b9176875d1c2142",
+      "input_sha256": "49aa6c78e7bc98a2a325f63ecce110a072a778a76939644220ad2ab635b8fe93"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "pht_ld",
+      "mode": "worker",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 23.29459984693739,
+      "elapsed_ms": {
+        "p50": 40.90865299804136,
+        "p95": 44.53733658301644,
+        "p99": 121.33861423237248
+      },
+      "output_stage_ms": {
+        "p50": 23.076776473317295,
+        "p95": 24.42714783246629,
+        "p99": 104.23331232275812
+      },
+      "provenance_sha256": "00a8d8ce89a68dd008986e1121dce38c2a91691afae45d60604807ae44cf87a2",
+      "input_sha256": "49aa6c78e7bc98a2a325f63ecce110a072a778a76939644220ad2ab635b8fe93"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "native_hts",
+      "mode": "core",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 220.04552282355058,
+      "elapsed_ms": {
+        "p50": 35.169295966625214,
+        "p95": 36.02351318113506,
+        "p99": 36.036780988797545
+      },
+      "output_stage_ms": {
+        "p50": 0.02616504207253456,
+        "p95": 0.04967576824128627,
+        "p99": 0.055076731368899345
+      },
+      "provenance_sha256": "72bee85e031b94267fc1188716b7d7a40a513f6dfd9f25cd5e89074010d819fc",
+      "input_sha256": "274d80ddb834fb2f54c51390b2f474d33e7ad24093ecaca6b253af4e04048be3"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "native_hts",
+      "mode": "gpu",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 189.6214935838417,
+      "elapsed_ms": {
+        "p50": 40.331876021809876,
+        "p95": 40.78194715548307,
+        "p99": 40.81971418578178
+      },
+      "output_stage_ms": {
+        "p50": 0.04847894888371229,
+        "p95": 0.09519883897155522,
+        "p99": 0.1101997634395957
+      },
+      "provenance_sha256": "72bee85e031b94267fc1188716b7d7a40a513f6dfd9f25cd5e89074010d819fc",
+      "input_sha256": "274d80ddb834fb2f54c51390b2f474d33e7ad24093ecaca6b253af4e04048be3"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "native_hts",
+      "mode": "host",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 80.32991041718292,
+      "elapsed_ms": {
+        "p50": 94.93993106298149,
+        "p95": 102.4649174651131,
+        "p99": 102.58744673337787
+      },
+      "output_stage_ms": {
+        "p50": 61.72408803831786,
+        "p95": 62.108815857209265,
+        "p99": 62.14461843017489
+      },
+      "provenance_sha256": "72bee85e031b94267fc1188716b7d7a40a513f6dfd9f25cd5e89074010d819fc",
+      "input_sha256": "274d80ddb834fb2f54c51390b2f474d33e7ad24093ecaca6b253af4e04048be3"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "native_hts",
+      "mode": "worker",
+      "steady_samples": 9,
+      "frames": 69,
+      "fps": 39.664417983027164,
+      "elapsed_ms": {
+        "p50": 199.85345099121332,
+        "p95": 203.88041944243014,
+        "p99": 204.07289274968207
+      },
+      "output_stage_ms": {
+        "p50": 160.7699920423329,
+        "p95": 164.09511200618,
+        "p99": 164.12427357863635
+      },
+      "provenance_sha256": "72bee85e031b94267fc1188716b7d7a40a513f6dfd9f25cd5e89074010d819fc",
+      "input_sha256": "274d80ddb834fb2f54c51390b2f474d33e7ad24093ecaca6b253af4e04048be3"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "native_ld",
+      "mode": "core",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 149.45599971599316,
+      "elapsed_ms": {
+        "p50": 7.0908055058680475,
+        "p95": 7.12384843500331,
+        "p99": 7.1976172958966345
+      },
+      "output_stage_ms": {
+        "p50": 0.01531100133433938,
+        "p95": 0.023333990247920156,
+        "p99": 0.027002833085134622
+      },
+      "provenance_sha256": "a9f83c89b0128de0f26bd5edaa40c1b0fe5be80bf1ff700beb2d1947bf865662",
+      "input_sha256": "24ed2a8fd622dee8ae8408be10d04d65d9720400e4f008d0f9ee748d58a4307a"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "native_ld",
+      "mode": "gpu",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 138.96649639855337,
+      "elapsed_ms": {
+        "p50": 7.335106958635151,
+        "p95": 7.367522042477503,
+        "p99": 7.370848334394395
+      },
+      "output_stage_ms": {
+        "p50": 0.023123458959162235,
+        "p95": 0.03193008014932274,
+        "p99": 0.03674568608403206
+      },
+      "provenance_sha256": "a9f83c89b0128de0f26bd5edaa40c1b0fe5be80bf1ff700beb2d1947bf865662",
+      "input_sha256": "24ed2a8fd622dee8ae8408be10d04d65d9720400e4f008d0f9ee748d58a4307a"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "native_ld",
+      "mode": "host",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 113.7741011019404,
+      "elapsed_ms": {
+        "p50": 8.951360010541975,
+        "p95": 9.468716941773891,
+        "p99": 10.91884926659986
+      },
+      "output_stage_ms": {
+        "p50": 2.2487674141302705,
+        "p95": 2.363297576084733,
+        "p99": 3.261980528477575
+      },
+      "provenance_sha256": "a9f83c89b0128de0f26bd5edaa40c1b0fe5be80bf1ff700beb2d1947bf865662",
+      "input_sha256": "24ed2a8fd622dee8ae8408be10d04d65d9720400e4f008d0f9ee748d58a4307a"
+    },
+    {
+      "gpu": "NVIDIA H100 PCIe",
+      "backend": "native_ld",
+      "mode": "worker",
+      "steady_samples": 90,
+      "frames": 90,
+      "fps": 35.155774972838124,
+      "elapsed_ms": {
+        "p50": 28.340396005660295,
+        "p95": 30.890530085889623,
+        "p99": 31.512821364449337
+      },
+      "output_stage_ms": {
+        "p50": 22.29374705348164,
+        "p95": 23.590905783930793,
+        "p99": 24.01252935640514
+      },
+      "provenance_sha256": "a9f83c89b0128de0f26bd5edaa40c1b0fe5be80bf1ff700beb2d1947bf865662",
+      "input_sha256": "24ed2a8fd622dee8ae8408be10d04d65d9720400e4f008d0f9ee748d58a4307a"
+    }
+  ],
+  "a6000_pairs": [
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "method": "ld",
+      "mode": "core",
+      "native_fps": 172.01845087018333,
+      "pht_fps": 90.63014085656143,
+      "native_elapsed_p50_ms": 5.807927002024371,
+      "pht_elapsed_p50_ms": 10.876607502723346,
+      "native_output_p50_ms": 0.00992549757938832,
+      "pht_output_p50_ms": 0.018475002434570342,
+      "output_cost_delta_pct": 86.13678847634058
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "method": "ld",
+      "mode": "gpu",
+      "native_fps": 150.3798987190009,
+      "pht_fps": 70.94702793516664,
+      "native_elapsed_p50_ms": 6.639894501859089,
+      "pht_elapsed_p50_ms": 14.005798500875244,
+      "native_output_p50_ms": 0.022353004169417545,
+      "pht_output_p50_ms": 0.02039349783444777,
+      "output_cost_delta_pct": -8.766187847138196
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "method": "ld",
+      "mode": "host",
+      "native_fps": 46.20552589650944,
+      "pht_fps": 33.89853107538802,
+      "native_elapsed_p50_ms": 21.634497999912128,
+      "pht_elapsed_p50_ms": 29.380490002949955,
+      "native_output_p50_ms": 15.225311497488292,
+      "pht_output_p50_ms": 15.2274864994979,
+      "output_cost_delta_pct": 0.014285435210736885
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "method": "ld",
+      "mode": "worker",
+      "native_fps": 44.10912312236066,
+      "pht_fps": 32.13118247317353,
+      "native_elapsed_p50_ms": 22.39426099913544,
+      "pht_elapsed_p50_ms": 31.00796600119793,
+      "native_output_p50_ms": 15.956285002175719,
+      "pht_output_p50_ms": 15.958828000293579,
+      "output_cost_delta_pct": 0.01593728187678778
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "method": "hts",
+      "mode": "core",
+      "native_fps": 196.53527732078805,
+      "pht_fps": 229.2650937956507,
+      "native_elapsed_p50_ms": 38.963931998296175,
+      "pht_elapsed_p50_ms": 33.287564998317976,
+      "native_output_p50_ms": 0.023025000700727105,
+      "pht_output_p50_ms": 0.02826999843819067,
+      "output_cost_delta_pct": 22.779576885302475
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "method": "hts",
+      "mode": "gpu",
+      "native_fps": 170.89747515336222,
+      "pht_fps": 113.1922354838536,
+      "native_elapsed_p50_ms": 45.083981996867806,
+      "pht_elapsed_p50_ms": 68.12186400202336,
+      "native_output_p50_ms": 0.021402993297670037,
+      "pht_output_p50_ms": 0.02710999979171902,
+      "output_cost_delta_pct": 26.664524978710592
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "method": "hts",
+      "mode": "host",
+      "native_fps": 48.298666454598454,
+      "pht_fps": 41.97925522798444,
+      "native_elapsed_p50_ms": 163.84621600445826,
+      "pht_elapsed_p50_ms": 187.81778999982635,
+      "native_output_p50_ms": 121.44595599966124,
+      "pht_output_p50_ms": 121.44194899883587,
+      "output_cost_delta_pct": -0.0032994106657469047
+    },
+    {
+      "gpu": "NVIDIA RTX A6000",
+      "method": "hts",
+      "mode": "worker",
+      "native_fps": 47.67502830158618,
+      "pht_fps": 41.36523693625658,
+      "native_elapsed_p50_ms": 165.8948159965803,
+      "pht_elapsed_p50_ms": 190.80924699665047,
+      "native_output_p50_ms": 123.50071199762169,
+      "pht_output_p50_ms": 123.52144799660891,
+      "output_cost_delta_pct": 0.01679018578257807
+    }
+  ]
+}

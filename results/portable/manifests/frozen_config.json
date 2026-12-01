@@ -2,5 +2,6 @@
   "file": "../../../configs/experiments/portable.yaml",
   "sha256": "2c302780c6a3741aedc21d6f93b3540f1fe004b32b0159c5c3965d8b34a5eb7d",
   "formal_evaluation_runs": 0,
-  "numeric_qoe_scales_frozen": false
+  "numeric_qoe_scales_frozen": true,
+  "qoe_scale_sha256": "467c42b9b9290073aa044e58c6f4d688a901c91324f4edd64f1d738fec92a407"
 }

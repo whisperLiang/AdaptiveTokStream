@@ -42,7 +42,7 @@ def crossed_bootstrap(deltas: np.ndarray, *, samples: int = 10000, seed: int = 2
     return {"videos": v, "traces": t, "pairs": grid.size, "seeds_per_pair": deltas.shape[2],
             "mean": float(grid.mean()), "median": float(np.median(grid)), "std": float(grid.std(ddof=1)),
             "ci_95": np.percentile(sampled_means, [2.5, 97.5]).tolist(),
-            "paired_win_fraction": float(np.mean(grid > 0)), "worst_case": float(grid.min()),
+            "paired_win_fraction": float(np.mean(grid > 0)), "worst_case": float(np.min(grid)),
             "bootstrap_samples": samples, "seed": seed}
 
 

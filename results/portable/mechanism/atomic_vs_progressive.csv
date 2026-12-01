@@ -1,0 +1,5 @@
+backend,trace,frames,saved_display_frames,forward_application_bytes_each,reverse_application_bytes_each,delta_qoe,deadline_miss_progressive,deadline_miss_atomic,common_plan_sha256
+pht_hts,drop_recovery,32,0,135925,683,0.0,0.96875,0.96875,fb3fec70c6e5e44368aa3964631c37a5868aa048128c76db99672b1b6461ef77
+pht_hts,stable,32,0,124647,698,0.0,0.875,0.875,75a0cd4f7387c443ccb668fff0b2369809cbd24f254229b24f8bf49c1ee6b640
+pht_ld,drop_recovery,32,0,191864,1079,0.0,0.875,0.875,34689d08e37d4fa93a85d667c7b2ab5fb236b8aef23892b73d1612f556519d5b
+pht_ld,stable,32,0,190054,1261,0.0,0.875,0.875,201d93bab94c5279e18b26d0d5c0db07715165dba9e34cc83e74d833974d4d49

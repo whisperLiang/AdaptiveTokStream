@@ -8,11 +8,11 @@ from adaptivetokstream.playback import Playback
 from adaptivetokstream.protocol import Hello, ProgressivePacket
 
 
-def setup(backend, prepared, mode):
+def setup(backend, prepared, mode, sink=None):
     hello = Hello(9, backend.identity, backend.capabilities, 16, 12, Fraction(30),
                   prepared.pts_us[:3], mode, 100)
     rx = ProgressiveReceiver(backend.create_decoder(), backend.identity, backend.capabilities)
-    play = Playback(hello, rx)
+    play = Playback(hello, rx, sink)
     return play, backend.create_encoder()
 
 
@@ -42,7 +42,8 @@ def test_late_enhancement_cannot_revise_a_displayed_frame(prepared, fake_backend
 
 
 def test_first_missing_frame_is_explicit_and_late_decode_satisfies_only_later_deadlines(prepared, fake_backend):
-    play, encoder = setup(fake_backend(2), prepared, "live")
+    displayed = []
+    play, encoder = setup(fake_backend(2), prepared, "live", lambda rgb, pts: displayed.append((rgb, pts)))
     unit = encoder.encode(prepared.batch(0, 2))
     play.begin_unit(unit.descriptor)
     play.receive(ProgressivePacket(9, 0, 0, unit.prefix(1)), 0.08)
@@ -53,6 +54,8 @@ def test_first_missing_frame_is_explicit_and_late_decode_satisfies_only_later_de
     play.advance(0.134)
     assert play.rows[1].stage == 1
     assert play.report()["frame_drops"] == 1
+    assert [pts for _, pts in displayed] == list(prepared.pts_us[:2])
+    assert not displayed[0][0].any() and displayed[1][0].any()
 
 
 def test_vod_stall_preserves_nominal_deadline_and_shifts_playback(prepared, fake_backend):

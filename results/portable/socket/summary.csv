@@ -1,0 +1,9 @@
+direction,backend,mode,network,status,wire_bytes,retransmission_bytes,forward_application_bytes,forward_application_bytes_difference,reverse_application_bytes,reverse_application_bytes_difference,decoded_frames,on_time_frames,receiver_source_reads,error,terminal_ledger
+h100-to-a6000,native_ld,VOD fixed,physical TCP; application pacing,PASS,,,238544,0,1566,0,32,32,0,,
+h100-to-a6000,native_hts,VOD fixed,physical TCP; application pacing,PASS,,,161766,0,713,0,32,32,0,,
+h100-to-a6000,pht_ld,VOD fixed,physical TCP; application pacing,FAIL,,,,,,,,,,invalid or truncated PHT rANS record,unavailable after receiver rejection
+h100-to-a6000,pht_hts,VOD fixed,physical TCP; application pacing,FAIL,,,,,,,,,,invalid or truncated PHT rANS record,unavailable after receiver rejection
+a6000-to-h100,native_ld,VOD fixed,physical TCP; application pacing,PASS,,,238714,0,1576,0,32,32,0,,
+a6000-to-h100,native_hts,VOD fixed,physical TCP; application pacing,PASS,,,161808,0,691,0,32,32,0,,
+a6000-to-h100,pht_ld,VOD fixed,physical TCP; application pacing,FAIL,,,,,,,,,,invalid or truncated PHT rANS record,unavailable after receiver rejection
+a6000-to-h100,pht_hts,VOD fixed,physical TCP; application pacing,FAIL,,,,,,,,,,invalid or truncated PHT rANS record,unavailable after receiver rejection
