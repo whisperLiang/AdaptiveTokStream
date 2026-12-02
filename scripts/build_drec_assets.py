@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ _SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
-from adaptivetokstream.backends.upstream import ROOT, sha256
+from adaptivetokstream.backends.upstream import ROOT, checkout, sha256
 from adaptivetokstream.drec.spec import DrecModelSpec, DrecSpec, save_drec_spec
 from adaptivetokstream.drec.tables import (
     INT16_MAX,
@@ -400,15 +401,23 @@ def _calibrate_video(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=ROOT / "artifacts/data/calibration")
-    parser.add_argument("--official-dir", type=Path, default=Path("/home/whisperliang/CP-AdapTok/checkpoints"))
-    parser.add_argument("--ordered-dir", type=Path, default=Path("/home/whisperliang/CP-AdapTok/.build/pht-tok/checkpoints"))
+    parser.add_argument(
+        "--official-dir",
+        type=Path,
+        default=Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", "/home/whisperliang/CP-AdapTok/checkpoints")),
+    )
+    parser.add_argument(
+        "--ordered-dir",
+        type=Path,
+        default=Path(os.environ.get("ATS_ORDERED_WEIGHTS", "/home/whisperliang/CP-AdapTok/.build/pht-tok/checkpoints")),
+    )
     parser.add_argument("--spec-out", type=Path, default=ROOT / "configs/drec_spec_v1.json")
     parser.add_argument("--tables-out", type=Path, default=ROOT / "artifacts/portable/assets/drec_tables_v1.npz")
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args()
 
     clips = [np.array(np.load(args.data_dir / name / "frames.npy", mmap_mode="r")[:17]) for name in TRAIN_CLIPS]
-    dcvc_root = ROOT / "third_party/CP-AdapTok-ordered"
+    dcvc_root = checkout("ordered")
     g_cdf, g_len = canonical_gaussian_cdf()
     wsilu = wsilu_lut_q2_13()
     scale_luts = {str(bits): scale_lut_u8(bits) for bits in range(MIN_BITS, MAX_BITS + 1)}

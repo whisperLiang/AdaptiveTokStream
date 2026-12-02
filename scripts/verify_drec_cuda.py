@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -300,6 +301,7 @@ def run_smoke(
     qp: int = 32,
     family: str = "native",
     fixed_qp: bool = False,
+    a4_ckpt: Path | None = None,
 ) -> dict[str, Any]:
     from adaptivetokstream.backends.registry import BackendConfig, build_backend
 
@@ -334,6 +336,13 @@ def run_smoke(
             ("pht_hts_a3_fp16", "pht_hts", "a3", a3_ckpt),
             ("pht_hts_a3_drec", "pht_hts", "a3-drec", a3_ckpt),
         ]
+        if a4_ckpt is not None and a4_ckpt.is_dir():
+            cases.extend([
+                ("native_ld_a4_drec", "native_ld", "a4-drec", a4_ckpt),
+                ("native_hts_a4_drec", "native_hts", "a4-drec", a4_ckpt),
+                ("pht_ld_a4_drec", "pht_ld", "a4-drec", a4_ckpt),
+                ("pht_hts_a4_drec", "pht_hts", "a4-drec", a4_ckpt),
+            ])
     for name, backend_name, variant, ckpt in cases:
         print(f"--- starting {name} ---", flush=True)
         cfg = BackendConfig(backend=backend_name, variant=variant, checkpoint=ckpt, device="cuda:0")
@@ -457,11 +466,21 @@ def main() -> int:
     parser.add_argument("--ops", action="store_true")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--prepared", type=Path, default=Path("artifacts/data/calibration/car-turn"))
-    parser.add_argument("--official-ckpt", type=Path, default=Path("/home/whisperliang/CP-AdapTok/checkpoints"))
+    default_ordered = Path(os.environ.get("ATS_ORDERED_WEIGHTS", "/home/whisperliang/CP-AdapTok/.build/pht-tok/checkpoints"))
+    parser.add_argument(
+        "--official-ckpt",
+        type=Path,
+        default=Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", "/home/whisperliang/CP-AdapTok/checkpoints")),
+    )
     parser.add_argument(
         "--a3-ckpt",
         type=Path,
-        default=Path("/home/whisperliang/CP-AdapTok-local-22b847b.a9RROSdM/.build/pht-tok/checkpoints/a3"),
+        default=Path(os.environ.get("ATS_A3_WEIGHTS", default_ordered / "a3")),
+    )
+    parser.add_argument(
+        "--a4-ckpt",
+        type=Path,
+        default=Path(os.environ["ATS_A4_WEIGHTS"]) if os.environ.get("ATS_A4_WEIGHTS") else None,
     )
     parser.add_argument("--qp", type=int, default=32)
     parser.add_argument("--family", choices=("native", "ordered"), default="native")
@@ -481,6 +500,7 @@ def main() -> int:
             qp=args.qp,
             family=args.family,
             fixed_qp=args.fixed_qp,
+            a4_ckpt=args.a4_ckpt,
         )
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)

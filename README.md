@@ -24,12 +24,12 @@ uv pip install --python .venv/bin/python -e '.[dev]'
 | 进程环境 | 固定依赖 | 推理配置 |
 | --- | --- | --- |
 | AdapTok | CP-AdapTok main `a1c1997c2117321d26ffbedcbe2d433d560904df` | Python 3.10，PyTorch 2.5.1+cu121，FP32 |
-| Ordered PHT | CP-AdapTok Ordered `73946752f8f8b6fe2c93a9954faa7140c1e3c458` | Python 3.12，PyTorch 2.9.1+cu130，dual CUDA 与 rANS，FP16 |
+| Ordered PHT | CP-AdapTok Ordered `cb7104dd50f457f0d6c19cf9fb2d83270fcdac62` | Python 3.12，PyTorch 2.9.1+cu130，dual CUDA 与 rANS，FP16 / DREC INT16 |
 | Native DCVC | CP-AdapTok main，DCVC `cbdae87a5445114cdc7f48816da63ea80bdeac40` | Python 3.12，PyTorch 2.9.1+cu130，official CUDA，FP16 |
 
 AdapTok 环境可用 [主分支锁文件](third_party/CP-AdapTok-main/baselines/adaptok/requirements-lock.txt) 安装依赖。固定 Hugging Face revision `c514b22615a140c06f4c9792e93cbef9e5c79f32` 的 `config.json` 与 `model.safetensors` 用 `scripts/fetch_weights.py` 下载，加载时会调用上游官方校验。Ordered L8/L16 复用训练完成的 A3/A4 目录，目录需包括官方 I 帧权重和对应 LD / HT-S 权重。Native 目录使用官方 I、LD、HT-S 权重。权重身份由加载时计算的 SHA256 校验。
 
-Ordered 和 Native 分别构建扩展。在临时工作目录按 [Ordered 构建脚本](third_party/CP-AdapTok-ordered/experiments/pht_tok/native/build.sh) 构建 `dual` 与 `official`，Ordered 另运行 `build_entropy.sh dual`。校验 CUTLASS `4370102f9dacab813282e1d67722fceb0b90a019`，CUDA 13.0 与 PyTorch C++11 ABI。将相应的 `site` 同时加入 `PYTHONPATH` 和 `ATS_EXTENSION_DIR`。同一解释器选择一个后端环境。
+Ordered 和 Native 分别构建扩展。在临时工作目录按 [Ordered 构建脚本](third_party/CP-AdapTok-ordered/native/build.sh) 构建 `dual` 与 `official`，Ordered 另运行 `build_entropy.sh dual`。校验 CUTLASS `4370102f9dacab813282e1d67722fceb0b90a019`，CUDA 13.0 与 PyTorch C++11 ABI。将相应的 `site` 同时加入 `PYTHONPATH` 和 `ATS_EXTENSION_DIR`。同一解释器选择一个后端环境。
 
 ## 编码与运行
 

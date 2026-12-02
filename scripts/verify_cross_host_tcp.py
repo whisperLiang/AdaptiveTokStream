@@ -16,7 +16,8 @@ A6000_IP = "192.168.66.205"
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"]
 H100_PY = "/home/whisperliang/CP-AdapTok/.venv-native/bin/python"
 H100_EXT = str(ROOT / "artifacts/portable/ext/h100/site")
-H100_A3 = "/home/whisperliang/CP-AdapTok-local-22b847b.a9RROSdM/.build/pht-tok/checkpoints/a3"
+_DEFAULT_ORDERED = Path(os.environ.get("ATS_ORDERED_WEIGHTS", "/home/whisperliang/CP-AdapTok/.build/pht-tok/checkpoints"))
+H100_A3 = str(Path(os.environ.get("ATS_A3_WEIGHTS", _DEFAULT_ORDERED / "a3")))
 
 A6000_ROOT = "/home/whisperliang/ats-portable-a6000"
 A6000_PY = "/home/whisperliang/AdaptiveTokStream/.venv/bin/python"

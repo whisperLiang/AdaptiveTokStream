@@ -7,7 +7,7 @@
     "forward_application_bytes": 413449,
     "reverse_application_bytes": 4782,
     "byte_difference": 0,
-    "receiver_online_decode_fps": 33.51,
+    "receiver_online_decode_fps": 33.23,
     "audit_zero_reads": true
   },
   "h100_to_a6000_pht_hts": {
@@ -16,9 +16,9 @@
     "variant": "a3-drec",
     "frames": 99,
     "forward_application_bytes": 393930,
-    "reverse_application_bytes": 1887,
+    "reverse_application_bytes": 1835,
     "byte_difference": 0,
-    "receiver_online_decode_fps": 49.5,
+    "receiver_online_decode_fps": 48.89,
     "audit_zero_reads": true
   },
   "a6000_to_h100_pht_ld": {
@@ -27,9 +27,9 @@
     "variant": "a3-drec",
     "frames": 99,
     "forward_application_bytes": 412706,
-    "reverse_application_bytes": 4615,
+    "reverse_application_bytes": 4610,
     "byte_difference": 0,
-    "receiver_online_decode_fps": 45.95,
+    "receiver_online_decode_fps": 47.17,
     "audit_zero_reads": true
   },
   "a6000_to_h100_pht_hts": {
@@ -40,7 +40,7 @@
     "forward_application_bytes": 393724,
     "reverse_application_bytes": 1852,
     "byte_difference": 0,
-    "receiver_online_decode_fps": 77.26,
+    "receiver_online_decode_fps": 78.03,
     "audit_zero_reads": true
   }
 }

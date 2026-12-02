@@ -13,8 +13,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 PY_NATIVE = "/home/whisperliang/CP-AdapTok/.venv-native/bin/python"
 EXT_SITE = str(ROOT / "artifacts/portable/ext/h100/site")
-OFFICIAL_CKPT = Path("/home/whisperliang/CP-AdapTok/checkpoints")
-A3_CKPT = Path("/home/whisperliang/CP-AdapTok-local-22b847b.a9RROSdM/.build/pht-tok/checkpoints/a3")
+OFFICIAL_CKPT = Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", "/home/whisperliang/CP-AdapTok/checkpoints"))
+_DEFAULT_ORDERED = Path(os.environ.get("ATS_ORDERED_WEIGHTS", "/home/whisperliang/CP-AdapTok/.build/pht-tok/checkpoints"))
+A3_CKPT = Path(os.environ.get("ATS_A3_WEIGHTS", _DEFAULT_ORDERED / "a3"))
 PREPARED = ROOT / "artifacts/data/long/soapbox"
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -729,11 +730,16 @@ def main() -> int:
     parser.add_argument("--family", choices=("native", "ordered"), default="native")
     parser.add_argument("--backend", default="pht_ld")
     parser.add_argument("--variant", default="a3-drec")
-    parser.add_argument("--official-ckpt", type=Path, default=Path("/home/whisperliang/CP-AdapTok/checkpoints"))
+    default_ordered = Path(os.environ.get("ATS_ORDERED_WEIGHTS", "/home/whisperliang/CP-AdapTok/.build/pht-tok/checkpoints"))
+    parser.add_argument(
+        "--official-ckpt",
+        type=Path,
+        default=Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", "/home/whisperliang/CP-AdapTok/checkpoints")),
+    )
     parser.add_argument(
         "--a3-ckpt",
         type=Path,
-        default=Path("/home/whisperliang/CP-AdapTok-local-22b847b.a9RROSdM/.build/pht-tok/checkpoints/a3"),
+        default=Path(os.environ.get("ATS_A3_WEIGHTS", default_ordered / "a3")),
     )
     parser.add_argument("--prepared", type=Path, default=Path("artifacts/data/calibration/car-turn"))
     parser.add_argument("--val-root", type=Path, default=Path("artifacts/data/validation"))
