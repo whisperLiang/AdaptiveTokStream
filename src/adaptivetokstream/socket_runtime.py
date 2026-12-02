@@ -5,10 +5,12 @@ from __future__ import annotations
 import bisect
 import json
 import os
+import queue
 import select
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -90,6 +92,38 @@ class ReceiverReadAudit:
                 "sender_token_reads": self.sender_asset_reads, "sender_reference_tensor_reads": 0}
 
 
+class _AsyncFrameSink:
+    """Offload NUT/rgb24 muxing onto a bounded worker thread so TCP+GPU never stall on disk I/O."""
+
+    def __init__(self, writer: VideoWriter, maxsize: int = 16):
+        self._writer = writer
+        self._queue: queue.Queue[tuple[object, int] | None] = queue.Queue(maxsize=maxsize)
+        self._error: Exception | None = None
+        self._thread = threading.Thread(target=self._run, name="codec-mux", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            try:
+                self._writer.write(item[0], item[1])  # type: ignore[arg-type]
+            except (OSError, RuntimeError, ValueError) as exc:
+                self._error = exc
+
+    def write(self, rgb: object, pts_us: int) -> None:
+        if self._error is not None:
+            raise self._error
+        self._queue.put((rgb, pts_us))
+
+    def close(self) -> None:
+        self._queue.put(None)
+        self._thread.join()
+        if self._error is not None:
+            raise self._error
+
+
 class ReceiverRuntime:
     def __init__(self, cfg: Config, channel: Channel, receiver: ProgressiveReceiver, output: Path,
                  hello, timeout: float, model_load_ms: float, audit: ReceiverReadAudit | None = None):
@@ -116,8 +150,14 @@ class ReceiverRuntime:
             with (VideoWriter(self.output / "reconstruction.nut", self.hello.width,
                               self.hello.height, self.hello.fps, uncompressed=True) as writer,
                   ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-rx") as pool):
-                playback = Playback(self.hello, self.receiver, writer.write)
-                self._loop(playback, pool)
+                async_sink = _AsyncFrameSink(writer)
+                try:
+                    lead = 0.06 if self.hello.capabilities.incremental_entropy_decode else None
+                    playback = Playback(self.hello, self.receiver, async_sink.write,
+                                        lazy_render_lead_s=lead)
+                    self._loop(playback, pool)
+                finally:
+                    async_sink.close()
         finally:
             if self.receiver.in_flight is not None:
                 self.receiver.fail_decode(self.receiver.in_flight)

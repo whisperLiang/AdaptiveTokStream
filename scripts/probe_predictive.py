@@ -212,7 +212,8 @@ def decode(args: argparse.Namespace) -> None:
     asset = VideoAsset.load(args.asset)
     identity, caps = asset.hello.codec, asset.hello.capabilities
     ordered = identity.backend.startswith("pht_")
-    config = BackendConfig(identity.backend, identity.variant if ordered else None,
+    variant = identity.variant if (ordered or identity.variant != "official") else None
+    config = BackendConfig(identity.backend, variant,
                            caps.layers if ordered else None, caps.reference_stage if ordered else None,
                            checkpoint=args.checkpoint)
     backend: Any = build_backend(config)

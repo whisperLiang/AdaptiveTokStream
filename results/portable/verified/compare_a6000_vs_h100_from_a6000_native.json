@@ -1,0 +1,24 @@
+{
+  "left_device": "NVIDIA RTX A6000",
+  "right_device": "NVIDIA H100 PCIe",
+  "cases": {
+    "native_ld_drec": {
+      "units": 40,
+      "reference_mismatches": 0,
+      "entropy_index_mismatches": 0,
+      "keep_mask_mismatches": 0,
+      "z_hat_mismatches": 0,
+      "left_rans_errors": 0,
+      "right_rans_errors": 0
+    },
+    "native_hts_drec": {
+      "units": 6,
+      "reference_mismatches": 0,
+      "entropy_index_mismatches": 0,
+      "keep_mask_mismatches": 0,
+      "z_hat_mismatches": 0,
+      "left_rans_errors": 0,
+      "right_rans_errors": 0
+    }
+  }
+}

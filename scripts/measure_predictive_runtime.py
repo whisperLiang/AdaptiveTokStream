@@ -13,18 +13,26 @@ from adaptivetokstream.media import write_json
 from adaptivetokstream.profiling import latency_summary, write_csv
 
 
-def _measure_repeat(decoder, asset, output, repeat):
+def _measure_repeat(decoder, asset, output, repeat, host_pool):
     decoder.reset()
     rows = []
     for index, packet in enumerate(asset):
-        rows.append(_measure_unit(decoder, packet, output, repeat, warmup=index < 2))
+        rows.append(_measure_unit(decoder, packet, output, repeat, warmup=index < 2, host_pool=host_pool))
     return rows
 
 
-def _measure_unit(decoder, packet, output, repeat, *, warmup):
+def _pinned_host(host_pool, shape):
+    if shape not in host_pool:
+        import torch
+
+        host_pool[shape] = torch.empty(shape, dtype=torch.float32, pin_memory=True).numpy()
+    return host_pool[shape]
+
+
+def _measure_unit(decoder, packet, output, repeat, *, warmup, host_pool):
     d = packet.descriptor
     began = time.perf_counter()
-    host = np.empty((d.valid_frames, 3, d.height, d.width), dtype=np.float32) if output == "host" else None
+    host = _pinned_host(host_pool, (d.valid_frames, 3, d.height, d.width)) if output == "host" else None
     options = {"host_output": host} if host is not None else {}
     try:
         decoded = decoder.decode_fragment(d, 0, packet.payload, d.full_stage, render=output != "core", **options)
@@ -73,18 +81,20 @@ def main():
     asset = VideoAsset.load(args.asset)
     identity, caps = asset.hello.codec, asset.hello.capabilities
     is_ordered = identity.backend.startswith("pht_")
-    backend = build_backend(BackendConfig(identity.backend, identity.variant if is_ordered else None,
+    variant = identity.variant if (is_ordered or identity.variant != "official") else None
+    backend = build_backend(BackendConfig(identity.backend, variant,
                                           caps.layers if is_ordered else None,
                                           caps.reference_stage if is_ordered else None,
                                           checkpoint=args.checkpoint))
     if (backend.identity, backend.capabilities) != (identity, caps):
         raise ValueError("decoder and asset identities disagree")
     rows = []
+    host_pool: dict[tuple[int, ...], np.ndarray] = {}
     for output in dict.fromkeys(args.paths):
         decoder = backend.create_decoder(isolated=output == "worker")
         try:
             for repeat in range(args.repeats):
-                rows.extend(_measure_repeat(decoder, asset, output, repeat))
+                rows.extend(_measure_repeat(decoder, asset, output, repeat, host_pool))
         finally:
             decoder.close()
     write_csv(args.output / "stage_costs.csv", rows)

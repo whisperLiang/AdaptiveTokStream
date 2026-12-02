@@ -29,10 +29,12 @@ class Display:
 
 class Playback:
     def __init__(self, hello: Hello, receiver: ProgressiveReceiver,
-                 sink: Callable[[Any, int], None] | None = None):
+                 sink: Callable[[Any, int], None] | None = None, *,
+                 lazy_render_lead_s: float | None = None):
         self.hello = hello
         self.receiver = receiver
         self.sink = sink
+        self.lazy_render_lead_s = lazy_render_lead_s
         self.next_frame = 0
         self.stall: float | None = None
         self.stall_seconds = 0.0
@@ -117,12 +119,32 @@ class Playback:
             return None
         for unit, state in rx.states.items():
             target = min(state.received_stage, state.descriptor.reference_stage) if state.display_frozen else state.received_stage
-            if target > state.decoded_stage and rx.reference_ready(state):
-                job = rx.prepare_decode(unit, target, render=not state.display_frozen)
+            if not rx.reference_ready(state):
+                continue
+            render = self._should_render(state, target, now)
+            if render is None:
+                continue
+            if target > state.decoded_stage or (render and state.frames is None):
+                job = rx.prepare_decode(unit, target, render=render)
                 self.log("DECODE_START", now, unit=unit, stage=target, render=job.render,
                          decode_queue_ms=max(0.0, now - state.prefix_ready_at) * 1000)
                 return job
         return None
+
+    def _lazy_render(self, state: UnitState, target: int, now: float) -> bool | None:
+        d = state.descriptor
+        due = self.nominal(d.frame_ids[0]) + self.stall_seconds
+        if target >= d.full_stage or (due - now) <= (self.lazy_render_lead_s or 0.0):
+            return True if (target > state.decoded_stage or state.frames is None) else None
+        needs_ref = bool(d.reference_stage) and not state.reference_committed
+        return False if (needs_ref and target >= d.reference_stage) else None
+
+    def _should_render(self, state: UnitState, target: int, now: float) -> bool | None:
+        if state.display_frozen:
+            return False if target > state.decoded_stage else None
+        if self.lazy_render_lead_s is None:
+            return True if target > state.decoded_stage else None
+        return self._lazy_render(state, target, now)
 
     def decoded(self, job: DecodeJob, result: DecodeResult, now: float) -> None:
         self.advance(nextafter(now, -inf))

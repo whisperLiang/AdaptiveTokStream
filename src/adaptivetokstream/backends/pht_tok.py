@@ -1,13 +1,16 @@
-"""Ordered LD and HT-S with unchanged PHT2 rANS records and fixed reference cuts."""
+"""Ordered LD and HT-S with unchanged PHT2 rANS records, fixed reference cuts, and optional DREC."""
 
 from __future__ import annotations
 
+import hashlib
 import time
 from pathlib import Path
 from typing import Any
 
 from numpy.typing import NDArray
 
+from ..drec.packer import install_drec_proxies
+from ..drec.spec import DrecSpec, load_drec_spec
 from .contracts import (
     CodecCapabilities,
     CodecIdentity,
@@ -24,12 +27,19 @@ from .predictive import CudaLane, PredictiveRuntime, PredictiveTimeline, weight_
 from .upstream import ORDERED, read_json, upstream_import, verify_hash
 
 
+def _drec_native_id(base_id: bytes, spec_sha256: str) -> bytes:
+    return hashlib.sha256(b"DREC-V1/" + base_id + b"/" + spec_sha256.encode()).digest()[:8]
+
+
 class PHTTokBackend(PredictiveRuntime):
     def __init__(self, name: str, variant: str, capabilities: CodecCapabilities,
                  checkpoint: Path, device: str):
         super().__init__("ordered", device)
         self.name = name
         self.mode_name = name.removeprefix("pht_")
+        self.use_drec = variant.endswith("-drec")
+        base_variant = variant.removesuffix("-drec")
+        self.drec_spec: DrecSpec | None = load_drec_spec() if self.use_drec else None
         self.capabilities = capabilities
         api = upstream_import("pht_tok.api")
         self.color = upstream_import("third_party.DCVC.src.utils.transforms")
@@ -41,19 +51,30 @@ class PHTTokBackend(PredictiveRuntime):
         manifest = read_json(self.root / "results/pht_tok/ordered/checkpoint_manifest.json")
         video = f"cvpr2026_video_{self.mode_name}.pth.tar"
         self.weights = weight_directory(checkpoint, video)
-        lock = manifest["bundles"][variant]["files"]
-        hashes = tuple(verify_hash(self.weights / file, lock[file]["sha256"])
-                       for file in ("cvpr2026_image.pth.tar", video))
+        lock = manifest["bundles"][base_variant]["files"]
+        self.hashes = tuple(verify_hash(self.weights / file, lock[file]["sha256"])
+                            for file in ("cvpr2026_image.pth.tar", video))
         settings = api.official_settings()
         self.reset_interval = settings["reset_interval"]
         self.skip = settings["skip_threshold"]
-        self.native_id = self.codec.model_identifier(self.weights, self.skip, self.mode_name)
-        profile = f"pht2-l{self.mode.layers}-r{capabilities.reference_stage}-s{self.skip}"
-        self.identity = CodecIdentity(name, variant, ORDERED, hashes, profile)
+        base_id = self.codec.model_identifier(self.weights, self.skip, self.mode_name)
+        if self.drec_spec is not None:
+            self.native_id = _drec_native_id(base_id, self.drec_spec.spec_sha256)
+            profile = (f"pht2-l{self.mode.layers}-r{capabilities.reference_stage}"
+                       f"-s{self.skip}-drec-{self.drec_spec.spec_sha256[:12]}")
+        else:
+            self.native_id = base_id
+            profile = f"pht2-l{self.mode.layers}-r{capabilities.reference_stage}-s{self.skip}"
+        self.identity = CodecIdentity(name, variant, ORDERED, self.hashes, profile)
 
     def _peer(self, kind: Any) -> Any:
         networks = self.load_networks(self.networks, self.weights, self.mode_name, self.skip)
         with self.torch.cuda.device(self.device):
+            if self.drec_spec is not None:
+                install_drec_proxies(
+                    networks, self.hashes[0], self.hashes[1],
+                    self.mode_name, self.skip, self.drec_spec,
+                )
             return kind(networks, self.native_id, backend=self.mode_name)
 
     def create_encoder(self) -> PHTEncoder:

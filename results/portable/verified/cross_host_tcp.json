@@ -1,0 +1,46 @@
+{
+  "h100_to_a6000_pht_ld": {
+    "direction": "H100->A6000",
+    "backend": "pht_ld",
+    "variant": "a3-drec",
+    "frames": 99,
+    "forward_application_bytes": 413449,
+    "reverse_application_bytes": 4782,
+    "byte_difference": 0,
+    "receiver_online_decode_fps": 33.51,
+    "audit_zero_reads": true
+  },
+  "h100_to_a6000_pht_hts": {
+    "direction": "H100->A6000",
+    "backend": "pht_hts",
+    "variant": "a3-drec",
+    "frames": 99,
+    "forward_application_bytes": 393930,
+    "reverse_application_bytes": 1887,
+    "byte_difference": 0,
+    "receiver_online_decode_fps": 49.5,
+    "audit_zero_reads": true
+  },
+  "a6000_to_h100_pht_ld": {
+    "direction": "A6000->H100",
+    "backend": "pht_ld",
+    "variant": "a3-drec",
+    "frames": 99,
+    "forward_application_bytes": 412706,
+    "reverse_application_bytes": 4615,
+    "byte_difference": 0,
+    "receiver_online_decode_fps": 45.95,
+    "audit_zero_reads": true
+  },
+  "a6000_to_h100_pht_hts": {
+    "direction": "A6000->H100",
+    "backend": "pht_hts",
+    "variant": "a3-drec",
+    "frames": 99,
+    "forward_application_bytes": 393724,
+    "reverse_application_bytes": 1852,
+    "byte_difference": 0,
+    "receiver_online_decode_fps": 77.26,
+    "audit_zero_reads": true
+  }
+}

@@ -7,6 +7,8 @@ from pathlib import Path
 from .contracts import CodecCapabilities, ProgressiveBackend, require_int
 
 QP_GRID = (16, 32, 48, 63)
+ORDERED_VARIANTS = (None, "a3", "a4", "a3-drec", "a4-drec")
+NATIVE_VARIANTS = (None, "drec", "a3-drec", "a4-drec")
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,15 +46,15 @@ def _adaptok_capabilities(config: BackendConfig) -> CodecCapabilities:
 
 
 def _native_capabilities(config: BackendConfig, frames: int) -> CodecCapabilities:
-    if any(x is not None for x in (config.variant, config.layers, config.reference_stage)):
-        raise ValueError("Native DCVC has one full prefix and no variant or layer overrides")
+    if config.variant not in NATIVE_VARIANTS or config.layers is not None or config.reference_stage is not None:
+        raise ValueError("Native DCVC has one full prefix and only optional drec variants")
     return CodecCapabilities(frames, 1, 1, QP_GRID, max_active_decode_sessions=1,
                              isolate_native_peers=True)
 
 
 def _ordered_capabilities(config: BackendConfig, frames: int, nominal: int) -> CodecCapabilities:
-    if config.variant not in (None, "a3", "a4"):
-        raise ValueError("Ordered PHT variant must be a3 or a4")
+    if config.variant not in ORDERED_VARIANTS:
+        raise ValueError("Ordered PHT variant must be a3, a4, a3-drec, or a4-drec")
     layers = nominal if config.layers is None else config.layers
     defaults = {(1, 8): 5, (1, 16): 10, (8, 8): 4, (8, 16): 8}
     if type(layers) is not int or (frames, layers) not in defaults:
@@ -117,4 +119,4 @@ def _ordered(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -
 def _native(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:
     from .native_dcvc import NativeDCVCBackend
 
-    return NativeDCVCBackend(config.backend, caps, checkpoint, config.device)
+    return NativeDCVCBackend(config.backend, caps, checkpoint, config.device, variant=config.variant)
