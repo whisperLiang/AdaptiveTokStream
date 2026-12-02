@@ -70,9 +70,7 @@ def run_experiments(config, backend, video, args):
     if report.exists():
         previous = json.loads(report.read_bytes())
         if previous["cache_key"] != key:
-            legacy = {k: v for k, v in identity.items() if k != "schema"}
-            if previous["cache_key"] != cache_key(legacy):
-                raise ValueError("experiment output belongs to a different source, configuration or revision")
+            raise ValueError("experiment output belongs to a different source, configuration or revision")
     write_json(report, {"cache_key": key, "effective_config": identity, "command": sys.argv,
                         "optimizer_updates": 0, "test_pixel_reads": 0})
     profiles, by_qp = _static(config, backend, video, args)

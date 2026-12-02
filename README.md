@@ -88,4 +88,3 @@ python -m adaptivetokstream socket-demo --asset artifacts/ld --backend pht_ld \
 - [上游审计](docs/UPSTREAM_AUDIT.md)
 - [实验复现命令](results/unified/reproduction_commands.md)
 - [工程与科研报告](results/unified/final_report.md)
-- [历史基线报告](docs/IMPLEMENTATION_REPORT.md)
