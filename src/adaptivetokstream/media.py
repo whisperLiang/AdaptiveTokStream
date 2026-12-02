@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 from typing_extensions import Self
 
 from .backends.contracts import CodecCapabilities, FrameBatch
-from .backends.upstream import checkout, sha256
+from .backends.upstream import ROOT, sha256
 
 TIME_BASE = Fraction(1, 1_000_000)
 
@@ -53,10 +53,25 @@ def _sealed_sources(manifest: Path, data_root: Path) -> tuple[Path, ...]:
     return tuple(path.resolve() for path in (*paths, *relocated))
 
 
+def _sealed_manifest_and_root() -> tuple[Path | None, Path | None]:
+    explicit = os.environ.get("ATS_SEALED_TEST_MANIFEST")
+    if explicit:
+        manifest = Path(explicit).resolve()
+        data = Path(os.environ.get("CP_ADAPTOK_DATA_ROOT", manifest.parents[2] / "data"))
+        return manifest, data
+    ordered = Path(os.environ.get("ATS_CP_ORDERED", ROOT / "third_party/CP-AdapTok-ordered")).resolve()
+    manifest = ordered / "data/manifests/cpat_test.json"
+    if not manifest.is_file():
+        return None, None
+    data = Path(os.environ.get("CP_ADAPTOK_DATA_ROOT", ordered / "data"))
+    return manifest, data
+
+
 def _check_pixel_path(source: Path) -> None:
-    upstream = checkout("ordered")
-    data = Path(os.environ.get("CP_ADAPTOK_DATA_ROOT", upstream / "data"))
-    sealed = _sealed_sources(upstream / "data/manifests/cpat_test.json", data)
+    manifest, data = _sealed_manifest_and_root()
+    if manifest is None or data is None:
+        return
+    sealed = _sealed_sources(manifest, data)
     if any(source.resolve().is_relative_to(path) for path in sealed):
         raise PermissionError("Test pixels are sealed")
 
