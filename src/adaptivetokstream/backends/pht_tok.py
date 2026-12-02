@@ -24,7 +24,7 @@ from .contracts import (
     make_unit,
 )
 from .predictive import CudaLane, PredictiveRuntime, PredictiveTimeline, weight_directory
-from .upstream import ORDERED, read_json, upstream_import, verify_hash
+from .upstream import ORDERED, upstream_import
 
 
 def _drec_native_id(base_id: bytes, spec_sha256: str) -> bytes:
@@ -45,19 +45,21 @@ class PHTTokBackend(PredictiveRuntime):
         self.color = upstream_import("third_party.DCVC.src.utils.transforms")
         self.codec = upstream_import("pht_tok.codec")
         self.stream = upstream_import("pht_tok.bitstream")
-        self.networks = upstream_import("baselines.dcvc_uf.native").NativeNetworks
+        self.networks = upstream_import("pht_tok.native.adapter").NativeNetworks
         self.to_yuv = api.centered_yuv
         self.mode = api.PHTTok._mode(self.mode_name, capabilities.layers)
-        manifest = read_json(self.root / "results/pht_tok/ordered/checkpoint_manifest.json")
-        video = f"cvpr2026_video_{self.mode_name}.pth.tar"
-        self.weights = weight_directory(checkpoint, video)
-        lock = manifest["bundles"][base_variant]["files"]
-        self.hashes = tuple(verify_hash(self.weights / file, lock[file]["sha256"])
-                            for file in ("cvpr2026_image.pth.tar", video))
+        config = upstream_import("pht_tok.config")
+        profile_name = {"a3": "psnr", "a4": "perceptual"}[base_variant]
+        filenames = config.checkpoint_filenames(self.mode_name)
+        directory = weight_directory(checkpoint, filenames[1])
         settings = api.official_settings()
         self.reset_interval = settings["reset_interval"]
         self.skip = settings["skip_threshold"]
-        base_id = self.codec.model_identifier(self.weights, self.skip, self.mode_name)
+        self.weights, base_id = config.resolve_checkpoint(
+            directory, self.mode_name, profile_name, self.skip
+        )
+        digests = config.profile_hashes(self.mode_name, profile_name)
+        self.hashes = tuple(digests[name] for name in filenames)
         if self.drec_spec is not None:
             self.native_id = _drec_native_id(base_id, self.drec_spec.spec_sha256)
             profile = (f"pht2-l{self.mode.layers}-r{capabilities.reference_stage}"

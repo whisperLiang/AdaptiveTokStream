@@ -9,6 +9,7 @@ Builds three extension modules into `<output>/site`:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -16,9 +17,29 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ORDERED = ROOT / "third_party/CP-AdapTok-ordered"
+ORDERED = Path(os.environ.get("ATS_CP_ORDERED", ROOT / "third_party/CP-AdapTok-ordered")).resolve()
 DCVC = ORDERED / "third_party/DCVC"
 DREC_NATIVE = ROOT / "src/adaptivetokstream/drec/native"
+
+
+def _verify_native_pins(ordered_root: Path, dcvc_dir: Path, cutlass_dir: Path) -> None:
+    deps_file = ordered_root / "native/dependencies.json"
+    if not deps_file.is_file():
+        raise FileNotFoundError(f"missing upstream native pin file: {deps_file}")
+    deps = json.loads(deps_file.read_text(encoding="utf-8"))
+    for label, path, expected in (
+        ("DCVC", dcvc_dir, deps["dcvc"]["commit"]),
+        ("CUTLASS", cutlass_dir, deps["cutlass"]["commit"]),
+    ):
+        if (path / ".git").exists():
+            actual = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
+            dirty = subprocess.check_output(
+                ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=no"], text=True
+            ).strip()
+            if actual != expected or dirty:
+                raise RuntimeError(f"{label} at {path} must be clean at {expected} (got {actual})")
+        else:
+            print(f"[warn] {label} at {path} has no .git metadata; skipping commit check (expected {expected})", flush=True)
 
 
 def _run(cmd: list[str], *, cwd: Path, env: dict[str, str]) -> None:
@@ -106,7 +127,7 @@ def _harden_rans_cpp(rans_cpp: Path, rans_h: Path) -> None:
 
 def _patch_inference_tree(proxy_dir: Path) -> None:
     """Apply PHT patches and inject DREC C++/CUDA files into copied inference tree."""
-    patches_dir = ORDERED / "experiments/pht_tok/native"
+    patches_dir = ORDERED / "native/patches"
     for patch_name in ("native_state_audit.patch", "hts_adapter.patch", "ld_adapter.patch"):
         p = patches_dir / patch_name
         subprocess.run(["patch", "--batch", "-p1", "--fuzz=0", "-i", str(p)], cwd=str(proxy_dir), check=True)
@@ -178,6 +199,7 @@ def main() -> None:
     parser.add_argument("--incremental", action="store_true")
     args = parser.parse_args()
 
+    _verify_native_pins(ORDERED, DCVC, args.cutlass.resolve())
     out_dir = args.out_dir.resolve()
     site_dir = out_dir / "site"
     site_dir.mkdir(parents=True, exist_ok=True)
@@ -213,7 +235,7 @@ def main() -> None:
         if ent_dir.exists():
             shutil.rmtree(ent_dir)
         ent_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ORDERED / "experiments/pht_tok/native/entropy.cpp", ent_dir / "entropy.cpp")
+        shutil.copy2(ORDERED / "native/entropy.cpp", ent_dir / "entropy.cpp")
         (ent_dir / "setup.py").write_text(
             """from setuptools import setup
 from torch.utils.cpp_extension import BuildExtension, CppExtension

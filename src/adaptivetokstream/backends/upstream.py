@@ -14,7 +14,7 @@ from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[3]
 MAIN = "a1c1997c2117321d26ffbedcbe2d433d560904df"
-ORDERED = "73946752f8f8b6fe2c93a9954faa7140c1e3c458"
+ORDERED = "cb7104dd50f457f0d6c19cf9fb2d83270fcdac62"
 ADAPTOK = "a72076cf6474f930a181aa78971de70d65289b49"
 DCVC = "cbdae87a5445114cdc7f48816da63ea80bdeac40"
 SWIFT = "622d125e0af04a45622312361a91ee79849d47c6"
@@ -58,7 +58,7 @@ def activate(family: str) -> Path:
 
 
 def _check_loaded_namespaces(root: Path) -> None:
-    for name in ("common.paths", "pht_tok.codec", "models.adaptok"):
+    for name in ("common.paths", "pht_tok.codec", "pht_tok.config", "pht_tok.native.adapter", "models.adaptok"):
         if name in sys.modules:
             _check_origin(sys.modules[name], root)
 

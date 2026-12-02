@@ -39,8 +39,8 @@ def measure(args):
     locks = read_json(checkout("adaptok") / "configs/baselines/dcvc_uf.json")["weights"]
     native_hashes = [verify_hash(args.native / locks[key]["filename"], locks[key]["sha256"])
                      for key in ("intra", family)]
-    study = upstream_import("experiments.pht_tok.study")
-    experiment = upstream_import("experiments.pht_tok.ablation_eval")
+    study = upstream_import("experiments.pht_tok.replay")
+    experiment = upstream_import("experiments.pht_tok.evaluate")
     color = upstream_import("third_party.DCVC.src.utils.transforms")
     with torch.inference_mode(), torch.cuda.stream(torch.cuda.Stream()):
         rgb = torch.from_numpy(video.frames).cuda().float().div_(255)

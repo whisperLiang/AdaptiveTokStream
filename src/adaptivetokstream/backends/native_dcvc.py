@@ -24,18 +24,17 @@ from .contracts import (
     make_unit,
 )
 from .predictive import CudaLane, PredictiveRuntime, PredictiveTimeline, weight_directory
-from .upstream import MAIN, ORDERED, checkout, read_json, upstream_import, verify_hash
+from .upstream import MAIN, ORDERED, read_json, upstream_import, verify_hash
 
 
 def _native_weights(root: Path, mode: str, checkpoint: Path, variant: str | None) -> tuple[Path, tuple[str, ...]]:
     if variant in ("a3-drec", "a4-drec"):
-        base = variant.removesuffix("-drec")
-        manifest = read_json(checkout("ordered") / "results/pht_tok/ordered/checkpoint_manifest.json")
-        video = f"cvpr2026_video_{mode}.pth.tar"
-        weights = weight_directory(checkpoint, video)
-        lock = manifest["bundles"][base]["files"]
-        hashes = tuple(verify_hash(weights / f, lock[f]["sha256"]) for f in ("cvpr2026_image.pth.tar", video))
-        return weights, hashes
+        config = upstream_import("pht_tok.config")
+        profile = {"a3-drec": "psnr", "a4-drec": "perceptual"}[variant]
+        filenames = config.checkpoint_filenames(mode)
+        weights = config.checkpoint_directory(weight_directory(checkpoint, filenames[1]), mode, profile)
+        digests = config.profile_hashes(mode, profile)
+        return weights, tuple(digests[name] for name in filenames)
     lock = read_json(root / "configs/baselines/dcvc_uf.json")["weights"]
     weights = weight_directory(checkpoint, lock[mode]["filename"])
     hashes = tuple(verify_hash(weights / lock[x]["filename"], lock[x]["sha256"]) for x in ("intra", mode))
@@ -52,11 +51,18 @@ class NativeDCVCBackend(PredictiveRuntime):
         self.use_drec = variant is not None and variant.endswith("drec")
         self.drec_spec: DrecSpec | None = load_drec_spec() if self.use_drec else None
         self.capabilities = capabilities
-        self.native = upstream_import("baselines.dcvc_uf.native")
-        self.nal_type = upstream_import("baselines.dcvc_uf.official").NativeNAL
-        self.unit_type = upstream_import("baselines.dcvc_uf.units").Unit
+        if family == "ordered":
+            self.native = upstream_import("pht_tok.native.adapter")
+            self.nal_type = upstream_import("pht_tok.native.wire").NativeNAL
+            self.unit_type = upstream_import("pht_tok.native.units").Unit
+            api = upstream_import("pht_tok.api")
+            spec = {**api.official_settings(), "temporal_delay": api.NATIVE_FRAMES}
+        else:
+            self.native = upstream_import("baselines.dcvc_uf.native")
+            self.nal_type = upstream_import("baselines.dcvc_uf.official").NativeNAL
+            self.unit_type = upstream_import("baselines.dcvc_uf.units").Unit
+            spec = read_json(self.root / "configs/baselines/dcvc_profiles.json")["official"]
         self.weights, self.hashes = _native_weights(self.root, self.mode, checkpoint, variant)
-        spec = read_json(self.root / "configs/baselines/dcvc_profiles.json")["official"]
         self.skip = spec["skip_threshold"]
         self.reset_interval = spec["reset_interval"]
         if spec["temporal_delay"][self.mode] != capabilities.frames_per_unit:
