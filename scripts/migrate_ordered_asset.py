@@ -26,6 +26,7 @@ from adaptivetokstream.protocol import write_hello
 AUDITED_EQUIVALENT_ORDERED_COMMITS = frozenset(
     {
         "73946752f8f8b6fe2c93a9954faa7140c1e3c458",
+        "cb7104dd50f457f0d6c19cf9fb2d83270fcdac62",
     }
 )
 
@@ -36,7 +37,7 @@ _PHT_RECORD = struct.Struct(">II")
 
 def _check_migratable_codec(codec: CodecIdentity, target_commit: str) -> None:
     is_ordered_pht = codec.backend in ("pht_ld", "pht_hts")
-    is_ordered_native = codec.backend in ("native_ld", "native_hts") and codec.variant in ("a3-drec", "a4-drec")
+    is_ordered_native = codec.backend in ("native_ld", "native_hts") and codec.variant in ("drec", "a3-drec", "a4-drec")
     if not (is_ordered_pht or is_ordered_native):
         raise ValueError(
             f"asset codec ({codec.backend}, {codec.variant}) is not an Ordered-pinned codec"

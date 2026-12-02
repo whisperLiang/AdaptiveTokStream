@@ -103,3 +103,42 @@ def test_unreceived_reference_expires_after_the_last_live_deadline(prepared, fak
     assert receiver.reserved == 0
     assert play.next_wakeup() == float("inf")
     assert play.rows[0].missed
+
+
+def test_playback_lazy_render_policy() -> None:
+    from adaptivetokstream.backends.contracts import (
+        CodecIdentity,
+        ReferenceDependency,
+        UnitDescriptor,
+    )
+
+    class _DummyDecoder:
+        def decode_fragment(self, *_a, **_kw):  # pragma: no cover
+            raise AssertionError("not called")
+
+        def retire(self, _uid: int) -> None:
+            pass
+
+        def reset(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    ident = CodecIdentity("pht_ld", "a3-drec", "0" * 40, ("0" * 64,), "cfg")
+    caps = CodecCapabilities(1, 8, 5, (32,), incremental_entropy_decode=True)
+    hello = Hello(1, ident, caps, 16, 16, Fraction(30, 1), (0, 33333), "vod", 500)
+    rx = ProgressiveReceiver(_DummyDecoder(), ident, caps)
+    pb = Playback(hello, rx, lazy_render_lead_s=0.06)
+    intra = UnitDescriptor(0, (0,), (0,), 16, 16, ident, (PrefixPoint(1, 10, 0),), 32, 0, 1, True, None)
+    pb.begin_unit(intra)
+    prefixes = tuple(PrefixPoint(s, s * 10, 0) for s in range(1, 9))
+    desc = UnitDescriptor(
+        1, (1,), (33333,), 16, 16, ident, prefixes, 32, 0, 5, False, ReferenceDependency(0, 0),
+    )
+    pb.begin_unit(desc)
+    st = rx.states[1]
+    assert pb._should_render(st, 3, now=0.0) is None
+    assert pb._should_render(st, 5, now=0.0) is False
+    assert pb._should_render(st, 8, now=0.0) is True
+    assert pb._should_render(st, 5, now=0.50) is True

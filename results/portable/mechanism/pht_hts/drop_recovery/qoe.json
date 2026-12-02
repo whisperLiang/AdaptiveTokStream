@@ -1,9 +1,0 @@
-{
-  "scope": "fixed Live display replay on Train",
-  "calibration_sha256": "467c42b9b9290073aa044e58c6f4d688a901c91324f4edd64f1d738fec92a407",
-  "primary_qoe_difference": 0.0,
-  "sensitivity_differences": [
-    0.0,
-    0.0
-  ]
-}

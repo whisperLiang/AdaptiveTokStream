@@ -1,3 +1,0 @@
-qdisc netem 8006: root refcnt 2 limit 1000 delay 15ms  1ms loss 5% rate 12Mbit
- Sent 416721 bytes 161 pkt (dropped 7, overlimits 0 requeues 0)
- backlog 0b 0p requeues 0

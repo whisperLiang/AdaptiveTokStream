@@ -1,6 +1,6 @@
 import pytest
 
-from scripts.replay_atomic_availability import atomic_playback
+from benchmarks.replay_atomic_availability import atomic_playback
 
 
 def test_atomic_display_uses_identical_live_decode_completion_and_freezes_partial_frames():

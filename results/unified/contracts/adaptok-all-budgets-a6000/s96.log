@@ -1,8 +1,0 @@
-.                                                                        [100%]
-=============================== warnings summary ===============================
-../adaptok-all-budgets/test_adaptok_cuda.py:16
-  /tmp/adaptivetokstream-e3.To5JfUvO/adaptok-all-budgets/test_adaptok_cuda.py:16: PytestUnknownMarkWarning: Unknown pytest.mark.model - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
-    pytestmark = pytest.mark.model
-
--- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-1 passed, 1 deselected, 1 warning in 501.11s (0:08:21)

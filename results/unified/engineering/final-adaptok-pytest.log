@@ -1,6 +1,0 @@
-From ../verification.bundle
- * branch            refactor/unified-progressive-streaming -> FETCH_HEAD
-Previous HEAD position was fa44cd5 Preserve playback deadlines and measure isolated native decode overhead
-HEAD is now at f0da4fa Audit sealed inputs and extend the real transport and comparison probes
-..                                                                       [100%]
-2 passed in 751.97s (0:12:31)

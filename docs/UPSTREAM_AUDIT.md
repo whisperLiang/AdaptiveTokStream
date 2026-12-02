@@ -4,7 +4,7 @@
 | --- | --- |
 | AdaptiveTokStream 原始基线 | `4ba56750e6209da1db800d4cbe11974828c9247e` |
 | CP-AdapTok main | `a1c1997c2117321d26ffbedcbe2d433d560904df` |
-| CP-AdapTok Ordered | `cb7104dd50f457f0d6c19cf9fb2d83270fcdac62` |
+| CP-AdapTok Ordered | `53a7a207705c54a4e087d1704cc12b58cb610b6f` |
 | CP-AdapTok 中 VisionXLab AdapTok | `a72076cf6474f930a181aa78971de70d65289b49` |
 | 两个 CP-AdapTok 中微软 DCVC | `cbdae87a5445114cdc7f48816da63ea80bdeac40` |
 | Swift 原始 Trace | `622d125e0af04a45622312361a91ee79849d47c6` |

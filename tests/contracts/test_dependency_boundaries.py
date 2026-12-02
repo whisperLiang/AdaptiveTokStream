@@ -1,11 +1,13 @@
-"""Static AST checks enforcing production/research dependency boundaries for Ordered."""
+"""Static AST, purity, path hygiene, and link checks for production/research boundaries."""
 
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
-SRC_ROOT = Path(__file__).resolve().parents[2] / "src/adaptivetokstream"
+ROOT = Path(__file__).resolve().parents[2]
+SRC_ROOT = ROOT / "src/adaptivetokstream"
 FORBIDDEN_ORDERED_PREFIXES = ("baselines.", "common.", "experiments.")
 
 
@@ -23,6 +25,12 @@ def _upstream_import_args(path: Path) -> list[str]:
         ):
             found.append(node.args[0].value)
     return found
+
+
+def test_no_local_drec_implementation_remains() -> None:
+    assert not (SRC_ROOT / "drec").exists(), "DREC must live in upstream CP-AdapTok pht_tok"
+    assert not (ROOT / "configs/drec_spec_v1.json").exists(), "drec_spec_v1.json belongs to upstream pht_tok"
+    assert not list(SRC_ROOT.rglob("*.cu")) and not list(SRC_ROOT.rglob("*.cuh"))
 
 
 def test_pht_tok_only_imports_production_wheel_modules() -> None:
@@ -47,6 +55,7 @@ def test_native_dcvc_has_no_ordered_research_manifest_dependency() -> None:
     assert "checkpoint_manifest.json" not in text
     assert "results/pht_tok" not in text
     imports = _upstream_import_args(path)
+    assert "pht_tok.api" in imports
     assert "pht_tok.native.adapter" in imports
     assert "pht_tok.native.wire" in imports
     assert "pht_tok.native.units" in imports
@@ -64,9 +73,33 @@ def test_media_does_not_import_ordered_checkout() -> None:
 
 def test_production_modules_do_not_import_experiments_or_sequence_manifest() -> None:
     for path in sorted(SRC_ROOT.rglob("*.py")):
-        if path.name == "experiments.py":
-            continue
         text = path.read_text(encoding="utf-8")
         assert "sequence_manifest.json" not in text, f"{path.name} must not read research sequence_manifest.json"
         for module in _upstream_import_args(path):
             assert not module.startswith("experiments."), f"{path.name} must not import {module!r}"
+
+
+def test_no_hardcoded_user_home_paths() -> None:
+    for folder in ("src", "scripts", "benchmarks", "configs", "docs"):
+        base = ROOT / folder
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            if path.is_dir() or "__pycache__" in path.parts or path.suffix in (".pyc", ".so"):
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            assert "/home/" not in text, f"hardcoded user path found in {path.relative_to(ROOT)}"
+
+
+def test_no_broken_markdown_links() -> None:
+    md_files = [ROOT / "README.md", *(ROOT / "docs").glob("*.md"), *(ROOT / "results").rglob("*.md")]
+    for md in sorted(md_files):
+        if not md.is_file():
+            continue
+        txt = md.read_text(encoding="utf-8")
+        for match in re.finditer(r"\[[^\]]+\]\(([^)#]+)", txt):
+            target = match.group(1)
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            resolved = (md.parent / target).resolve()
+            assert resolved.exists(), f"{md.relative_to(ROOT)}: broken link -> {target}"

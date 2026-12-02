@@ -152,7 +152,8 @@ def _run_codec(args, cfg, cmd):
         32 if backend.capabilities.supports_qp else None
     )
     if cmd == "experiments":
-        from .experiments import verify_source_metadata
+        from benchmarks.experiments import verify_source_metadata
+
         from .media import read_prepared_metadata
 
         verify_source_metadata(read_prepared_metadata(args.prepared), args.cohort)
@@ -182,7 +183,7 @@ def _codec_action(cmd, args, cfg, backend, qp, video):
         return simulate(cfg, backend, args.output, asset_path=args.asset, video=video,
                         prior_path=args.prior, rd_path=args.rd, save_video=args.save_video)
     if cmd == "experiments":
-        from .experiments import run_experiments
+        from benchmarks.experiments import run_experiments
 
         return run_experiments(cfg, backend, video, args)
     raise ValueError(f"unsupported command {cmd}")

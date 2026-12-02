@@ -1,16 +1,13 @@
-"""Ordered LD and HT-S with unchanged PHT2 rANS records, fixed reference cuts, and optional DREC."""
+"""Ordered LD and HT-S delegating FP16/DREC codec execution to upstream `pht_tok`."""
 
 from __future__ import annotations
 
-import hashlib
 import time
 from pathlib import Path
 from typing import Any
 
 from numpy.typing import NDArray
 
-from ..drec.packer import install_drec_proxies
-from ..drec.spec import DrecSpec, load_drec_spec
 from .contracts import (
     CodecCapabilities,
     CodecIdentity,
@@ -27,57 +24,48 @@ from .predictive import CudaLane, PredictiveRuntime, PredictiveTimeline, weight_
 from .upstream import ORDERED, upstream_import
 
 
-def _drec_native_id(base_id: bytes, spec_sha256: str) -> bytes:
-    return hashlib.sha256(b"DREC-V1/" + base_id + b"/" + spec_sha256.encode()).digest()[:8]
-
-
 class PHTTokBackend(PredictiveRuntime):
     def __init__(self, name: str, variant: str, capabilities: CodecCapabilities,
                  checkpoint: Path, device: str):
         super().__init__("ordered", device)
         self.name = name
         self.mode_name = name.removeprefix("pht_")
-        self.use_drec = variant.endswith("-drec")
+        self.precision = "drec" if variant.endswith("-drec") else "fp16"
         base_variant = variant.removesuffix("-drec")
-        self.drec_spec: DrecSpec | None = load_drec_spec() if self.use_drec else None
         self.capabilities = capabilities
         api = upstream_import("pht_tok.api")
-        self.color = upstream_import("third_party.DCVC.src.utils.transforms")
-        self.codec = upstream_import("pht_tok.codec")
-        self.stream = upstream_import("pht_tok.bitstream")
-        self.networks = upstream_import("pht_tok.native.adapter").NativeNetworks
-        self.to_yuv = api.centered_yuv
-        self.mode = api.PHTTok._mode(self.mode_name, capabilities.layers)
         config = upstream_import("pht_tok.config")
+        self.stream = upstream_import("pht_tok.bitstream")
+        self.color = upstream_import("third_party.DCVC.src.utils.transforms")
+        self.to_yuv = api.centered_yuv
         profile_name = {"a3": "psnr", "a4": "perceptual"}[base_variant]
         filenames = config.checkpoint_filenames(self.mode_name)
         directory = weight_directory(checkpoint, filenames[1])
         settings = api.official_settings()
         self.reset_interval = settings["reset_interval"]
         self.skip = settings["skip_threshold"]
-        self.weights, base_id = config.resolve_checkpoint(
-            directory, self.mode_name, profile_name, self.skip
+        self.endpoint = api.PHTTok(
+            backend=self.mode_name,
+            checkpoint=directory,
+            device=str(self.device),
+            mode="progressive",
+            precision=self.precision,
+            profile=profile_name,
+            layers=capabilities.layers,
+            reference_layers=capabilities.reference_stage,
         )
-        digests = config.profile_hashes(self.mode_name, profile_name)
-        self.hashes = tuple(digests[name] for name in filenames)
-        if self.drec_spec is not None:
-            self.native_id = _drec_native_id(base_id, self.drec_spec.spec_sha256)
-            profile = (f"pht2-l{self.mode.layers}-r{capabilities.reference_stage}"
-                       f"-s{self.skip}-drec-{self.drec_spec.spec_sha256[:12]}")
+        self.mode = self.endpoint.mode
+        self.weights = self.endpoint.weights
+        self.hashes = self.endpoint.weight_hashes
+        self.native_id = self.endpoint.model_id
+        if self.endpoint.drec_spec is not None:
+            profile = (
+                f"pht2-l{self.mode.layers}-r{capabilities.reference_stage}"
+                f"-s{self.skip}-drec-{self.endpoint.drec_spec.spec_sha256[:12]}"
+            )
         else:
-            self.native_id = base_id
             profile = f"pht2-l{self.mode.layers}-r{capabilities.reference_stage}-s{self.skip}"
         self.identity = CodecIdentity(name, variant, ORDERED, self.hashes, profile)
-
-    def _peer(self, kind: Any) -> Any:
-        networks = self.load_networks(self.networks, self.weights, self.mode_name, self.skip)
-        with self.torch.cuda.device(self.device):
-            if self.drec_spec is not None:
-                install_drec_proxies(
-                    networks, self.hashes[0], self.hashes[1],
-                    self.mode_name, self.skip, self.drec_spec,
-                )
-            return kind(networks, self.native_id, backend=self.mode_name)
 
     def create_encoder(self) -> PHTEncoder:
         return PHTEncoder(self)
@@ -97,7 +85,7 @@ class PHTEncoder:
     def __init__(self, backend: PHTTokBackend):
         self.backend = backend
         self.lane = CudaLane(backend.torch, backend.device)
-        self.peer = backend._peer(backend.codec.PHTEncoder)
+        self.peer = backend.endpoint.create_pht_encoder()
         self.timeline = PredictiveTimeline(backend.capabilities, backend.reset_interval)
 
     def encode(self, frames: FrameBatch, *, qp: int | None = None,
@@ -132,7 +120,7 @@ class PHTDecoder:
     def __init__(self, backend: PHTTokBackend):
         self.backend = backend
         self.lane = CudaLane(backend.torch, backend.device)
-        self.peer = backend._peer(backend.codec.PHTDecoder)
+        self.peer = backend.endpoint.create_pht_decoder()
         self.active: UnitDescriptor | None = None
 
     def _check_header(self, d: UnitDescriptor, payload: bytes) -> None:

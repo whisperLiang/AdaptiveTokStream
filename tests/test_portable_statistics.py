@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from scripts.portable_statistics import crossed_bootstrap, display_qoe
+from benchmarks.portable_statistics import crossed_bootstrap, display_qoe
 
 
 def test_qoe_is_affine_above_train_p90_and_does_not_double_penalize_drop():

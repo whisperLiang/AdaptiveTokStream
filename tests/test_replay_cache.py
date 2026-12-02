@@ -8,7 +8,7 @@ from adaptivetokstream.media import write_json
 
 
 def test_replay_only_resumes_a_complete_matching_result(tmp_path, prepared, fake_backend):
-    from adaptivetokstream.experiments import replay_identity, replay_is_complete
+    from benchmarks.experiments import replay_identity, replay_is_complete
 
     trace = tmp_path / "trace.txt"
     trace.write_text("0 3\n1 2\n")
@@ -41,7 +41,7 @@ def test_replay_only_resumes_a_complete_matching_result(tmp_path, prepared, fake
 
 def test_warm_live_uses_two_train_units_and_clears_the_reference_chain(prepared, fake_backend, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    from scripts.replay_batch import warm_live
+    from benchmarks.replay_batch import warm_live
 
     backend = fake_backend(8)
     encoder, decoder = backend.create_encoder(), backend.create_decoder()

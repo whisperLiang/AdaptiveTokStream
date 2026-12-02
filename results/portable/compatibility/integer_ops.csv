@@ -1,3 +1,0 @@
-gpu,sm,operator,samples,integer_mismatches,status,sha256
-NVIDIA H100 PCIe,"[9, 0]",conv1x1_bias_wsilu,261120,0,PASS,690ec14de891198808475997dbeb6c844c06823f50f5591e16d4fcc72b4d23ef
-NVIDIA RTX A6000,"[8, 6]",conv1x1_bias_wsilu,261120,0,PASS,690ec14de891198808475997dbeb6c844c06823f50f5591e16d4fcc72b4d23ef

@@ -24,7 +24,7 @@ uv pip install --python .venv/bin/python -e '.[dev]'
 | 进程环境 | 固定依赖 | 推理配置 |
 | --- | --- | --- |
 | AdapTok | CP-AdapTok main `a1c1997c2117321d26ffbedcbe2d433d560904df` | Python 3.10，PyTorch 2.5.1+cu121，FP32 |
-| Ordered PHT | CP-AdapTok Ordered `cb7104dd50f457f0d6c19cf9fb2d83270fcdac62` | Python 3.12，PyTorch 2.9.1+cu130，dual CUDA 与 rANS，FP16 / DREC INT16 |
+| Ordered PHT | CP-AdapTok Ordered `53a7a207705c54a4e087d1704cc12b58cb610b6f` | Python 3.12，PyTorch 2.9.1+cu130，统一 dual CUDA 与 rANS，FP16 / DREC INT16 |
 | Native DCVC | CP-AdapTok main，DCVC `cbdae87a5445114cdc7f48816da63ea80bdeac40` | Python 3.12，PyTorch 2.9.1+cu130，official CUDA，FP16 |
 
 AdapTok 环境可用 [主分支锁文件](third_party/CP-AdapTok-main/baselines/adaptok/requirements-lock.txt) 安装依赖。固定 Hugging Face revision `c514b22615a140c06f4c9792e93cbef9e5c79f32` 的 `config.json` 与 `model.safetensors` 用 `scripts/fetch_weights.py` 下载，加载时会调用上游官方校验。Ordered L8/L16 复用训练完成的 A3/A4 目录，目录需包括官方 I 帧权重和对应 LD / HT-S 权重。Native 目录使用官方 I、LD、HT-S 权重。权重身份由加载时计算的 SHA256 校验。
@@ -82,9 +82,9 @@ python -m adaptivetokstream socket-demo --asset artifacts/ld --backend pht_ld \
 
 `socket-demo` 检查双端应用字节并保存接收端无损 RGB24/NUT 视频。Live 演示使用 `--prepared artifacts/video --mode live`。同机 TCP 使用应用层 Trace 节奏控制，指标按实际应用字节统计。Native 在同一应用中运行双角色时使用独立解码进程，运行表报告 IPC。
 
-## 复现
+## 复现与评测
 
 - [API、参考依赖与协议](docs/DOMAIN.md)
 - [上游审计](docs/UPSTREAM_AUDIT.md)
-- [实验复现命令](results/unified/reproduction_commands.md)
-- [工程与科研报告](results/unified/final_report.md)
+- [历史归档说明](results/README.md)
+- 统一实验入口：`python -m benchmarks <suite>`（涵盖 `cohort`、`matrix`、`replay`、`online-tcp`、`cross-host-tcp`、`portable-gates`、`statistics` 等）

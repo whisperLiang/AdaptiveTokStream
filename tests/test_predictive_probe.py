@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from scripts.probe_predictive import compare_tensors, matrix_entry, tensor_snapshot
+from benchmarks.probe_predictive import compare_tensors, matrix_entry, tensor_snapshot
 
 
 def test_compare_tensors_reports_first_difference_and_original_layout():
