@@ -15,14 +15,13 @@ H100_IP = os.environ.get("ATS_LOCAL_HOST", "192.168.66.170")
 A6000_IP = os.environ.get("ATS_REMOTE_HOST", "192.168.66.205")
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"]
 H100_PY = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
-H100_EXT = os.environ.get("ATS_EXTENSION_DIR", str(ROOT / "third_party/CP-AdapTok-ordered/.build/pht-tok/dual/site"))
-_DEFAULT_ORDERED = Path(os.environ.get("ATS_ORDERED_WEIGHTS", str(ROOT / "artifacts/weights/ordered")))
-H100_A3 = str(Path(os.environ.get("ATS_A3_WEIGHTS", _DEFAULT_ORDERED / "a3")))
+H100_EXT = os.environ.get("ATS_EXTENSION_DIR", str(ROOT / "third_party/CP-AdapTok-pht-tok/.build/pht-tok/dual/site"))
+H100_WEIGHTS = os.environ.get("ATS_PHT_TOK_WEIGHTS", str(ROOT / "weights/pht_tok"))
 
 A6000_ROOT = os.environ.get("ATS_REMOTE_ROOT", "")
 A6000_PY = os.environ.get("ATS_REMOTE_PYTHON", "python3")
 A6000_EXT = os.environ.get("ATS_REMOTE_EXTENSION_DIR", f"{A6000_ROOT}/ext/site" if A6000_ROOT else "")
-A6000_A3 = os.environ.get("ATS_REMOTE_A3_WEIGHTS", f"{A6000_ROOT}/checkpoints/a3" if A6000_ROOT else "")
+A6000_WEIGHTS = os.environ.get("ATS_REMOTE_PHT_TOK_WEIGHTS", f"{A6000_ROOT}/weights/pht_tok" if A6000_ROOT else "")
 
 
 def _h100_env() -> dict[str, str]:
@@ -64,7 +63,7 @@ def run_h100_to_a6000(backend: str, variant: str) -> dict[str, Any]:
         f"CUDA_VISIBLE_DEVICES=0 PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 "
         f"ATS_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
         f"{A6000_PY} -m adaptivetokstream run-receiver "
-        f"--backend {backend} --variant {variant} --checkpoint {A6000_A3} "
+        f"--backend {backend} --variant {variant} --checkpoint {A6000_WEIGHTS} "
         f"--host {A6000_IP} --port 0 --timeout 180 "
         f"--ready-file {remote_dir}/ready.json --output {remote_dir}/receiver"
     )
@@ -153,7 +152,7 @@ def run_a6000_to_h100(backend: str, variant: str) -> dict[str, Any]:
         f"CUDA_VISIBLE_DEVICES=0 PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 "
         f"ATS_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
         f"{A6000_PY} -m adaptivetokstream encode-video "
-        f"--backend {backend} --variant {variant} --checkpoint {A6000_A3} "
+        f"--backend {backend} --variant {variant} --checkpoint {A6000_WEIGHTS} "
         f"--prepared {A6000_ROOT}/repo/artifacts/data/long/soapbox --qp 32 --output {remote_asset}"
     )
     subprocess.run(["ssh", *SSH_OPTS, A6000_IP, enc_cmd], check=True)
@@ -165,7 +164,7 @@ def run_a6000_to_h100(backend: str, variant: str) -> dict[str, Any]:
     rx_proc = subprocess.Popen(
         [
             H100_PY, "-m", "adaptivetokstream", "run-receiver",
-            "--backend", backend, "--variant", variant, "--checkpoint", H100_A3,
+            "--backend", backend, "--variant", variant, "--checkpoint", H100_WEIGHTS,
             "--host", H100_IP, "--port", "0", "--timeout", "180",
             "--ready-file", str(ready_file), "--output", str(rx_dir),
         ],
@@ -227,10 +226,10 @@ def run_a6000_to_h100(backend: str, variant: str) -> dict[str, Any]:
 
 def main() -> int:
     results = {
-        "h100_to_a6000_pht_ld": run_h100_to_a6000("pht_ld", "a3-drec"),
-        "h100_to_a6000_pht_hts": run_h100_to_a6000("pht_hts", "a3-drec"),
-        "a6000_to_h100_pht_ld": run_a6000_to_h100("pht_ld", "a3-drec"),
-        "a6000_to_h100_pht_hts": run_a6000_to_h100("pht_hts", "a3-drec"),
+        "h100_to_a6000_pht_ld": run_h100_to_a6000("pht_ld", "drec"),
+        "h100_to_a6000_pht_hts": run_h100_to_a6000("pht_hts", "drec"),
+        "a6000_to_h100_pht_ld": run_a6000_to_h100("pht_ld", "drec"),
+        "a6000_to_h100_pht_hts": run_a6000_to_h100("pht_hts", "drec"),
     }
     out_path = ROOT / "results/portable/verified/cross_host_tcp.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)

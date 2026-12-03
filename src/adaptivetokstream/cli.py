@@ -197,10 +197,10 @@ def doctor(cfg, output: Path | None) -> dict:
     import subprocess
     import sysconfig
 
-    from .backends.upstream import MAIN, ORDERED, ROOT, SF_ADAPTOK, checkout, git, sha256
+    from .backends.upstream import MAIN, PHT_TOK, ROOT, SF_ADAPTOK, checkout, git, sha256
     from .media import write_json
 
-    labels = {"sf_adaptok": SF_ADAPTOK, "ordered": ORDERED, "adaptok": MAIN}
+    labels = {"sf_adaptok": SF_ADAPTOK, "pht_tok": PHT_TOK, "adaptok": MAIN}
     report = {"effective_config": cfg.to_dict(), "source_commit": git(ROOT, "rev-parse", "HEAD"),
               "python": platform.python_version(), "python_executable": sys.executable,
               "ext_suffix": sysconfig.get_config_var("EXT_SUFFIX"),

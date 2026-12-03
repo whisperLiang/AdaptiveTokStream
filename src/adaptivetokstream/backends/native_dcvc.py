@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -22,9 +23,9 @@ from .contracts import (
     make_unit,
 )
 from .predictive import CudaLane, PredictiveRuntime, PredictiveTimeline, weight_directory
-from .upstream import MAIN, ORDERED, read_json, upstream_import, verify_hash
+from .upstream import MAIN, PHT_TOK, read_json, upstream_import, verify_hash
 
-_DREC_PROFILES = {"drec": "official", "a3-drec": "psnr", "a4-drec": "perceptual"}
+_DREC_VARIANTS = ("drec", "matched-drec")
 
 
 def _official_stock_weights(root: Path, mode: str, checkpoint: Path) -> tuple[Path, tuple[str, ...]]:
@@ -39,38 +40,12 @@ class NativeDCVCBackend(PredictiveRuntime):
                  *, variant: str | None = None):
         self.mode = name.removeprefix("native_")
         self.variant = variant
-        self.use_drec = variant in _DREC_PROFILES
-        family = "ordered" if self.use_drec else "native"
+        self.use_drec = variant in _DREC_VARIANTS
+        family = "pht_tok" if self.use_drec else "native"
         super().__init__(family, device)
         self.capabilities = capabilities
-        self.endpoint: Any = None
         if self.use_drec:
-            assert variant is not None
-            api = upstream_import("pht_tok.api")
-            config = upstream_import("pht_tok.config")
-            self.native = upstream_import("pht_tok.native.adapter")
-            self.nal_type = upstream_import("pht_tok.native.wire").NativeNAL
-            self.unit_type = upstream_import("pht_tok.native.units").Unit
-            filenames = config.checkpoint_filenames(self.mode)
-            directory = weight_directory(checkpoint, filenames[1])
-            self.endpoint = api.PHTTok(
-                backend=self.mode,
-                checkpoint=directory,
-                device=str(self.device),
-                mode="native",
-                precision="drec",
-                profile=_DREC_PROFILES[variant],
-            )
-            settings = api.official_settings()
-            self.weights = self.endpoint.weights
-            self.hashes = self.endpoint.weight_hashes
-            self.skip = settings["skip_threshold"]
-            self.reset_interval = settings["reset_interval"]
-            if api.NATIVE_FRAMES[self.mode] != capabilities.frames_per_unit:
-                raise ValueError("DCVC capability does not match the locked native unit size")
-            spec_digest = self.endpoint.drec_spec.spec_sha256[:12]
-            profile = f"dcvc-uf-nal-s{self.skip}-drec-{spec_digest}"
-            self.identity = CodecIdentity(name, variant, ORDERED, self.hashes, profile)
+            self._configure_drec(name, checkpoint, variant)
         else:
             self.native = upstream_import("baselines.dcvc_uf.native")
             self.nal_type = upstream_import("baselines.dcvc_uf.official").NativeNAL
@@ -83,10 +58,47 @@ class NativeDCVCBackend(PredictiveRuntime):
                 raise ValueError("DCVC capability does not match the locked native unit size")
             self.identity = CodecIdentity(name, "official", MAIN, self.hashes, f"dcvc-uf-nal-s{self.skip}")
 
+    def _configure_drec(self, name: str, checkpoint: Path, variant: str | None) -> None:
+        config = upstream_import("pht_tok.config")
+        self.native = upstream_import("pht_tok.native.adapter")
+        self.nal_type = upstream_import("pht_tok.native.wire").NativeNAL
+        self.unit_type = upstream_import("pht_tok.native.units").Unit
+        spec = upstream_import("pht_tok.drec.spec").load_drec_spec()
+        self.skip = config.SKIP_THRESHOLD
+        self.reset_interval = config.RESET_INTERVAL
+        if config.NATIVE_FRAMES[self.mode] != self.capabilities.frames_per_unit:
+            raise ValueError("DCVC capability does not match the locked native unit size")
+        filename = None
+        if variant == "matched-drec":
+            weights = weight_directory(checkpoint, config.CHECKPOINT_FILENAMES[self.mode])
+            self.weights, _, self.hashes = config.resolve_checkpoint_bundle(
+                weights, self.mode, self.skip, precision="drec", drec_spec=spec,
+            )
+        else:
+            filename = config.official_video_filename(self.mode)
+            self.weights, self.hashes = _official_stock_weights(self.root, self.mode, checkpoint)
+            for digest in self.hashes:
+                spec.for_checkpoint(digest)
+        self.drec_networks = partial(
+            self.native.NativeNetworks, video_filename=filename, precision="drec",
+            weight_hashes=self.hashes, drec_spec=spec,
+        )
+        bitstream_config = f"dcvc-uf-nal-s{self.skip}-drec-{spec.spec_sha256[:12]}"
+        self.identity = CodecIdentity(name, variant or "drec", PHT_TOK, self.hashes, bitstream_config)
+
     def networks(self) -> Any:
-        if self.endpoint is not None:
-            return self.endpoint.create_networks()
-        return self.load_networks(self.native.NativeNetworks, self.weights, self.mode, self.skip)
+        factory = self.drec_networks if self.use_drec else self.native.NativeNetworks
+        return self.load_networks(factory, self.weights, self.mode, self.skip)
+
+    def reference_digest(self, peer: Any, reset_or_intra: bool) -> str:
+        proxy = peer.video.proxy
+        if proxy is None or not hasattr(proxy, "audit_reference"):
+            return ""
+        reference = proxy.audit_reference(reset_or_intra)
+        if self.use_drec:
+            # The Native DREC encoder prepares memory for the next unit before the decoder does.
+            reference = reference[-1:]
+        return f"{int(reset_or_intra)}:{self.native.tensor_digest(reference)}"
 
     def create_encoder(self) -> NativeEncoder:
         return NativeEncoder(self)
@@ -134,12 +146,7 @@ class NativeEncoder:
                          reference_version=version, reference_stage=1)
 
     def reference_digest(self) -> str:
-        if hasattr(self.peer, "reference_digest"):
-            return str(self.peer.reference_digest(self.last_reset_ref))
-        proxy = self.peer.video.proxy
-        if proxy is None or not hasattr(proxy, "audit_reference"):
-            return ""
-        return f"{int(self.last_reset_ref)}:{self.backend.native.tensor_digest(proxy.audit_reference(self.last_reset_ref))}"
+        return self.backend.reference_digest(self.peer, self.last_reset_ref)
 
     def reset(self) -> None:
         self.timeline.reset()
@@ -199,12 +206,7 @@ class NativeDecoder:
         return nal, packet
 
     def reference_digest(self) -> str:
-        if hasattr(self.peer, "reference_digest"):
-            return str(self.peer.reference_digest(self.last_reset_ref))
-        proxy = self.peer.video.proxy
-        if proxy is None or not hasattr(proxy, "audit_reference"):
-            return ""
-        return f"{int(self.last_reset_ref)}:{self.backend.native.tensor_digest(proxy.audit_reference(self.last_reset_ref))}"
+        return self.backend.reference_digest(self.peer, self.last_reset_ref)
 
     def retire(self, unit_id: int) -> None:
         pass

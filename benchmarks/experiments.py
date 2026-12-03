@@ -19,7 +19,7 @@ from adaptivetokstream.profiling import benchmark, freeze_prior, profile_codec
 def verify_source_metadata(metadata: dict, cohort: str) -> None:
     if (metadata.get("width"), metadata.get("height")) != (1920, 1080):
         raise ValueError("experiments require a prepared native 1920×1080 source")
-    plans = read_json(checkout("ordered") / "configs/sequence_manifest.json")
+    plans = read_json(checkout("pht_tok") / "configs/sequence_manifest.json")
     allowed = {
         "calibration": plans["training"]["holdout"],
         "historical": plans["validation"],

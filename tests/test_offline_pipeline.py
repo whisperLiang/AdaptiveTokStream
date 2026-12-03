@@ -9,10 +9,10 @@ import pytest
 
 @pytest.mark.model
 def test_cli_offline_profiles_real_frames_and_serializes_valid_pts(tmp_path):
-    if os.environ.get("ATS_TEST_FAMILY") != "ordered":
-        pytest.skip("run with the pinned Ordered CUDA environment")
+    if os.environ.get("ATS_TEST_FAMILY") != "pht_tok":
+        pytest.skip("run with the pinned PHT-Tok CUDA environment")
     video = Path(os.environ["ATS_GPU_FIXTURE"])
-    weights = Path(os.environ["ATS_PREDICTIVE_WEIGHTS"]) / "a3"
+    weights = Path(os.environ["ATS_PREDICTIVE_WEIGHTS"])
     common = ["--backend", "pht_hts", "--checkpoint", str(weights)]
     asset, rd, sim, evaluation = [tmp_path / v for v in ("asset", "rd", "sim", "evaluation")]
 

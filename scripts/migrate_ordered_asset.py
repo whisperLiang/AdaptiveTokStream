@@ -2,7 +2,7 @@
 
 Preserves strict runtime CodecIdentity equality by verifying bitstream integrity and
 provenance offline, copying `units.bin` verbatim (bit-for-bit identical payload_sha256),
-and re-signing `hello.bin` and `asset.json` for the current pinned `ORDERED` commit.
+and re-signing `hello.bin` and `asset.json` for the archived upstream commit.
 """
 
 from __future__ import annotations
@@ -19,10 +19,11 @@ from typing import Any
 
 from adaptivetokstream.asset import ASSET_SCHEMA, VideoAsset, cache_key
 from adaptivetokstream.backends.contracts import CodecIdentity
-from adaptivetokstream.backends.upstream import ORDERED, read_json, sha256
+from adaptivetokstream.backends.upstream import read_json, sha256
 from adaptivetokstream.media import write_json
 from adaptivetokstream.protocol import write_hello
 
+ARCHIVE_COMMIT = "53a7a207705c54a4e087d1704cc12b58cb610b6f"
 AUDITED_EQUIVALENT_ORDERED_COMMITS = frozenset(
     {
         "73946752f8f8b6fe2c93a9954faa7140c1e3c458",
@@ -48,6 +49,8 @@ def _check_migratable_codec(codec: CodecIdentity, target_commit: str) -> None:
         raise ValueError(
             f"refusing to migrate unaudited Ordered commit {codec.upstream_commit}"
         )
+    if target_commit != ARCHIVE_COMMIT and target_commit not in AUDITED_EQUIVALENT_ORDERED_COMMITS:
+        raise ValueError(f"refusing to migrate to unaudited Ordered target {target_commit}")
 
 
 def _verify_pht_unit_containers(asset: VideoAsset) -> int:
@@ -89,7 +92,7 @@ def migrate_asset(
     source: Path,
     output: Path,
     *,
-    target_commit: str = ORDERED,
+    target_commit: str = ARCHIVE_COMMIT,
     verify_headers: bool = True,
 ) -> dict[str, Any]:
     """Migrate a verified Ordered VOD asset to `target_commit` without modifying `units.bin`."""
@@ -159,7 +162,7 @@ def migrate_stage_prior(
     source: Path,
     output: Path,
     *,
-    target_commit: str = ORDERED,
+    target_commit: str = ARCHIVE_COMMIT,
 ) -> dict[str, Any]:
     """Migrate a frozen Calibration `stage-prior.json` manifest to `target_commit`."""
     doc = read_json(source)
@@ -188,7 +191,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True, help="Source VOD asset directory")
     parser.add_argument("--output", type=Path, required=True, help="Migrated VOD asset directory")
-    parser.add_argument("--target-commit", default=ORDERED)
+    parser.add_argument("--target-commit", default=ARCHIVE_COMMIT)
     parser.add_argument("--skip-header-check", action="store_true")
     parser.add_argument("--prior", type=Path, help="Optional stage-prior.json to migrate")
     parser.add_argument("--prior-output", type=Path, help="Destination path for migrated stage-prior.json")

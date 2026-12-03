@@ -12,10 +12,9 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 PY_NATIVE = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
-EXT_SITE = os.environ.get("ATS_EXTENSION_DIR", str(ROOT / "third_party/CP-AdapTok-ordered/.build/pht-tok/dual/site"))
+EXT_SITE = os.environ.get("ATS_EXTENSION_DIR", str(ROOT / "third_party/CP-AdapTok-pht-tok/.build/pht-tok/dual/site"))
 OFFICIAL_CKPT = Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", str(ROOT / "artifacts/weights/official")))
-_DEFAULT_ORDERED = Path(os.environ.get("ATS_ORDERED_WEIGHTS", str(ROOT / "artifacts/weights/ordered")))
-A3_CKPT = Path(os.environ.get("ATS_A3_WEIGHTS", _DEFAULT_ORDERED / "a3"))
+PHT_WEIGHTS = Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", ROOT / "weights/pht_tok"))
 PREPARED = ROOT / "artifacts/data/long/soapbox"
 
 
@@ -167,8 +166,8 @@ def main() -> int:
     work_dir = ROOT / "artifacts/portable/online_h100"
     out_file = ROOT / "results/portable/verified/h100_online_tcp.json"
     cases = [
-        ("pht_ld_a3_drec", "pht_ld", "a3-drec", A3_CKPT),
-        ("pht_hts_a3_drec", "pht_hts", "a3-drec", A3_CKPT),
+        ("pht_ld_drec", "pht_ld", "drec", PHT_WEIGHTS),
+        ("pht_hts_drec", "pht_hts", "drec", PHT_WEIGHTS),
         ("native_ld_drec", "native_ld", "drec", OFFICIAL_CKPT),
         ("native_hts_drec", "native_hts", "drec", OFFICIAL_CKPT),
     ]

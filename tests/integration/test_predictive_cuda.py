@@ -11,7 +11,7 @@ import pytest
 
 from adaptivetokstream.backends.contracts import FrameBatch
 from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.backends.upstream import upstream_import
+from adaptivetokstream.backends.upstream import checkout, upstream_import
 from adaptivetokstream.backends.worker import IsolatedDecoder
 from adaptivetokstream.buffer import ProgressiveReceiver
 
@@ -53,22 +53,22 @@ def batches(rgb, pts, delay):
 
 
 @pytest.mark.parametrize("backend,variant,layers", [
-    ("pht_ld", "a3", 8), ("pht_hts", "a3", 16),
-    ("pht_ld", "a4", 8), ("pht_hts", "a4", 8),
-    ("pht_ld", "a3", 16), ("pht_hts", "a3", 8),
+    ("pht_ld", "fp16", 8), ("pht_hts", "fp16", 8),
+    ("pht_ld", "fp16", 16), ("pht_hts", "fp16", 16),
+    ("pht_ld", "drec", 8), ("pht_hts", "drec", 8),
 ])
-def test_ordered_native_bytes_incremental_and_dynamic_reference(inputs, backend, variant, layers):
-    if os.environ.get("ATS_TEST_FAMILY") != "ordered":
-        pytest.skip("run Ordered and official CUDA extensions in separate interpreters")
+def test_pht_tok_native_bytes_incremental_and_dynamic_reference(inputs, backend, variant, layers):
+    if os.environ.get("ATS_TEST_FAMILY") != "pht_tok":
+        pytest.skip("run PHT-Tok and official CUDA extensions in separate interpreters")
     torch, rgb, pts, input_digest = inputs
-    weights = Path(os.environ["ATS_PREDICTIVE_WEIGHTS"]) / variant
+    weights = Path(os.environ["ATS_PREDICTIVE_WEIGHTS"])
     b = build_backend(BackendConfig(backend, variant, layers, checkpoint=weights))
     tx = b.create_encoder()
     rx = ProgressiveReceiver(b.create_decoder(), b.identity, b.capabilities)
     independent = ProgressiveReceiver(b.create_decoder(), b.identity, b.capabilities)
     api = upstream_import("pht_tok.api")
     native = api.PHTTok(backend.removeprefix("pht_"), weights, layers=layers,
-                        reference_layers=b.capabilities.reference_stage)
+                        reference_layers=b.capabilities.reference_stage, precision=variant)
     records = []
     for n, (batch, intra) in enumerate(batches(rgb, pts, b.capabilities.frames_per_unit)):
         qp = (16, 32, 48, 63)[n % 4]
@@ -112,11 +112,11 @@ def test_ordered_native_bytes_incremental_and_dynamic_reference(inputs, backend,
 
 
 @pytest.mark.parametrize("name", ["pht_ld", "pht_hts"])
-def test_ordered_isolated_worker_matches_gpu_output_and_recovers(inputs, name):
-    if os.environ.get("ATS_TEST_FAMILY") != "ordered":
-        pytest.skip("run Ordered and official CUDA extensions in separate interpreters")
+def test_pht_tok_isolated_worker_matches_gpu_output_and_recovers(inputs, name):
+    if os.environ.get("ATS_TEST_FAMILY") != "pht_tok":
+        pytest.skip("run PHT-Tok and official CUDA extensions in separate interpreters")
     torch, rgb, pts, _ = inputs
-    backend = build_backend(BackendConfig(name, checkpoint=Path(os.environ["ATS_PREDICTIVE_WEIGHTS"]) / "a3"))
+    backend = build_backend(BackendConfig(name, checkpoint=Path(os.environ["ATS_PREDICTIVE_WEIGHTS"])))
     encoder = backend.create_encoder()
     direct = backend.create_decoder()
     worker = backend.create_decoder(isolated=True)
@@ -152,9 +152,42 @@ def test_ordered_isolated_worker_matches_gpu_output_and_recovers(inputs, name):
 
 
 @pytest.mark.parametrize("name", ["native_ld", "native_hts"])
+@pytest.mark.parametrize("variant,weight_env", [("drec", "ATS_OFFICIAL_WEIGHTS"),
+                                                ("matched-drec", "ATS_PREDICTIVE_WEIGHTS")])
+def test_pht_tok_native_drec_controls(inputs, name, variant, weight_env):
+    if os.environ.get("ATS_TEST_FAMILY") != "pht_tok" or not os.environ.get(weight_env):
+        pytest.skip(f"requires PHT-Tok and {weight_env}")
+    torch, rgb, pts, _ = inputs
+    backend = build_backend(BackendConfig(name, variant, checkpoint=Path(os.environ[weight_env])))
+    mode = name.removeprefix("native_")
+    kind = "configs/baselines/dcvc_uf.json" if variant == "drec" else "pht_tok/manifest.json"
+    group = "weights" if variant == "drec" else "files"
+    weights = json.loads((checkout("pht_tok") / kind).read_bytes())[group]
+    assert backend.identity.weights_sha256[1] == weights[mode]["sha256"]
+    tx = backend.create_encoder()
+    rx = backend.create_decoder()
+    peer = backend.create_decoder()
+    previous_digest = None
+    try:
+        for batch, intra in batches(rgb, pts, backend.capabilities.frames_per_unit):
+            unit = tx.encode(batch, qp=32, force_intra=intra)
+            result = rx.decode_fragment(unit.descriptor, 0, unit.payload, 1)
+            control = peer.decode_fragment(unit.descriptor, 0, unit.payload, 1)
+            assert torch.equal(result.frames, control.frames)
+            assert result.reference_committed
+            digest = tx.reference_digest()
+            assert digest and digest != previous_digest
+            assert digest == rx.reference_digest() == peer.reference_digest()
+            previous_digest = digest
+    finally:
+        for endpoint in (tx, rx, peer):
+            endpoint.close()
+
+
+@pytest.mark.parametrize("name", ["native_ld", "native_hts"])
 def test_native_dcvc_bytes_and_frames(inputs, name, tmp_path):
     if os.environ.get("ATS_TEST_FAMILY") != "native":
-        pytest.skip("run native and Ordered CUDA extensions in separate interpreters")
+        pytest.skip("run native and PHT-Tok CUDA extensions in separate interpreters")
     torch, rgb, pts, input_digest = inputs
     b = build_backend(BackendConfig(name, checkpoint=Path(os.environ["ATS_PREDICTIVE_WEIGHTS"])))
     weights = Path(os.environ["ATS_PREDICTIVE_WEIGHTS"])

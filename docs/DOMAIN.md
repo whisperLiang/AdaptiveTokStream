@@ -11,7 +11,7 @@
 | `prepare_decode / finish_decode` | 分离已收到、已提交 GPU 作业、已完成解码 |
 | `freeze / retire` | 冻结显示，释放缓存，同时保留已经提交的参考身份 |
 
-Reference Prefix 精确对应有状态后端的约定参考档位（Ordered PHT 约定档或 SF-AdapTok 的 Stage-1 Base-Anchor）。第一个完整 Intra 单元开启新的参考版本（支持 PHT/Native 的单帧单档 I 单元与 SF-AdapTok 的四帧七档渐进 Intra Chunk），同版本后续单元依赖前一单元。更短的 Display Prefix 可以显示，超过 Reference Prefix 的增强只改变当前显示。Ordered 单活动会话切换后，旧增强计作已作废字节；SF-AdapTok 解码端分离单元入口参考与已提交参考，支持同一四帧单元的多档无偏重渲染。每帧的显示是独立冻结的，单元尾帧仍可使用截止前到达的增强。Late Reference 在后续仍有依赖价值时可提交。
+Reference Prefix 精确对应有状态后端的约定参考档位（PHT-Tok PHT 约定档或 SF-AdapTok 的 Stage-1 Base-Anchor）。第一个完整 Intra 单元开启新的参考版本（支持 PHT/Native 的单帧单档 I 单元与 SF-AdapTok 的四帧七档渐进 Intra Chunk），同版本后续单元依赖前一单元。更短的 Display Prefix 可以显示，超过 Reference Prefix 的增强只改变当前显示。PHT-Tok 单活动会话切换后，旧增强计作已作废字节；SF-AdapTok 解码端分离单元入口参考与已提交参考，支持同一四帧单元的多档无偏重渲染。每帧的显示是独立冻结的，单元尾帧仍可使用截止前到达的增强。Late Reference 在后续仍有依赖价值时可提交。
 
 ## TCP v2
 

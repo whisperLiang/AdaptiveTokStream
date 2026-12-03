@@ -10,7 +10,7 @@ from adaptivetokstream.backends.registry import BackendConfig, backends, capabil
 @pytest.mark.parametrize("name,unit,layers,reference,intra_unit,intra_layers", [
     ("sf_adaptok", 4, 7, 1, 4, 7),
     ("pht_ld", 1, 8, 5, 1, 1),
-    ("pht_hts", 8, 16, 8, 1, 1),
+    ("pht_hts", 8, 8, 4, 1, 1),
     ("native_ld", 1, 1, 1, 1, 1),
     ("native_hts", 8, 1, 1, 1, 1),
     ("adaptok_budget", 16, 1, 0, 1, 1),
@@ -31,7 +31,7 @@ def test_registry_distinguishes_native_units(name, unit, layers, reference, intr
     BackendConfig(variant="s0"), BackendConfig("adaptok", variant="s0"),
     BackendConfig("adaptok_budget", layers=7), BackendConfig("sf_adaptok", reference_stage=2),
     BackendConfig("pht_ld", layers=4),
-    BackendConfig("pht_hts", variant="native"), BackendConfig("native_ld", reference_stage=1),
+    BackendConfig("pht_hts", variant="native"), BackendConfig("pht_ld", variant="a3"), BackendConfig("native_ld", reference_stage=1),
     BackendConfig("pht_ld", reference_stage=True), BackendConfig("pht_ld", layers=8.0),
 ])
 def test_invalid_backend_combinations_are_rejected(cfg):
@@ -39,8 +39,8 @@ def test_invalid_backend_combinations_are_rejected(cfg):
         capabilities(cfg)
 
 
-def test_ordered_variant_can_change_real_reference_stage():
-    config = BackendConfig("pht_ld", variant="a4", layers=16)
+def test_pht_tok_negotiates_geometry_independently_of_precision():
+    config = BackendConfig("pht_ld", variant="drec", layers=16)
     assert capabilities(config).reference_stage == 10
     assert capabilities(replace(config, reference_stage=3)).reference_stage == 3
 
@@ -54,10 +54,21 @@ def test_one_upstream_runtime_owns_each_python_namespace(monkeypatch, tmp_path):
     assert upstream.activate("adaptok") == tmp_path / "adaptok"
     assert upstream.activate("adaptok") == tmp_path / "adaptok"
     with pytest.raises(RuntimeError, match="separate Python process"):
-        upstream.activate("ordered")
+        upstream.activate("pht_tok")
     assert checked == [("adaptok", upstream.MAIN), ("AdapTok", upstream.ADAPTOK)]
 
     checked.clear()
     monkeypatch.setattr(upstream, "_active", None)
     assert upstream.activate("sf_adaptok") == tmp_path / "sf_adaptok"
     assert checked == [("sf_adaptok", upstream.SF_ADAPTOK)]
+
+
+def test_registry_defaults_to_the_formal_pht_tok_bundle(monkeypatch, tmp_path):
+    from adaptivetokstream.backends import registry
+
+    monkeypatch.setenv("ATS_CP_PHT_TOK", str(tmp_path))
+    monkeypatch.setattr(registry, "_pht_tok", lambda config, caps, checkpoint: (config.backend, caps, checkpoint))
+    backend, caps, checkpoint = registry.build_backend(BackendConfig("pht_hts"))
+    assert backend == "pht_hts"
+    assert (caps.layers, caps.reference_stage) == (8, 4)
+    assert checkpoint == tmp_path / "weights/pht_tok"

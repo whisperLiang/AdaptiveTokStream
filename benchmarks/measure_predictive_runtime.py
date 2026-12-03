@@ -80,11 +80,11 @@ def main():
     _seed(272026)
     asset = VideoAsset.load(args.asset)
     identity, caps = asset.hello.codec, asset.hello.capabilities
-    is_ordered = identity.backend.startswith("pht_")
-    variant = identity.variant if (is_ordered or identity.variant != "official") else None
+    is_progressive = identity.backend.startswith("pht_")
+    variant = identity.variant if (is_progressive or identity.variant != "official") else None
     backend = build_backend(BackendConfig(identity.backend, variant,
-                                          caps.layers if is_ordered else None,
-                                          caps.reference_stage if is_ordered else None,
+                                          caps.layers if is_progressive else None,
+                                          caps.reference_stage if is_progressive else None,
                                           checkpoint=args.checkpoint))
     if (backend.identity, backend.capabilities) != (identity, caps):
         raise ValueError("decoder and asset identities disagree")

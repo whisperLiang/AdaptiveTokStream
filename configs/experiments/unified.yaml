@@ -33,12 +33,10 @@ qoe:
 cases:
   sf-adaptok: {backend: sf_adaptok, variant: adaptive, primary: true, role: ours}
   sf-adaptok-uniform: {backend: sf_adaptok, variant: uniform, role: ablation}
-  ld-a3-l8: {backend: pht_ld, variant: a3, layers: 8, primary: true, role: ours}
-  ld-a3-l16: {backend: pht_ld, variant: a3, layers: 16, role: ablation}
-  hts-a3-l16: {backend: pht_hts, variant: a3, layers: 16, primary: true, role: ours}
-  hts-a3-l8: {backend: pht_hts, variant: a3, layers: 8, role: ablation}
-  ld-a4-l8: {backend: pht_ld, variant: a4, layers: 8, role: ablation}
-  hts-a4-l8: {backend: pht_hts, variant: a4, layers: 8, role: ablation}
+  pht-ld: {backend: pht_ld, variant: fp16, layers: 8, primary: true, role: ours}
+  pht-hts: {backend: pht_hts, variant: fp16, layers: 8, primary: true, role: ours}
+  pht-ld-l16: {backend: pht_ld, variant: fp16, layers: 16, role: sensitivity}
+  pht-hts-l16: {backend: pht_hts, variant: fp16, layers: 16, role: sensitivity}
   native-ld: {backend: native_ld, primary: true, role: matched_baseline}
   native-hts: {backend: native_hts, primary: true, role: matched_baseline}
   adaptok-s128: {backend: adaptok_budget, variant: s128, primary: true, role: external_baseline}

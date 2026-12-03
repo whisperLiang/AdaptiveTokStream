@@ -9,8 +9,8 @@ from .contracts import CodecCapabilities, ProgressiveBackend, require_int
 QP_GRID = (16, 32, 48, 63)
 BUDGET_GRID = (1, 2, 3, 4, 5, 6, 7)
 SF_VARIANTS = (None, "adaptive", "uniform")
-ORDERED_VARIANTS = (None, "a3", "a4", "a3-drec", "a4-drec")
-NATIVE_VARIANTS = (None, "drec", "a3-drec", "a4-drec")
+PHT_PRECISIONS = (None, "fp16", "drec")
+NATIVE_VARIANTS = (None, "drec", "matched-drec")
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +37,7 @@ class _Spec:
             return _adaptok_capabilities(config, atomic=self.layers == 1)
         if self.family == "native":
             return _native_capabilities(config, self.frames)
-        return _ordered_capabilities(config, self.frames, self.layers)
+        return _pht_tok_capabilities(config, self.frames, self.layers)
 
 
 def _sf_adaptok_capabilities(config: BackendConfig) -> CodecCapabilities:
@@ -67,23 +67,23 @@ def _native_capabilities(config: BackendConfig, frames: int) -> CodecCapabilitie
                              isolate_native_peers=True)
 
 
-def _ordered_capabilities(config: BackendConfig, frames: int, nominal: int) -> CodecCapabilities:
-    if config.variant not in ORDERED_VARIANTS:
-        raise ValueError("Ordered PHT variant must be a3, a4, a3-drec, or a4-drec")
+def _pht_tok_capabilities(config: BackendConfig, frames: int, nominal: int) -> CodecCapabilities:
+    if config.variant not in PHT_PRECISIONS:
+        raise ValueError("PHT-Tok precision must be fp16 or drec")
     layers = nominal if config.layers is None else config.layers
     defaults = {(1, 8): 5, (1, 16): 10, (8, 8): 4, (8, 16): 8}
     if type(layers) is not int or (frames, layers) not in defaults:
-        raise ValueError("Ordered supports eight or sixteen progressive layers")
+        raise ValueError("PHT-Tok supports eight or sixteen progressive layers")
     reference = defaults[frames, layers] if config.reference_stage is None else config.reference_stage
-    require_int(reference, 1, layers, "Ordered reference stage")
+    require_int(reference, 1, layers, "PHT-Tok reference stage")
     return CodecCapabilities(frames, layers, reference, QP_GRID,
                              incremental_entropy_decode=True, max_active_decode_sessions=1)
 
 
 _REGISTRY = {
     "sf_adaptok": _Spec("sf_adaptok", 4, 7),
-    "pht_ld": _Spec("ordered", 1, 8),
-    "pht_hts": _Spec("ordered", 8, 16),
+    "pht_ld": _Spec("pht_tok", 1, 8),
+    "pht_hts": _Spec("pht_tok", 8, 8),
     "native_ld": _Spec("native", 1, 1),
     "native_hts": _Spec("native", 8, 1),
     "adaptok_budget": _Spec("adaptok", 16, 1),
@@ -110,12 +110,16 @@ def build_backend(config: BackendConfig) -> ProgressiveBackend:
     spec = spec_for(config)
     caps = spec.capabilities(config)
     checkpoint = config.checkpoint
+    if checkpoint is None and spec.family == "pht_tok":
+        from .upstream import checkout
+
+        checkpoint = checkout("pht_tok") / "weights/pht_tok"
     if checkpoint is None:
         raise ValueError(f"supply --checkpoint for {config.backend}")
     factories: dict[str, Callable[..., ProgressiveBackend]] = {
         "sf_adaptok": _sf_adaptok,
         "adaptok": _adaptok,
-        "ordered": _ordered,
+        "pht_tok": _pht_tok,
         "native": _native,
     }
     return factories[spec.family](config, caps, checkpoint.resolve())
@@ -136,10 +140,10 @@ def _adaptok(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -
     return AdapTokBackend(stride, checkpoint, config.device, config.tile_batch_size)
 
 
-def _ordered(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:
+def _pht_tok(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:
     from .pht_tok import PHTTokBackend
 
-    return PHTTokBackend(config.backend, config.variant or "a3", caps, checkpoint, config.device)
+    return PHTTokBackend(config.backend, config.variant or "fp16", caps, checkpoint, config.device)
 
 
 def _native(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:

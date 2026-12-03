@@ -4,8 +4,8 @@
 [submodule "cp-adaptok-main"]
 	path = third_party/CP-AdapTok-main
 	url = https://github.com/whisperLiang/CP-AdapTok.git
-[submodule "cp-adaptok-ordered"]
-	path = third_party/CP-AdapTok-ordered
+[submodule "cp-adaptok-pht-tok"]
+	path = third_party/CP-AdapTok-pht-tok
 	url = https://github.com/whisperLiang/CP-AdapTok.git
 [submodule "cp-adaptok-sf"]
 	path = third_party/CP-AdapTok-sf

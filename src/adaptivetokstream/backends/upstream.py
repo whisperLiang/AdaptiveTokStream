@@ -14,7 +14,7 @@ from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[3]
 MAIN = "a1c1997c2117321d26ffbedcbe2d433d560904df"
-ORDERED = "53a7a207705c54a4e087d1704cc12b58cb610b6f"
+PHT_TOK = "d96b9f3248683ae7390ac275d7ec47caea28bc18"
 SF_ADAPTOK = "843faf8b7378488fda62232b4b377d6bf59bf357"
 SF_ADAPTOK_SHA256 = "2cebc2f5afbb6a54eb995589a87cc08824ffe760ccf2b7612acb3ce08e0978ce"
 SF_CONFIG_SHA256 = "4eb738b8a9abbd61565826b8b997ea1ea4d5d46f377e98016d0ceb1811469ac9"
@@ -22,11 +22,11 @@ ADAPTOK = "a72076cf6474f930a181aa78971de70d65289b49"
 DCVC = "cbdae87a5445114cdc7f48816da63ea80bdeac40"
 SWIFT = "622d125e0af04a45622312361a91ee79849d47c6"
 ADAPTOK_REVISION = "c514b22615a140c06f4c9792e93cbef9e5c79f32"
-_CHECKOUT_NAMES = {"ordered": "ordered", "sf_adaptok": "sf"}
-_ROOT_PINS = {"ordered": ORDERED, "sf_adaptok": SF_ADAPTOK}
+_CHECKOUT_NAMES = {"pht_tok": "pht-tok", "sf_adaptok": "sf"}
+_ROOT_PINS = {"pht_tok": PHT_TOK, "sf_adaptok": SF_ADAPTOK}
 _SUBMODULE_PINS: dict[str, tuple[str, str] | None] = {
     "adaptok": ("AdapTok", ADAPTOK),
-    "ordered": ("DCVC", DCVC),
+    "pht_tok": ("DCVC", DCVC),
     "native": ("DCVC", DCVC),
     "sf_adaptok": None,
 }
@@ -35,7 +35,8 @@ _active: tuple[Path, str] | None = None
 
 def checkout(family: str) -> Path:
     name = _CHECKOUT_NAMES.get(family, "main")
-    return Path(os.environ.get(f"ATS_CP_{name.upper()}", ROOT / f"third_party/CP-AdapTok-{name}")).resolve()
+    env = f"ATS_CP_{name.replace('-', '_').upper()}"
+    return Path(os.environ.get(env, ROOT / f"third_party/CP-AdapTok-{name}")).resolve()
 
 
 def git(path: Path, *args: str) -> str:
@@ -92,7 +93,7 @@ def upstream_import(module_name: str) -> ModuleType:
 def native_extensions(family: str) -> dict[str, str]:
     importlib.import_module("torch")
     names = ["inference_extensions_cuda", "MLCodec_extensions_cpp"]
-    if family == "ordered":
+    if family == "pht_tok":
         names.append("pht_entropy_native")
     expected = os.environ.get("ATS_EXTENSION_DIR")
     if not expected:
@@ -102,10 +103,10 @@ def native_extensions(family: str) -> dict[str, str]:
     for name in names:
         module = _check_origin(importlib.import_module(name), directory)
         origins[name] = str(Path(str(module.__file__)).resolve())
-    if family == "ordered":
+    if family == "pht_tok":
         cuda = importlib.import_module("inference_extensions_cuda")
         if not all(hasattr(getattr(cuda, proxy), "pht_render") for proxy in ("DMCLDProxy", "DMCHTSProxy")):
-            raise RuntimeError("Ordered requires the dual Prefix-Mod CUDA extension")
+            raise RuntimeError("PHT-Tok requires the dual Prefix-Mod CUDA extension")
     return origins
 
 

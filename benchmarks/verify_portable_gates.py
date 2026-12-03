@@ -165,7 +165,7 @@ def _eval_rd_codec(
     return {"backend": backend_name, "variant": variant, "clips": per_clip}
 
 
-def run_rd(family: str, official_ckpt: Path, a3_ckpt: Path, val_root: Path) -> dict[str, Any]:
+def run_rd(family: str, official_ckpt: Path, pht_weights: Path, val_root: Path) -> dict[str, Any]:
     if family == "native":
         specs = [
             ("native_ld_fp16", "native_ld", None, official_ckpt),
@@ -175,12 +175,12 @@ def run_rd(family: str, official_ckpt: Path, a3_ckpt: Path, val_root: Path) -> d
         ]
     else:
         specs = [
-            ("native_ld_a3_drec", "native_ld", "a3-drec", a3_ckpt),
-            ("native_hts_a3_drec", "native_hts", "a3-drec", a3_ckpt),
-            ("pht_ld_a3_fp16", "pht_ld", "a3", a3_ckpt),
-            ("pht_ld_a3_drec", "pht_ld", "a3-drec", a3_ckpt),
-            ("pht_hts_a3_fp16", "pht_hts", "a3", a3_ckpt),
-            ("pht_hts_a3_drec", "pht_hts", "a3-drec", a3_ckpt),
+            ("native_ld_matched_drec", "native_ld", "matched-drec", pht_weights),
+            ("native_hts_matched_drec", "native_hts", "matched-drec", pht_weights),
+            ("pht_ld_fp16", "pht_ld", "fp16", pht_weights),
+            ("pht_ld_drec", "pht_ld", "drec", pht_weights),
+            ("pht_hts_fp16", "pht_hts", "fp16", pht_weights),
+            ("pht_hts_drec", "pht_hts", "drec", pht_weights),
         ]
     data: dict[str, Any] = {"family": family, "device": torch.cuda.get_device_name(0), "codecs": {}}
     for key, bname, var, ckpt in specs:
@@ -210,9 +210,9 @@ def run_rd(family: str, official_ckpt: Path, a3_ckpt: Path, val_root: Path) -> d
             }
     else:
         for mode in ("ld", "hts"):
-            ref_fp = data["codecs"][f"pht_{mode}_a3_fp16"]["clips"]
-            tst_pht = data["codecs"][f"pht_{mode}_a3_drec"]["clips"]
-            mat_nat = data["codecs"][f"native_{mode}_a3_drec"]["clips"]
+            ref_fp = data["codecs"][f"pht_{mode}_fp16"]["clips"]
+            tst_pht = data["codecs"][f"pht_{mode}_drec"]["clips"]
+            mat_nat = data["codecs"][f"native_{mode}_matched_drec"]["clips"]
             bdrs = {
                 clip: round(
                     _bjontegaard_rate(
@@ -231,7 +231,7 @@ def run_rd(family: str, official_ckpt: Path, a3_ckpt: Path, val_root: Path) -> d
                     nb = mat_nat[clip][str(q)]["bytes"]
                     pb = tst_pht[clip][str(q)]["bytes"]
                     ovh_pcts.append((pb - nb) / nb * 100.0)
-            summary[f"pht_{mode}_a3_drec_vs_fp16_bd_rate_pct"] = {
+            summary[f"pht_{mode}_drec_vs_fp16_bd_rate_pct"] = {
                 "per_clip": bdrs,
                 "mean_pct": round(float(np.mean(list(bdrs.values()))), 4),
             }
@@ -320,7 +320,7 @@ def _load_units(case_dir: Path, identity: Any) -> list[tuple[Any, bytes]]:
 def dump_bitstreams(
     family: str,
     official_ckpt: Path,
-    a3_ckpt: Path,
+    pht_weights: Path,
     prepared: Path,
     dump_dir: Path,
     n_frames: int = 40,
@@ -339,10 +339,10 @@ def dump_bitstreams(
         ]
     else:
         specs = [
-            ("native_ld_a3_drec", "native_ld", "a3-drec", a3_ckpt),
-            ("native_hts_a3_drec", "native_hts", "a3-drec", a3_ckpt),
-            ("pht_ld_a3_drec", "pht_ld", "a3-drec", a3_ckpt),
-            ("pht_hts_a3_drec", "pht_hts", "a3-drec", a3_ckpt),
+            ("native_ld_matched_drec", "native_ld", "matched-drec", pht_weights),
+            ("native_hts_matched_drec", "native_hts", "matched-drec", pht_weights),
+            ("pht_ld_drec", "pht_ld", "drec", pht_weights),
+            ("pht_hts_drec", "pht_hts", "drec", pht_weights),
         ]
 
     summary: dict[str, Any] = {"encoder_device": torch.cuda.get_device_name(0), "cases": {}}
@@ -390,7 +390,7 @@ def dump_bitstreams(
 def verify_bitstreams(
     family: str,
     official_ckpt: Path,
-    a3_ckpt: Path,
+    pht_weights: Path,
     dump_dir: Path,
     receipt_out: Path,
 ) -> dict[str, Any]:
@@ -402,10 +402,10 @@ def verify_bitstreams(
         ]
     else:
         specs = [
-            ("native_ld_a3_drec", "native_ld", "a3-drec", a3_ckpt),
-            ("native_hts_a3_drec", "native_hts", "a3-drec", a3_ckpt),
-            ("pht_ld_a3_drec", "pht_ld", "a3-drec", a3_ckpt),
-            ("pht_hts_a3_drec", "pht_hts", "a3-drec", a3_ckpt),
+            ("native_ld_matched_drec", "native_ld", "matched-drec", pht_weights),
+            ("native_hts_matched_drec", "native_hts", "matched-drec", pht_weights),
+            ("pht_ld_drec", "pht_ld", "drec", pht_weights),
+            ("pht_hts_drec", "pht_hts", "drec", pht_weights),
         ]
 
     receipts: dict[str, Any] = {
@@ -727,19 +727,18 @@ def main() -> int:
         required=True,
         choices=("rd", "dump-bitstreams", "verify-bitstreams", "compare-receipts", "stress-1000"),
     )
-    parser.add_argument("--family", choices=("native", "ordered"), default="native")
+    parser.add_argument("--family", choices=("native", "pht_tok"), default="native")
     parser.add_argument("--backend", default="pht_ld")
-    parser.add_argument("--variant", default="a3-drec")
-    default_ordered = Path(os.environ.get("ATS_ORDERED_WEIGHTS", "artifacts/weights/ordered"))
+    parser.add_argument("--variant", default="drec")
     parser.add_argument(
         "--official-ckpt",
         type=Path,
         default=Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", "artifacts/weights/official")),
     )
     parser.add_argument(
-        "--a3-ckpt",
+        "--pht-weights",
         type=Path,
-        default=Path(os.environ.get("ATS_A3_WEIGHTS", default_ordered / "a3")),
+        default=Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", "weights/pht_tok")),
     )
     parser.add_argument("--prepared", type=Path, default=Path("artifacts/data/calibration/car-turn"))
     parser.add_argument("--val-root", type=Path, default=Path("artifacts/data/validation"))
@@ -752,21 +751,21 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.mode == "rd":
-        res = run_rd(args.family, args.official_ckpt, args.a3_ckpt, args.val_root)
+        res = run_rd(args.family, args.official_ckpt, args.pht_weights, args.val_root)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(res, indent=2) + "\n")
         print("RD SUMMARY:", json.dumps(res["summary"], indent=2), flush=True)
     elif args.mode == "dump-bitstreams":
-        res = dump_bitstreams(args.family, args.official_ckpt, args.a3_ckpt, args.prepared, args.dump_dir)
+        res = dump_bitstreams(args.family, args.official_ckpt, args.pht_weights, args.prepared, args.dump_dir)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(res, indent=2) + "\n")
     elif args.mode == "verify-bitstreams":
-        verify_bitstreams(args.family, args.official_ckpt, args.a3_ckpt, args.dump_dir, args.output)
+        verify_bitstreams(args.family, args.official_ckpt, args.pht_weights, args.dump_dir, args.output)
     elif args.mode == "compare-receipts":
         assert args.left is not None and args.right is not None
         compare_receipts(args.left, args.right, args.output)
     elif args.mode == "stress-1000":
-        ckpt = args.official_ckpt if args.variant == "drec" else args.a3_ckpt
+        ckpt = args.official_ckpt if args.backend.startswith("native_") and args.variant == "drec" else args.pht_weights
         run_stress_1000(
             args.backend,
             args.variant,

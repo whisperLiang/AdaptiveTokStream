@@ -211,10 +211,10 @@ def decode(args: argparse.Namespace) -> None:
     torch.backends.cudnn.deterministic = args.cudnn_deterministic
     asset = VideoAsset.load(args.asset)
     identity, caps = asset.hello.codec, asset.hello.capabilities
-    ordered = identity.backend.startswith("pht_")
-    variant = identity.variant if (ordered or identity.variant != "official") else None
+    progressive = identity.backend.startswith("pht_")
+    variant = identity.variant if (progressive or identity.variant != "official") else None
     config = BackendConfig(identity.backend, variant,
-                           caps.layers if ordered else None, caps.reference_stage if ordered else None,
+                           caps.layers if progressive else None, caps.reference_stage if progressive else None,
                            checkpoint=args.checkpoint)
     backend: Any = build_backend(config)
     if (backend.identity, backend.capabilities) != (identity, caps):

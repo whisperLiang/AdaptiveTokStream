@@ -1,4 +1,4 @@
-"""Ordered LD and HT-S delegating FP16/DREC codec execution to upstream `pht_tok`."""
+"""PHT-Tok-LD and PHT-Tok-HT-S delegating FP16/DREC codec execution to upstream `pht_tok`."""
 
 from __future__ import annotations
 
@@ -21,36 +21,30 @@ from .contracts import (
     make_unit,
 )
 from .predictive import CudaLane, PredictiveRuntime, PredictiveTimeline, weight_directory
-from .upstream import ORDERED, upstream_import
+from .upstream import PHT_TOK, upstream_import
 
 
 class PHTTokBackend(PredictiveRuntime):
     def __init__(self, name: str, variant: str, capabilities: CodecCapabilities,
                  checkpoint: Path, device: str):
-        super().__init__("ordered", device)
+        super().__init__("pht_tok", device)
         self.name = name
         self.mode_name = name.removeprefix("pht_")
-        self.precision = "drec" if variant.endswith("-drec") else "fp16"
-        base_variant = variant.removesuffix("-drec")
+        self.precision = variant
         self.capabilities = capabilities
         api = upstream_import("pht_tok.api")
         config = upstream_import("pht_tok.config")
         self.stream = upstream_import("pht_tok.bitstream")
         self.color = upstream_import("third_party.DCVC.src.utils.transforms")
-        self.to_yuv = api.centered_yuv
-        profile_name = {"a3": "psnr", "a4": "perceptual"}[base_variant]
-        filenames = config.checkpoint_filenames(self.mode_name)
-        directory = weight_directory(checkpoint, filenames[1])
-        settings = api.official_settings()
-        self.reset_interval = settings["reset_interval"]
-        self.skip = settings["skip_threshold"]
+        self.to_yuv = upstream_import("pht_tok.native.adapter").centered_yuv
+        directory = weight_directory(checkpoint, config.CHECKPOINT_FILENAMES[self.mode_name])
+        self.reset_interval = config.RESET_INTERVAL
+        self.skip = config.SKIP_THRESHOLD
         self.endpoint = api.PHTTok(
             backend=self.mode_name,
             checkpoint=directory,
             device=str(self.device),
-            mode="progressive",
             precision=self.precision,
-            profile=profile_name,
             layers=capabilities.layers,
             reference_layers=capabilities.reference_stage,
         )
@@ -59,13 +53,13 @@ class PHTTokBackend(PredictiveRuntime):
         self.hashes = self.endpoint.weight_hashes
         self.native_id = self.endpoint.model_id
         if self.endpoint.drec_spec is not None:
-            profile = (
+            bitstream_config = (
                 f"pht2-l{self.mode.layers}-r{capabilities.reference_stage}"
                 f"-s{self.skip}-drec-{self.endpoint.drec_spec.spec_sha256[:12]}"
             )
         else:
-            profile = f"pht2-l{self.mode.layers}-r{capabilities.reference_stage}-s{self.skip}"
-        self.identity = CodecIdentity(name, variant, ORDERED, self.hashes, profile)
+            bitstream_config = f"pht2-l{self.mode.layers}-r{capabilities.reference_stage}-s{self.skip}"
+        self.identity = CodecIdentity(name, variant, PHT_TOK, self.hashes, bitstream_config)
 
     def create_encoder(self) -> PHTEncoder:
         return PHTEncoder(self)
@@ -132,7 +126,7 @@ class PHTDecoder:
         expected = (d.unit_id, parent, d.reference_version, d.height, d.width, d.qp,
                     d.valid_frames, d.reference_stage, d.is_intra)
         if actual != expected or (not d.is_intra and header.mode != b.mode):
-            raise ValueError("Ordered header disagrees with the received unit descriptor")
+            raise ValueError("PHT-Tok header disagrees with the received unit descriptor")
         self.peer.check_header(header)
 
     def decode_fragment(self, descriptor: UnitDescriptor, offset: int, payload: bytes,
@@ -140,12 +134,12 @@ class PHTDecoder:
                         host_output: NDArray | None = None) -> DecodeResult:
         b = self.backend
         if descriptor.codec != b.identity or not stage or offset + len(payload) != descriptor.end_offset(stage):
-            raise ValueError("Ordered decode requires a matching legal byte prefix")
+            raise ValueError("PHT-Tok decode requires a matching legal byte prefix")
         began = time.perf_counter()
         with self.lane.activate():
             session = self._append(descriptor, offset, payload)
             if session.decode_new_layers() != stage or session.parser.buffer:
-                raise ValueError("Ordered layer index disagrees with native record boundaries")
+                raise ValueError("PHT-Tok layer index disagrees with native record boundaries")
             parsed = time.perf_counter()
             rgb = b.color.ycbcr2rgb(b.torch.cat(session.reconstruct()) + 0.5).float() if render else None
             self.lane.stream.synchronize()
@@ -161,7 +155,7 @@ class PHTDecoder:
             self.peer.begin_chunk()
             self.active = descriptor
         if self.active != descriptor or self.peer.session is None:
-            raise ValueError("Ordered enhancement targets a superseded native session")
+            raise ValueError("PHT-Tok enhancement targets a superseded native session")
         self.peer.session.append_bytes(payload, offset=offset)
         return self.peer.session
 

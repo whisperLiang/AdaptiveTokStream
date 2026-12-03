@@ -30,9 +30,8 @@ LABELS = {
     "sf-adaptok": "ATS-SF-AdapTok", "sf-adaptok-uniform": "ATS-SF-AdapTok (Uniform)",
     "adaptok-s128": "AdapTok-S128 + Budget", "adaptok-s96": "AdapTok-S96 + Budget",
     "s128": "AdapTok-S128", "s96": "AdapTok-S96",
-    "ld-a3-l8": "PHT-LD A3 L8", "hts-a3-l16": "PHT-HT-S A3 L16",
-    "ld-a3-l16": "PHT-LD A3 L16", "hts-a3-l8": "PHT-HT-S A3 L8",
-    "ld-a4-l8": "PHT-LD A4 L8", "hts-a4-l8": "PHT-HT-S A4 L8",
+    "pht-ld": "PHT-Tok-LD", "pht-hts": "PHT-Tok-HT-S",
+    "pht-ld-l16": "PHT-Tok-LD (16 layers)", "pht-hts-l16": "PHT-Tok-HT-S (16 layers)",
     "native-ld": "Native LD", "native-hts": "Native HT-S",
 }
 METRICS = {"pooled_psnr": "Pooled PSNR (dB)", "lpips": "LPIPS-Alex", "dists": "DISTS"}
@@ -145,7 +144,7 @@ def progressive(rows):
     if not sample:
         return None
     sample = [r for r in sample if r["case"] in (
-        "sf-adaptok", "sf-adaptok-uniform", "s128", "s96", "ld-a3-l8", "hts-a3-l16"
+        "sf-adaptok", "sf-adaptok-uniform", "s128", "s96", "pht-ld", "pht-hts"
     )]
     if not sample:
         return None

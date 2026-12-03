@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC_ROOT = ROOT / "src/adaptivetokstream"
-FORBIDDEN_ORDERED_PREFIXES = ("baselines.", "common.", "experiments.")
+FORBIDDEN_RESEARCH_PREFIXES = ("baselines.", "common.", "experiments.")
 
 
 def _upstream_import_args(path: Path) -> list[str]:
@@ -39,7 +39,7 @@ def test_pht_tok_only_imports_production_wheel_modules() -> None:
     imports = _upstream_import_args(path)
     assert imports, "expected upstream_import calls in pht_tok.py"
     for module in imports:
-        assert not module.startswith(FORBIDDEN_ORDERED_PREFIXES), (
+        assert not module.startswith(FORBIDDEN_RESEARCH_PREFIXES), (
             f"pht_tok.py must not import research/baseline module {module!r}"
         )
         assert module.startswith(("pht_tok.", "third_party.DCVC.src.")), (
@@ -49,13 +49,13 @@ def test_pht_tok_only_imports_production_wheel_modules() -> None:
     assert "results/pht_tok" not in text
 
 
-def test_native_dcvc_has_no_ordered_research_manifest_dependency() -> None:
+def test_native_dcvc_has_no_pht_tok_research_manifest_dependency() -> None:
     path = SRC_ROOT / "backends/native_dcvc.py"
     text = path.read_text(encoding="utf-8")
     assert "checkpoint_manifest.json" not in text
     assert "results/pht_tok" not in text
     imports = _upstream_import_args(path)
-    assert "pht_tok.api" in imports
+    assert "pht_tok.drec.spec" in imports
     assert "pht_tok.native.adapter" in imports
     assert "pht_tok.native.wire" in imports
     assert "pht_tok.native.units" in imports
@@ -75,7 +75,7 @@ def test_sf_adaptok_only_imports_standalone_production_package() -> None:
     assert "asset_manifest.json" not in text
 
 
-def test_media_does_not_import_ordered_checkout() -> None:
+def test_media_does_not_import_pht_tok_checkout() -> None:
     path = SRC_ROOT / "media.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     for node in ast.walk(tree):

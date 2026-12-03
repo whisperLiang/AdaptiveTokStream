@@ -1,4 +1,4 @@
-"""Compare the paired Ordered public API and unified path on the same 1080p frames."""
+"""Compare the paired PHT-Tok public API and unified path on the same 1080p frames."""
 
 import argparse
 import time
@@ -33,7 +33,7 @@ def native_rows(model, video, caps, repeats):
             torch.cuda.synchronize()
             end = time.perf_counter()
             assert result.frames is not None and result.reference_committed
-            rows.append(row("ordered", repeat, i, len(frames.frame_ids), began, encoded, end))
+            rows.append(row("pht_tok", repeat, i, len(frames.frame_ids), began, encoded, end))
             i += 1
     return rows
 
@@ -97,7 +97,7 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
     video = read_prepared(args.prepared)
-    b = build_backend(BackendConfig(args.backend, "a3", checkpoint=args.checkpoint))
+    b = build_backend(BackendConfig(args.backend, "fp16", checkpoint=args.checkpoint))
     cap = b.capabilities
     native = upstream_import("pht_tok.api").PHTTok(
         args.backend.removeprefix("pht_"), args.checkpoint,

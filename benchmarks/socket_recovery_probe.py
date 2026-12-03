@@ -1,4 +1,4 @@
-"""Replay real Ordered LD prefixes over TCP and require an independent recovery."""
+"""Replay real PHT-Tok LD prefixes over TCP and require an independent recovery."""
 
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ def replay(asset: VideoAsset, io: Probe) -> None:
     units = iter(asset)
     intra, enhanced, missing, dependent, refresh = (next(units) for _ in range(5))
     if not refresh.descriptor.is_intra or missing.descriptor.reference_stage < 2:
-        raise ValueError("probe requires Ordered LD, GOP four, and at least five source frames")
+        raise ValueError("probe requires PHT-Tok LD, GOP four, and at least five source frames")
     io.send(write_hello(replace(asset.hello, mode="live", delay_ms=2200)))
     io.unit(intra, 1)
     io.wait(lambda: intra.descriptor.unit_id in io.references)
@@ -140,7 +140,7 @@ def assertions(report, io):
     if (io.forward, io.reverse) != (report["forward_application_bytes"], report["reverse_application_bytes"]):
         raise RuntimeError("socket recovery application ledgers disagree")
     if [stage for unit, stage in decoded if unit == 1] != [1, 5, 8]:
-        raise RuntimeError("expected real incremental Ordered decoding at stages 1, 5, and 8")
+        raise RuntimeError("expected real incremental PHT-Tok decoding at stages 1, 5, and 8")
     if 2 in committed or any(unit == 3 for unit, _ in decoded) or 4 not in committed:
         raise RuntimeError("missing reference was not rejected or independent refresh failed")
     if not report["late_enhancement_bytes"]:

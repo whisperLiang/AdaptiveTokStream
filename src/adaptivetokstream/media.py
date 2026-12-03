@@ -59,11 +59,11 @@ def _sealed_manifest_and_root() -> tuple[Path | None, Path | None]:
         manifest = Path(explicit).resolve()
         data = Path(os.environ.get("CP_ADAPTOK_DATA_ROOT", manifest.parents[2] / "data"))
         return manifest, data
-    ordered = Path(os.environ.get("ATS_CP_ORDERED", ROOT / "third_party/CP-AdapTok-ordered")).resolve()
-    manifest = ordered / "data/manifests/cpat_test.json"
+    pht_tok = Path(os.environ.get("ATS_CP_PHT_TOK", ROOT / "third_party/CP-AdapTok-pht-tok")).resolve()
+    manifest = pht_tok / "data/manifests/cpat_test.json"
     if not manifest.is_file():
         return None, None
-    data = Path(os.environ.get("CP_ADAPTOK_DATA_ROOT", ordered / "data"))
+    data = Path(os.environ.get("CP_ADAPTOK_DATA_ROOT", pht_tok / "data"))
     return manifest, data
 
 

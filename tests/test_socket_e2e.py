@@ -13,10 +13,10 @@ import pytest
 def test_two_process_real_model_socket_video(tmp_path):
     asset_path = os.environ.get("ATS_PHT_ASSET")
     root = os.environ.get("ATS_PREDICTIVE_WEIGHTS")
-    if not asset_path or not root or os.environ.get("ATS_TEST_FAMILY") != "ordered":
-        pytest.skip("requires a real PHT-LD A3 L8 VOD asset and Ordered CUDA runtime")
+    if not asset_path or not root or os.environ.get("ATS_TEST_FAMILY") != "pht_tok":
+        pytest.skip("requires a real PHT-Tok-LD L8 VOD asset and PHT-Tok CUDA runtime")
     subprocess.run([sys.executable, "-m", "adaptivetokstream", "socket-demo",
-                    "--asset", asset_path, "--backend", "pht_ld", "--checkpoint", str(Path(root) / "a3"),
+                    "--asset", asset_path, "--backend", "pht_ld", "--checkpoint", str(Path(root)),
                     "--timeout", "60", "--output", str(tmp_path)], capture_output=True, check=True,
                    timeout=90)
     report = json.loads((tmp_path / "socket.json").read_bytes())

@@ -77,7 +77,7 @@ class Matrix:
         family = (
             "sf_adaptok" if backend == "sf_adaptok"
             else "adaptok" if backend in ("adaptok", "adaptok_budget")
-            else "ordered" if backend.startswith("pht_")
+            else "pht_tok" if backend.startswith("pht_")
             else "native"
         )
         runt = self.environment[family]
@@ -88,8 +88,6 @@ class Matrix:
         if "extensions" in runt:
             env["ATS_EXTENSION_DIR"] = runt["extensions"]
         weights = Path(runt["weights"])
-        if family == "ordered":
-            weights /= spec["variant"]
         codec = {"backend": backend, "variant": spec.get("variant"), "layers": spec.get("layers"),
                  "checkpoint": str(weights)}
         return runt["python"], env, codec
@@ -208,7 +206,7 @@ class Matrix:
                 for trace in cfg["traces"]:
                     for seed in cfg["random_seeds"] if trace == "random" else (self.plan["seed"],):
                         yield mode, policy, trace, seed, cfg["default_delay_ms"][mode]
-                if case in ("ld-a3-l8", "hts-a3-l16", "sf-adaptok"):
+                if case in ("pht-ld", "pht-hts", "sf-adaptok"):
                     for delay in cfg["delay_ms"]:
                         if delay != cfg["default_delay_ms"][mode]:
                             yield mode, policy, "stable", self.plan["seed"], delay
