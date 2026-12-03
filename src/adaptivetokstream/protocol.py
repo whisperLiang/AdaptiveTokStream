@@ -75,6 +75,9 @@ class Hello:
 def write_hello(hello: Hello) -> bytes:
     meta = asdict(hello)
     del meta["pts_us"]
+    if (hello.capabilities.intra_frames_per_unit, hello.capabilities.intra_layers) == (1, 1):
+        meta["capabilities"].pop("intra_frames_per_unit", None)
+        meta["capabilities"].pop("intra_layers", None)
     meta["fps"] = str(hello.fps)
     meta["version"] = VERSION
     document = json.dumps(meta, separators=(",", ":"), allow_nan=False).encode()

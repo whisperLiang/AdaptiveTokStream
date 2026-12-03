@@ -124,11 +124,16 @@ def _run_case(name: str, backend: str, variant: str, ckpt: Path, work_dir: Path)
     assert rx_json["sender_reference_tensor_reads"] == 0
 
     # Compute online receive decode FPS from receiver DECODE_DONE events (steady-state after unit 0-1 warmup)
+    from adaptivetokstream.backends.registry import BackendConfig, capabilities
+
+    caps = capabilities(BackendConfig(backend, variant=variant))
     events = rx_json.get("events", [])
     done_ev = [e for e in events if e.get("kind") == "DECODE_DONE"]
     steady_ev = done_ev[2:] if len(done_ev) > 2 else done_ev
-    frames_per_unit = 8 if backend.endswith("_hts") else 1
-    steady_frames = sum(1 if e.get("unit") == 0 else frames_per_unit for e in steady_ev)
+    steady_frames = sum(
+        caps.intra_frames_per_unit if (e.get("unit") == 0 and caps.stateful_reference) else caps.frames_per_unit
+        for e in steady_ev
+    )
     steady_decode_ms = sum(float(e["decode_ms"]) for e in steady_ev)
     online_decode_fps = steady_frames * 1000.0 / steady_decode_ms if steady_decode_ms > 0 else 0.0
 

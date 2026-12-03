@@ -35,12 +35,17 @@ def _h100_env() -> dict[str, str]:
     return env
 
 
-def _online_decode_fps(rx_json: dict[str, Any], backend: str) -> float:
+def _online_decode_fps(rx_json: dict[str, Any], backend: str, variant: str | None = None) -> float:
+    from adaptivetokstream.backends.registry import BackendConfig, capabilities
+
+    caps = capabilities(BackendConfig(backend, variant=variant))
     events = rx_json.get("events", [])
     done_ev = [e for e in events if e.get("kind") == "DECODE_DONE"]
     steady = done_ev[2:] if len(done_ev) > 2 else done_ev
-    fpu = 8 if backend.endswith("_hts") else 1
-    frames = sum(1 if e.get("unit") == 0 else fpu for e in steady)
+    frames = sum(
+        caps.intra_frames_per_unit if (e.get("unit") == 0 and caps.stateful_reference) else caps.frames_per_unit
+        for e in steady
+    )
     ms = sum(float(e["decode_ms"]) for e in steady)
     return round(frames * 1000.0 / ms, 2) if ms > 0 else 0.0
 

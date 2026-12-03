@@ -80,15 +80,22 @@ class VideoAsset:
         return self.hello.fps
 
 
+def _capability_identity(caps: Any) -> dict[str, Any]:
+    data = asdict(caps)
+    if (caps.intra_frames_per_unit, caps.intra_layers) == (1, 1):
+        data.pop("intra_frames_per_unit", None)
+        data.pop("intra_layers", None)
+    return data
+
+
 def encode_video(video: PreparedVideo, backend: ProgressiveBackend, output: Path, *,
                  qp: int | None, gop_frames: int, effective: dict[str, Any]) -> VideoAsset:
     backend.capabilities.check_qp(qp)
-    if not backend.capabilities.stateful_reference:
-        gop_frames = 0
+    gop_frames = backend.capabilities.effective_gop(gop_frames)
     identity = {
         "asset_schema": ASSET_SCHEMA, "source_sha256": video.metadata["frames_sha256"],
         "fps": str(video.fps), "pts_us": video.pts_us, "code": repository_version(),
-        "codec": asdict(backend.identity), "capabilities": asdict(backend.capabilities),
+        "codec": asdict(backend.identity), "capabilities": _capability_identity(backend.capabilities),
         "qp": qp, "gop_frames": gop_frames, "encoding_config": effective,
     }
     output.mkdir(parents=True, exist_ok=True)

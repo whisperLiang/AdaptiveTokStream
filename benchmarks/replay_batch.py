@@ -203,7 +203,7 @@ def load_asset(request, source, backend):
         if asset.metadata["effective_config"]["source_sha256"] != source.metadata["frames_sha256"]:
             raise ValueError("VOD asset source differs from the frozen replay source")
         return asset
-    qp = 32 if backend.capabilities.supports_qp else None
+    qp = backend.capabilities.default_qp
     return encode_video(source, backend, path, qp=qp, gop_frames=129,
                         effective=request["codec"])
 

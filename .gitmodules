@@ -7,3 +7,6 @@
 [submodule "cp-adaptok-ordered"]
 	path = third_party/CP-AdapTok-ordered
 	url = https://github.com/whisperLiang/CP-AdapTok.git
+[submodule "cp-adaptok-sf"]
+	path = third_party/CP-AdapTok-sf
+	url = https://github.com/whisperLiang/CP-AdapTok.git

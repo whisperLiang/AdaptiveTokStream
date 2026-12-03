@@ -31,13 +31,15 @@ qoe:
   quality_change_weight: 0.05
   latency_per_second: 0.05
 cases:
-  s128: {backend: adaptok, variant: s128, primary: true}
-  s96: {backend: adaptok, variant: s96, primary: true}
-  ld-a3-l8: {backend: pht_ld, variant: a3, layers: 8, primary: true}
-  ld-a3-l16: {backend: pht_ld, variant: a3, layers: 16}
-  hts-a3-l16: {backend: pht_hts, variant: a3, layers: 16, primary: true}
-  hts-a3-l8: {backend: pht_hts, variant: a3, layers: 8}
-  ld-a4-l8: {backend: pht_ld, variant: a4, layers: 8}
-  hts-a4-l8: {backend: pht_hts, variant: a4, layers: 8}
-  native-ld: {backend: native_ld, primary: true}
-  native-hts: {backend: native_hts, primary: true}
+  sf-adaptok: {backend: sf_adaptok, variant: adaptive, primary: true, role: ours}
+  sf-adaptok-uniform: {backend: sf_adaptok, variant: uniform, role: ablation}
+  ld-a3-l8: {backend: pht_ld, variant: a3, layers: 8, primary: true, role: ours}
+  ld-a3-l16: {backend: pht_ld, variant: a3, layers: 16, role: ablation}
+  hts-a3-l16: {backend: pht_hts, variant: a3, layers: 16, primary: true, role: ours}
+  hts-a3-l8: {backend: pht_hts, variant: a3, layers: 8, role: ablation}
+  ld-a4-l8: {backend: pht_ld, variant: a4, layers: 8, role: ablation}
+  hts-a4-l8: {backend: pht_hts, variant: a4, layers: 8, role: ablation}
+  native-ld: {backend: native_ld, primary: true, role: matched_baseline}
+  native-hts: {backend: native_hts, primary: true, role: matched_baseline}
+  adaptok-s128: {backend: adaptok_budget, variant: s128, primary: true, role: external_baseline}
+  adaptok-s96: {backend: adaptok_budget, variant: s96, role: sensitivity}

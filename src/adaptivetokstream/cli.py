@@ -69,6 +69,8 @@ def _arguments(cmd: argparse.ArgumentParser, name: str) -> None:
 
 
 def _endpoint_arguments(cmd: argparse.ArgumentParser, name: str) -> None:
+    if name == "encode-video":
+        cmd.add_argument("--gop-frames", type=int)
     if name in ("run-sender", "run-receiver", "socket-demo"):
         cmd.add_argument("--host", default="127.0.0.1")
         cmd.add_argument("--port", type=int, default=8765)
@@ -86,6 +88,7 @@ def _stream_arguments(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--initial-estimate-mbps", type=float)
     cmd.add_argument("--delay-ms", type=int)
     cmd.add_argument("--fixed-stage", type=int)
+    cmd.add_argument("--gop-frames", type=int)
     cmd.add_argument("--prior", type=Path)
     cmd.add_argument("--rd", type=Path)
     cmd.add_argument("--save-video", action="store_true")
@@ -94,10 +97,12 @@ def _stream_arguments(cmd: argparse.ArgumentParser) -> None:
 def configuration(args):
     cfg = load_config(args.config, validate=False)
     codec = _overrides(args, "backend", "variant", "layers", "reference_stage", "checkpoint", "device")
+    if getattr(args, "checkpoint", None) is not None:
+        codec["checkpoint"] = args.checkpoint.resolve()
     network = _overrides(args, "bandwidth_mbps", "rtt_ms", "initial_estimate_mbps")
     if getattr(args, "trace", None) is not None:
         network["trace_path"] = args.trace.resolve()
-    stream = _overrides(args, "mode", "policy", "delay_ms", "fixed_stage", "qp")
+    stream = _overrides(args, "mode", "policy", "delay_ms", "fixed_stage", "qp", "gop_frames")
     return set_config(cfg, codec=codec, network=network, streaming=stream, seed=args.seed)
 
 
@@ -148,9 +153,7 @@ def _run_codec(args, cfg, cmd):
 
     _seed(cfg.seed)
     backend = build_backend(cfg.codec)
-    qp = cfg.streaming.qp if cfg.streaming.qp is not None else (
-        32 if backend.capabilities.supports_qp else None
-    )
+    qp = cfg.streaming.qp if cfg.streaming.qp is not None else backend.capabilities.default_qp
     if cmd == "experiments":
         from benchmarks.experiments import verify_source_metadata
 
@@ -194,10 +197,10 @@ def doctor(cfg, output: Path | None) -> dict:
     import subprocess
     import sysconfig
 
-    from .backends.upstream import MAIN, ORDERED, ROOT, checkout, git, sha256
+    from .backends.upstream import MAIN, ORDERED, ROOT, SF_ADAPTOK, checkout, git, sha256
     from .media import write_json
 
-    labels = {"adaptok": MAIN, "ordered": ORDERED}
+    labels = {"sf_adaptok": SF_ADAPTOK, "ordered": ORDERED, "adaptok": MAIN}
     report = {"effective_config": cfg.to_dict(), "source_commit": git(ROOT, "rev-parse", "HEAD"),
               "python": platform.python_version(), "python_executable": sys.executable,
               "ext_suffix": sysconfig.get_config_var("EXT_SUFFIX"),

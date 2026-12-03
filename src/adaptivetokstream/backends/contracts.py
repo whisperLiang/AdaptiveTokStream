@@ -57,6 +57,15 @@ class CodecIdentity:
             require_digest(digest, 64)
 
 
+def _check_qp_candidates(candidates: tuple[int, ...]) -> None:
+    if not isinstance(candidates, tuple):
+        raise TypeError("QP candidates must be an immutable tuple")
+    for qp in candidates:
+        require_int(qp, 0, 63, "QP candidate")
+    if len(set(candidates)) != len(candidates):
+        raise ValueError("QP candidates must be unique")
+
+
 @dataclass(frozen=True, slots=True)
 class CodecCapabilities:
     frames_per_unit: int
@@ -68,23 +77,28 @@ class CodecCapabilities:
     strict_byte_prefix: bool = True
     max_active_decode_sessions: int | None = None
     isolate_native_peers: bool = False
+    intra_frames_per_unit: int = 1
+    intra_layers: int = 1
 
     def __post_init__(self) -> None:
         require_int(self.frames_per_unit, 1, MAX_FRAMES, "frames per unit")
         require_int(self.layers, 1, MAX_STAGE, "layers")
         require_int(self.reference_stage, 0, self.layers, "reference stage")
-        if not isinstance(self.qp_candidates, tuple):
-            raise TypeError("QP candidates must be an immutable tuple")
-        for qp in self.qp_candidates:
-            require_int(qp, 0, 63, "QP candidate")
-        if len(set(self.qp_candidates)) != len(self.qp_candidates):
-            raise ValueError("QP candidates must be unique")
+        require_int(self.intra_frames_per_unit, 1, self.frames_per_unit, "intra frames per unit")
+        require_int(self.intra_layers, 1, self.layers, "intra layers")
+        _check_qp_candidates(self.qp_candidates)
         if self.max_active_decode_sessions is not None:
             require_int(self.max_active_decode_sessions, 1, MAX_FRAMES, "active decode sessions")
 
     @property
     def supports_qp(self) -> bool:
         return bool(self.qp_candidates)
+
+    @property
+    def default_qp(self) -> int | None:
+        if not self.qp_candidates:
+            return None
+        return 32 if 32 in self.qp_candidates else self.qp_candidates[len(self.qp_candidates) // 2]
 
     @property
     def stateful_reference(self) -> bool:
@@ -94,6 +108,13 @@ class CodecCapabilities:
     def supports_intra_recovery(self) -> bool:
         return self.stateful_reference
 
+    def effective_gop(self, gop_frames: int) -> int:
+        if not self.stateful_reference or gop_frames == 0:
+            return 0
+        if gop_frames == 129 and self.intra_frames_per_unit != 1:
+            return 128
+        return gop_frames
+
     def check_qp(self, qp: int | None) -> None:
         if qp is not None:
             require_int(qp, 0, 63, "QP")
@@ -102,9 +123,10 @@ class CodecCapabilities:
 
     def check_unit(self, descriptor: UnitDescriptor) -> None:
         intra = descriptor.is_intra and self.stateful_reference
-        reference = 1 if intra else self.reference_stage
-        layers = 1 if intra else self.layers
-        if descriptor.valid_frames > (1 if intra else self.frames_per_unit):
+        limit = self.intra_frames_per_unit if intra else self.frames_per_unit
+        layers = self.intra_layers if intra else self.layers
+        reference = min(self.reference_stage, layers) if intra else self.reference_stage
+        if descriptor.valid_frames > limit:
             raise ValueError("unit exceeds the native frame count")
         if descriptor.full_stage != layers or descriptor.reference_stage != reference:
             raise ValueError("unit layers or reference stage differ from the negotiated codec")

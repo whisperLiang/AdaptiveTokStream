@@ -62,6 +62,19 @@ def test_native_dcvc_has_no_ordered_research_manifest_dependency() -> None:
     assert "pht_tok.config" in imports
 
 
+def test_sf_adaptok_only_imports_standalone_production_package() -> None:
+    path = SRC_ROOT / "backends/sf_adaptok.py"
+    text = path.read_text(encoding="utf-8")
+    imports = _upstream_import_args(path)
+    assert imports, "expected upstream_import calls in sf_adaptok.py"
+    for module in imports:
+        assert module == "sf_adaptok" or module.startswith("sf_adaptok."), (
+            f"sf_adaptok.py must only import standalone sf_adaptok package, got {module!r}"
+        )
+    assert "results/sf_adaptok" not in text
+    assert "asset_manifest.json" not in text
+
+
 def test_media_does_not_import_ordered_checkout() -> None:
     path = SRC_ROOT / "media.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))

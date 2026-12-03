@@ -27,6 +27,8 @@ mpl.rcParams.update({
 PALETTE = ["#23658c", "#b67120", "#53786f", "#766aa3", "#ac5960",
            "#666971", "#2a897e", "#9a4b80", "#57749d", "#6f743b"]
 LABELS = {
+    "sf-adaptok": "ATS-SF-AdapTok", "sf-adaptok-uniform": "ATS-SF-AdapTok (Uniform)",
+    "adaptok-s128": "AdapTok-S128 + Budget", "adaptok-s96": "AdapTok-S96 + Budget",
     "s128": "AdapTok-S128", "s96": "AdapTok-S96",
     "ld-a3-l8": "PHT-LD A3 L8", "hts-a3-l16": "PHT-HT-S A3 L16",
     "ld-a3-l16": "PHT-LD A3 L16", "hts-a3-l8": "PHT-HT-S A3 L8",
@@ -79,7 +81,7 @@ def architecture():
                                     linewidth=0.85, color="#697783" if muted else "#24688f"))
 
     box(0.28, 4.45, 2.45, .87, "Native RGB frames\n1920 × 1080 • source PTS", "#e9f1f7")
-    box(3.35, 4.45, 2.45, .87, "Codec backend\nAdapTok • PHT • DCVC-UF", "#e9f1f7")
+    box(3.35, 4.45, 2.45, .87, "Codec backend\nSF-AdapTok • PHT • DCVC-UF", "#e9f1f7")
     box(6.42, 4.45, 2.45, .87, "Progressive coding unit\nPhysical bytes + legal cuts", "#e9f1f7")
     box(9.5, 4.45, 2.28, .87, "Adaptive scheduler\nQP and prefix", "#f6ecda")
     box(6.4, 2.59, 2.48, .92, "Event simulator\nTCP service model", "#e8efeb")
@@ -142,7 +144,9 @@ def progressive(rows):
               and r["qp"] in ("qp32", "native_budget")]
     if not sample:
         return None
-    sample = [r for r in sample if r["case"] in ("s128", "s96", "ld-a3-l8", "hts-a3-l16")]
+    sample = [r for r in sample if r["case"] in (
+        "sf-adaptok", "sf-adaptok-uniform", "s128", "s96", "ld-a3-l8", "hts-a3-l16"
+    )]
     if not sample:
         return None
     fig, aa = axes()

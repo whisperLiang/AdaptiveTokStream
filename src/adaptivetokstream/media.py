@@ -166,7 +166,8 @@ class FrameAssembler:
     """Only returns a plan whose last frame is already available to the encoder."""
 
     def __init__(self, video: PreparedVideo, capabilities: CodecCapabilities, gop_frames: int):
-        if gop_frames and (gop_frames < 2 or (gop_frames - 1) % capabilities.frames_per_unit):
+        intra_len = capabilities.intra_frames_per_unit
+        if gop_frames and (gop_frames <= intra_len or (gop_frames - intra_len) % capabilities.frames_per_unit):
             raise ValueError("GOP must start with one I frame and fit whole native P units")
         self.video = video
         self.capabilities = capabilities
@@ -181,7 +182,7 @@ class FrameAssembler:
             return None
         periodic = self.gop_frames and start - self.last_intra >= self.gop_frames
         intra = self.capabilities.stateful_reference and (start == 0 or self.recover or bool(periodic))
-        count = 1 if intra else self.capabilities.frames_per_unit
+        count = self.capabilities.intra_frames_per_unit if intra else self.capabilities.frames_per_unit
         return start, min(start + count, len(self.video.pts_us)), intra
 
     def take(self, captured_frames: int) -> tuple[FrameBatch, bool] | None:

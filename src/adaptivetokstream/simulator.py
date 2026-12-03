@@ -126,7 +126,7 @@ class Simulation:
         self.encoder = encoder if encoder is not None else backend.create_encoder()
         if encoder is not None:
             encoder.reset()
-        gop = self.config.streaming.gop_frames if backend.capabilities.stateful_reference else 0
+        gop = backend.capabilities.effective_gop(self.config.streaming.gop_frames)
         self.assembly = FrameAssembler(video, backend.capabilities, gop)
 
     def push(self, at: float, kind: str, value: Any = None) -> None:

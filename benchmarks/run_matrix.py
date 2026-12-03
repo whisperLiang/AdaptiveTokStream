@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from adaptivetokstream.backends.registry import BackendConfig, capabilities
 from adaptivetokstream.media import write_json
 from adaptivetokstream.profiling import freeze_prior
 
@@ -73,8 +74,11 @@ class Matrix:
     def environment_for(self, case):
         spec = self.plan["cases"][case]
         backend = spec["backend"]
-        family = "adaptok" if backend == "adaptok" else (
-            "ordered" if backend.startswith("pht_") else "native"
+        family = (
+            "sf_adaptok" if backend == "sf_adaptok"
+            else "adaptok" if backend in ("adaptok", "adaptok_budget")
+            else "ordered" if backend.startswith("pht_")
+            else "native"
         )
         runt = self.environment[family]
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="4",
@@ -138,9 +142,14 @@ class Matrix:
                           policy="fixed", timeout=180, bandwidth_mbps=20)
             self._readback_result(case, source, out, mode, kind="socket")
 
+    def _caps(self, case):
+        spec = self.plan["cases"][case]
+        return capabilities(BackendConfig(spec["backend"], variant=spec.get("variant"),
+                                          layers=spec.get("layers")))
+
     def _vod_asset(self, case, source):
-        backend = self.plan["cases"][case]["backend"]
-        label = "native_budget" if backend == "adaptok" else "qp32"
+        caps = self._caps(case)
+        label = f"qp{caps.default_qp}" if caps.default_qp is not None else "native_budget"
         asset = self.args.artifacts / "historical" / case / source.name / label / "asset"
         if not (asset / "asset.json").exists():
             asset = self.args.artifacts / "assets" / case / source.name
@@ -188,28 +197,37 @@ class Matrix:
 
     def _scenarios(self, case, phase):
         cfg = self.plan["dynamics"]
-        spec = self.plan["cases"][case]
-        predictive = spec["backend"] != "adaptok"
+        caps = self._caps(case)
         if phase == "dynamic":
+            policy = (
+                "qp_only" if caps.layers == 1
+                else "prefix_only" if not caps.supports_qp
+                else "joint"
+            )
             for mode in ("live", "vod"):
-                policy = "prefix_only" if not predictive else (
-                    "qp_only" if spec["backend"].startswith("native_") else "joint"
-                )
                 for trace in cfg["traces"]:
                     for seed in cfg["random_seeds"] if trace == "random" else (self.plan["seed"],):
                         yield mode, policy, trace, seed, cfg["default_delay_ms"][mode]
-                if case in ("ld-a3-l8", "hts-a3-l16", "s128"):
+                if case in ("ld-a3-l8", "hts-a3-l16", "sf-adaptok"):
                     for delay in cfg["delay_ms"]:
                         if delay != cfg["default_delay_ms"][mode]:
                             yield mode, policy, "stable", self.plan["seed"], delay
-        else:
+        elif caps.layers > 1:
             for trace in cfg["ablation_traces"]:
-                policies = ("fixed", "prefix_only", "joint", "content", "deadline_mpc", "oracle")
-                for policy in policies:
+                vod_policies = (
+                    ("fixed", "prefix_only", "joint", "content", "deadline_mpc", "oracle")
+                    if caps.supports_qp
+                    else ("fixed", "prefix_only", "content", "deadline_mpc", "oracle")
+                )
+                for policy in vod_policies:
                     yield "vod", policy, trace, self.plan["seed"], 1000
-                if predictive:
-                    for policy in ("fixed", "qp_only", "joint", "prefix_only", "deadline_mpc"):
-                        yield "live", policy, trace, self.plan["seed"], 500
+                live_policies = (
+                    ("fixed", "qp_only", "joint", "prefix_only", "deadline_mpc")
+                    if caps.supports_qp
+                    else ("fixed", "prefix_only", "deadline_mpc")
+                )
+                for policy in live_policies:
+                    yield "live", policy, trace, self.plan["seed"], 500
 
     def _simulate(self, case, source, directory, mode, policy, trace, seed, delay):
         opts = {"prepared": source} if mode == "live" else {"asset": self._vod_asset(case, source)}

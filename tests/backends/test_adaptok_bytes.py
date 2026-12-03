@@ -4,7 +4,13 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from adaptivetokstream.backends.adaptok import deserialize_layers, serialize_layers
+from adaptivetokstream.backends.adaptok import (
+    BUDGETS,
+    deserialize_layers,
+    deserialize_single_budget,
+    serialize_layers,
+    serialize_single_budget,
+)
 from adaptivetokstream.backends.token_ids import pack_ids, unpack_ids
 
 
@@ -38,3 +44,24 @@ def test_all_tiles_and_native_groups_share_one_prefix(stride, tiles):
     with pytest.raises(ValueError):
         deserialize_layers(payload, (*points[:-1], replace(points[-1], end_offset=len(payload)-1)),
                            tiles, stride, 1920, 1080, 1)
+
+
+@pytest.mark.parametrize("level,budget", list(enumerate(BUDGETS, 1)))
+def test_single_budget_atomic_container_roundtrip_and_crc(level, budget):
+    rng = np.random.default_rng(level)
+    tiles = 135
+    tokens = rng.integers(0, 8192, (tiles, 4, 512), dtype=np.uint16)
+    payload, points = serialize_single_budget(tokens, 128, 1920, 1080, 16, level)
+    assert len(points) == 1 and points[0].end_offset == len(payload)
+    recovered = deserialize_single_budget(payload, tiles, 128, 1920, 1080, 16, level)
+    stop = budget // 4
+    np.testing.assert_array_equal(recovered[..., :stop], tokens[..., :stop])
+    assert not np.any(recovered[..., stop:])
+    for pos in (0, -1):
+        bad = bytearray(payload)
+        bad[pos] ^= 1
+        with pytest.raises(ValueError):
+            deserialize_single_budget(bytes(bad), tiles, 128, 1920, 1080, 16, level)
+    for bad_level in (0, 8, True):
+        with pytest.raises(ValueError):
+            serialize_single_budget(tokens, 128, 1920, 1080, 16, bad_level)

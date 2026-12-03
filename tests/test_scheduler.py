@@ -55,6 +55,18 @@ def test_qp_uses_calibration_measurements_instead_of_native_qp_order():
     assert s.choose_qp(CodecCapabilities(16, 7), None, intra=False, count=16, state=state,
                        deadline=1, duration=.5) is None
 
+    budget_caps = CodecCapabilities(16, 1, 0, (1, 2, 3))
+    budget_prior = StagePriorEstimator([
+        {"qp": 1, "intra": True, "stage": 1, "wire_bytes_per_frame": 200, "quality": 22, "decode_ms": 5},
+        {"qp": 2, "intra": True, "stage": 1, "wire_bytes_per_frame": 500, "quality": 26, "decode_ms": 5},
+        {"qp": 3, "intra": True, "stage": 1, "wire_bytes_per_frame": 1500, "quality": 30, "decode_ms": 5},
+    ])
+    budget_sched = AdaptiveScheduler(Policy.QP_ONLY, budget_prior, budget_prior, vod=False)
+    assert budget_sched.choose_qp(
+        budget_caps, None, intra=False, count=16, state=SendState(0, 0, 0, 20_000, 0),
+        deadline=0.5, duration=0.5,
+    ) == 2
+
 
 def test_future_network_service_is_only_exposed_to_restricted_oracle(prepared, fake_backend):
     def future(n, t):

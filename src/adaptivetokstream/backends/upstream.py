@@ -15,15 +15,26 @@ from types import ModuleType
 ROOT = Path(__file__).resolve().parents[3]
 MAIN = "a1c1997c2117321d26ffbedcbe2d433d560904df"
 ORDERED = "53a7a207705c54a4e087d1704cc12b58cb610b6f"
+SF_ADAPTOK = "843faf8b7378488fda62232b4b377d6bf59bf357"
+SF_ADAPTOK_SHA256 = "2cebc2f5afbb6a54eb995589a87cc08824ffe760ccf2b7612acb3ce08e0978ce"
+SF_CONFIG_SHA256 = "4eb738b8a9abbd61565826b8b997ea1ea4d5d46f377e98016d0ceb1811469ac9"
 ADAPTOK = "a72076cf6474f930a181aa78971de70d65289b49"
 DCVC = "cbdae87a5445114cdc7f48816da63ea80bdeac40"
 SWIFT = "622d125e0af04a45622312361a91ee79849d47c6"
 ADAPTOK_REVISION = "c514b22615a140c06f4c9792e93cbef9e5c79f32"
+_CHECKOUT_NAMES = {"ordered": "ordered", "sf_adaptok": "sf"}
+_ROOT_PINS = {"ordered": ORDERED, "sf_adaptok": SF_ADAPTOK}
+_SUBMODULE_PINS: dict[str, tuple[str, str] | None] = {
+    "adaptok": ("AdapTok", ADAPTOK),
+    "ordered": ("DCVC", DCVC),
+    "native": ("DCVC", DCVC),
+    "sf_adaptok": None,
+}
 _active: tuple[Path, str] | None = None
 
 
 def checkout(family: str) -> Path:
-    name = "ordered" if family == "ordered" else "main"
+    name = _CHECKOUT_NAMES.get(family, "main")
     return Path(os.environ.get(f"ATS_CP_{name.upper()}", ROOT / f"third_party/CP-AdapTok-{name}")).resolve()
 
 
@@ -47,9 +58,10 @@ def activate(family: str) -> Path:
         return root
     if _active is not None:
         raise RuntimeError("run each upstream codec runtime in a separate Python process")
-    check_checkout(root, ORDERED if family == "ordered" else MAIN)
-    name = "AdapTok" if family == "adaptok" else "DCVC"
-    check_checkout(root / "third_party" / name, ADAPTOK if family == "adaptok" else DCVC)
+    check_checkout(root, _ROOT_PINS.get(family, MAIN))
+    sub = _SUBMODULE_PINS.get(family)
+    if sub is not None:
+        check_checkout(root / "third_party" / sub[0], sub[1])
     _check_loaded_namespaces(root)
     if not sys.path or sys.path[0] != str(root):
         sys.path.insert(0, str(root))
@@ -58,7 +70,8 @@ def activate(family: str) -> Path:
 
 
 def _check_loaded_namespaces(root: Path) -> None:
-    for name in ("common.paths", "pht_tok.codec", "pht_tok.config", "pht_tok.native.adapter", "models.adaptok"):
+    for name in ("common.paths", "pht_tok.codec", "pht_tok.config", "pht_tok.native.adapter",
+                 "models.adaptok", "sf_adaptok", "sf_adaptok.model"):
         if name in sys.modules:
             _check_origin(sys.modules[name], root)
 

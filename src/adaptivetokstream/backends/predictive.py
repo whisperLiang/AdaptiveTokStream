@@ -77,7 +77,7 @@ class PredictiveTimeline:
         first = frames.frame_ids[0]
         intra = force_intra or self.key is None
         self._check_order(first, intra)
-        limit = 1 if intra else self.capabilities.frames_per_unit
+        limit = self.capabilities.intra_frames_per_unit if intra else self.capabilities.frames_per_unit
         if len(frames.frame_ids) > limit:
             raise ValueError(f"native unit accepts at most {limit} new frames")
         version = 0 if self.key is None else self.key.version + int(intra)

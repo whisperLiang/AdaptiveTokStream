@@ -103,8 +103,8 @@ def _static(config, backend, video, args):
 
 def _runtime(config, backend, video, base):
     qp = config.streaming.qp
-    if qp is None and backend.capabilities.supports_qp:
-        qp = 32
+    if qp is None:
+        qp = backend.capabilities.default_qp
     for mode in ("direct", "incremental"):
         output = base / "runtime" / mode
         if not (output / "runtime.json").exists():
@@ -114,7 +114,7 @@ def _runtime(config, backend, video, base):
 def _replay(config, backend, video, base, args, by_qp: dict, prior):
     from adaptivetokstream.simulator import simulate
 
-    directory = by_qp.get(32, next(iter(by_qp.values())))
+    directory = by_qp.get(backend.capabilities.default_qp, next(iter(by_qp.values())))
     options: dict[str, Any] = {"video": video, "save_video": args.save_video}
     if args.prior or prior.exists():
         options["prior_path"] = args.prior or prior

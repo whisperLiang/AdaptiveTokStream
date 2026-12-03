@@ -2,14 +2,15 @@
 
 AdaptiveTokStream 是原生 1080p 渐进式视频传输框架。编码器生成真实二进制编码单元（PCU）。调度器按播放截止时间、可用带宽和参考依赖选择 QP 与可传输前缀。事件模拟与持久 TCP 共用发送状态、字节缓冲、参考提交和逐帧播放。
 
-| 后端 | 原生编码单元 | 合法前缀 |
-| --- | --- | --- |
-| AdapTok-S128 / S96 | 16 帧窗口 | 每 Tile 32–2048 个 Token，共 7 档 |
-| PHT-Tok-LD | 1 帧 | I 帧 1 档，P 帧 8 或 16 档 |
-| PHT-Tok-HT-S | 1 帧 I / 8 帧 P | I 帧 1 档，P-Chunk 8 或 16 档 |
-| Native DCVC-UF LD / HT-S | 1 帧 I，P 为 1 / 8 帧 | 完整原生 NAL |
+| 后端 | 角色定位 | 原生编码单元 | 合法前缀 |
+| --- | --- | --- | --- |
+| SF-AdapTok (`adaptive` / `uniform`) | 本文生成式后端 | 4 帧因果 Chunk | 2160–103680 Token 共 7 档字节前缀（Stage 1 锁定 Base-Anchor） |
+| PHT-Tok-LD | 本文低延迟后端 | 1 帧 | I 帧 1 档，P 帧 8 或 16 档 |
+| PHT-Tok-HT-S | 本文高吞吐后端 | 1 帧 I / 8 帧 P | I 帧 1 档，P-Chunk 8 或 16 档 |
+| Native DCVC-UF LD / HT-S | 内部匹配强基线 | 1 帧 I，P 为 1 / 8 帧 | 完整原生 NAL |
+| AdapTok-S128 / S96 (`adaptok_budget`) | 外部可变长度基线 | 16 帧独立窗口 | 每窗口按预算原子选定 32–2048 Token 单档（`adaptok` 保留用于静态 7 档剖析） |
 
-AdapTok 在 1920×1080 使用 135 个 S128 Tile 或 220 个 S96 Tile。尺寸、反射填充、尾帧重复、Mask 和拼接沿用 CP-AdapTok main。Ordered PHT 的每个合法截断点直接来自原生 rANS 码流。Native DCVC-UF 每单元发送完整 SPS/I/P 序列片段。
+SF-AdapTok 以四帧 Chunk 覆盖原生 1920×1080（补边为 9×15 共 135 个 128×128 窗），结合 ViT-B Foundation 与两级 PolarBSQ-8192 细节表示，通过 `SFT1` 容器输出严格字节前缀并锁定 Stage-1 Base-Anchor 零漂移参考。原始 AdapTok 在 1920×1080 使用 135 个 S128 Tile 或 220 个 S96 Tile，作为外部可变预算基线（`adaptok_budget`）在每个 16 帧窗口前原子选择单一预算。Ordered PHT 的每个合法截断点直接来自原生 rANS 码流。Native DCVC-UF 每单元发送完整 SPS/I/P 序列片段。
 
 ## 安装与资源
 
@@ -23,11 +24,12 @@ uv pip install --python .venv/bin/python -e '.[dev]'
 
 | 进程环境 | 固定依赖 | 推理配置 |
 | --- | --- | --- |
-| AdapTok | CP-AdapTok main `a1c1997c2117321d26ffbedcbe2d433d560904df` | Python 3.10，PyTorch 2.5.1+cu121，FP32 |
+| SF-AdapTok | CP-AdapTok SF-AdapTok `843faf8b7378488fda62232b4b377d6bf59bf357` | Python 3.12，PyTorch 2.9.1+cu130，BF16 autocast |
 | Ordered PHT | CP-AdapTok Ordered `53a7a207705c54a4e087d1704cc12b58cb610b6f` | Python 3.12，PyTorch 2.9.1+cu130，统一 dual CUDA 与 rANS，FP16 / DREC INT16 |
 | Native DCVC | CP-AdapTok main，DCVC `cbdae87a5445114cdc7f48816da63ea80bdeac40` | Python 3.12，PyTorch 2.9.1+cu130，official CUDA，FP16 |
+| AdapTok（外部基线） | CP-AdapTok main `a1c1997c2117321d26ffbedcbe2d433d560904df` | Python 3.10，PyTorch 2.5.1+cu121，FP32 |
 
-AdapTok 环境可用 [主分支锁文件](third_party/CP-AdapTok-main/baselines/adaptok/requirements-lock.txt) 安装依赖。固定 Hugging Face revision `c514b22615a140c06f4c9792e93cbef9e5c79f32` 的 `config.json` 与 `model.safetensors` 用 `scripts/fetch_weights.py` 下载，加载时会调用上游官方校验。Ordered L8/L16 复用训练完成的 A3/A4 目录，目录需包括官方 I 帧权重和对应 LD / HT-S 权重。Native 目录使用官方 I、LD、HT-S 权重。权重身份由加载时计算的 SHA256 校验。
+SF-AdapTok 加载已训练的 `sf-adaptok.pt`（SHA256 `2cebc2f5afbb6a54eb995589a87cc08824ffe760ccf2b7612acb3ce08e0978ce`）与固定配置 [sf_adaptok_1080p.yaml](third_party/CP-AdapTok-sf/configs/sf_adaptok_1080p.yaml)，可通过 `scripts/fetch_weights.py --family sf_adaptok` 校验准备。AdapTok 外部基线环境可用 [主分支锁文件](third_party/CP-AdapTok-main/baselines/adaptok/requirements-lock.txt) 安装依赖，固定 Hugging Face revision `c514b22615a140c06f4c9792e93cbef9e5c79f32` 的 `config.json` 与 `model.safetensors` 用 `scripts/fetch_weights.py` 下载，加载时会调用上游官方校验。Ordered L8/L16 复用训练完成的 A3/A4 目录，目录需包括官方 I 帧权重和对应 LD / HT-S 权重。Native 目录使用官方 I、LD、HT-S 权重。权重身份由加载时计算的 SHA256 校验。
 
 Ordered 和 Native 分别构建扩展。在临时工作目录按 [Ordered 构建脚本](third_party/CP-AdapTok-ordered/native/build.sh) 构建 `dual` 与 `official`，Ordered 另运行 `build_entropy.sh dual`。校验 CUTLASS `4370102f9dacab813282e1d67722fceb0b90a019`，CUDA 13.0 与 PyTorch C++11 ABI。将相应的 `site` 同时加入 `PYTHONPATH` 和 `ATS_EXTENSION_DIR`。同一解释器选择一个后端环境。
 
@@ -35,10 +37,10 @@ Ordered 和 Native 分别构建扩展。在临时工作目录按 [Ordered 构建
 
 ```bash
 python -m adaptivetokstream prepare-video --input video.mp4 --output artifacts/video
-python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/s128 \
-  --backend adaptok --variant s128 --checkpoint "$ADAPTOK_WEIGHTS"
-python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/s96 \
-  --backend adaptok --variant s96 --checkpoint "$ADAPTOK_WEIGHTS"
+python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/sf \
+  --backend sf_adaptok --variant adaptive --checkpoint "$SF_ADAPTOK_WEIGHTS"
+python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/adaptok_b4 \
+  --backend adaptok_budget --variant s128 --checkpoint "$ADAPTOK_WEIGHTS" --qp 4
 python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/ld \
   --backend pht_ld --variant a3 --layers 8 --reference-stage 5 --checkpoint "$A3_WEIGHTS" --qp 32
 python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/hts \

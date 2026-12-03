@@ -26,11 +26,13 @@ from .token_ids import pack_ids, unpack_ids
 from .upstream import MAIN, activate, read_json, upstream_import, verify_hash
 
 BUDGETS = (32, 64, 128, 256, 512, 1024, 2048)
+BUDGET_LEVELS = tuple(range(1, len(BUDGETS) + 1))
 GROUPS = 4
 GROUP_WIDTH = 512
 WINDOW = 16
 TILE = 128
 _HEADER = Struct(">4sHHBBBHBB")
+_SINGLE_HEADER = Struct(">4sHHBBBHBB")
 _LAYER = Struct(">II")
 
 
@@ -80,6 +82,41 @@ def _unpack_layer(payload: bytes, out: NDArray[np.uint16], offset: int, end: int
         raise ValueError("AdapTok layer length or CRC mismatch")
     out[:] = unpack_ids(body, out.size).reshape(out.shape)
     return end
+
+
+def _budget_for_level(level: int | None) -> int:
+    if type(level) is not int or not 1 <= level <= len(BUDGETS):
+        raise ValueError(f"AdapTok budget level must be in [1, {len(BUDGETS)}]")
+    return BUDGETS[level - 1]
+
+
+def serialize_single_budget(tokens: NDArray[np.uint16], stride: int, width: int, height: int,
+                            valid: int, level: int) -> tuple[bytes, tuple[PrefixPoint, ...]]:
+    budget = _budget_for_level(level)
+    stop = budget // GROUPS
+    if tokens.ndim != 3 or tokens.shape[1] != GROUPS or tokens.shape[2] < stop:
+        raise ValueError("expected row-major tiles covering the selected AdapTok budget")
+    header = _SINGLE_HEADER.pack(b"ATB1", width, height, stride, valid, GROUPS, stop, WINDOW, level)
+    body = pack_ids(tokens[..., :stop])
+    payload = header + _LAYER.pack(len(body), crc32(body, crc32(header))) + body
+    return payload, (PrefixPoint(1, len(payload), _SINGLE_HEADER.size + _LAYER.size),)
+
+
+def deserialize_single_budget(payload: bytes, tiles: int, stride: int, width: int, height: int,
+                              valid: int, level: int) -> NDArray[np.uint16]:
+    budget = _budget_for_level(level)
+    stop = budget // GROUPS
+    header = _SINGLE_HEADER.pack(b"ATB1", width, height, stride, valid, GROUPS, stop, WINDOW, level)
+    offset = len(header) + _LAYER.size
+    if len(payload) < offset or not payload.startswith(header):
+        raise ValueError("AdapTok single-budget header mismatch")
+    length, expected = _LAYER.unpack_from(payload, len(header))
+    body = payload[offset:]
+    if len(body) != length or crc32(body, crc32(header)) != expected:
+        raise ValueError("AdapTok single-budget length or CRC mismatch")
+    out = np.zeros((tiles, GROUPS, GROUP_WIDTH), dtype=np.uint16)
+    out[..., :stop] = unpack_ids(body, tiles * GROUPS * stop).reshape(tiles, GROUPS, stop)
+    return out
 
 
 class AdapTokBackend:
@@ -187,3 +224,67 @@ class AdapTokEndpoint:
 
     def close(self) -> None:
         self.adapter = None
+
+
+class AdapTokBudgetBackend:
+    """External AdapTok + Budget Adaptation baseline (atomic per-window budget selection)."""
+
+    capabilities = CodecCapabilities(WINDOW, 1, qp_candidates=BUDGET_LEVELS)
+
+    def __init__(self, stride: int, checkpoint: Path, device: str, tile_batch_size: int):
+        self.stride = stride
+        self.checkpoint = checkpoint
+        self.device = device
+        self.batch_size = tile_batch_size
+        root = activate("adaptok")
+        lock = read_json(root / "configs/baselines/adaptok_checkpoint.json")
+        hashes = tuple(verify_hash(checkpoint / name, digest) for name, digest in lock["files"].items())
+        self.identity = CodecIdentity("adaptok_budget", f"s{stride}", MAIN, hashes, "adap-b1-single-budget")
+
+    def create_encoder(self) -> AdapTokBudgetEndpoint:
+        return AdapTokBudgetEndpoint(self)
+
+    def create_decoder(self, *, isolated: bool = False) -> AdapTokBudgetEndpoint:
+        return AdapTokBudgetEndpoint(self)
+
+
+class AdapTokBudgetEndpoint(AdapTokEndpoint):
+    def __init__(self, backend: AdapTokBudgetBackend):
+        super().__init__(backend)  # type: ignore[arg-type]
+
+    def encode(self, frames: FrameBatch, *, qp: int | None = None,
+               force_intra: bool = False) -> EncodedUnit:
+        self.backend.capabilities.check_qp(qp)
+        assert qp is not None
+        if len(frames.frame_ids) > WINDOW:
+            raise ValueError("AdapTok requires at most 16 native frames per access unit")
+        layout = self._layout(frames.width, frames.height)
+        with self.torch.inference_mode():
+            clip = self.torch.from_numpy(frames.frames).to(self.adapter.device, dtype=self.torch.float32)
+            window = next(self.reader.temporal_windows(clip.div_(255), WINDOW))
+            ids = self._encode_tiles(window.frames, layout)
+        encode_done = time.perf_counter()
+        payload, points = serialize_single_budget(
+            ids, self.backend.stride, frames.width, frames.height, window.valid_frames, qp,
+        )
+        self.last_serialize_ms = (time.perf_counter() - encode_done) * 1000
+        return make_unit(frames, self.backend.identity, payload, points, qp=qp)
+
+    def decode_fragment(self, descriptor: UnitDescriptor, offset: int, payload: bytes,
+                        stage: int, *, render: bool = True) -> DecodeResult:
+        if (offset != 0 or not render or descriptor.codec != self.backend.identity
+                or stage != 1 or descriptor.qp is None or len(payload) != descriptor.full_size):
+            raise ValueError("AdapTok budget baseline decodes one complete atomic window payload")
+        layout = self._layout(descriptor.width, descriptor.height)
+        began = time.perf_counter()
+        tokens = deserialize_single_budget(
+            payload, len(layout.coordinates), layout.stride, layout.width, layout.height,
+            descriptor.valid_frames, descriptor.qp,
+        )
+        unpacked = time.perf_counter()
+        with self.torch.inference_mode():
+            frames = self._reconstruct(descriptor, descriptor.qp, tokens, layout)
+        self.synchronize()
+        return DecodeResult(descriptor.unit_id, 1, frames, False,
+                            DecodeCost((time.perf_counter() - began) * 1000,
+                                       (unpacked - began) * 1000))

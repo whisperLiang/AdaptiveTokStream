@@ -7,13 +7,15 @@ from pathlib import Path
 from .contracts import CodecCapabilities, ProgressiveBackend, require_int
 
 QP_GRID = (16, 32, 48, 63)
+BUDGET_GRID = (1, 2, 3, 4, 5, 6, 7)
+SF_VARIANTS = (None, "adaptive", "uniform")
 ORDERED_VARIANTS = (None, "a3", "a4", "a3-drec", "a4-drec")
 NATIVE_VARIANTS = (None, "drec", "a3-drec", "a4-drec")
 
 
 @dataclass(frozen=True, slots=True)
 class BackendConfig:
-    backend: str = "adaptok"
+    backend: str = "sf_adaptok"
     variant: str | None = None
     layers: int | None = None
     reference_stage: int | None = None
@@ -29,19 +31,32 @@ class _Spec:
     layers: int
 
     def capabilities(self, config: BackendConfig) -> CodecCapabilities:
+        if self.family == "sf_adaptok":
+            return _sf_adaptok_capabilities(config)
         if self.family == "adaptok":
-            return _adaptok_capabilities(config)
+            return _adaptok_capabilities(config, atomic=self.layers == 1)
         if self.family == "native":
             return _native_capabilities(config, self.frames)
         return _ordered_capabilities(config, self.frames, self.layers)
 
 
-def _adaptok_capabilities(config: BackendConfig) -> CodecCapabilities:
+def _sf_adaptok_capabilities(config: BackendConfig) -> CodecCapabilities:
     if config.layers is not None or config.reference_stage is not None:
-        raise ValueError("AdapTok uses all seven native token budgets without a reference stage")
+        raise ValueError("SF-AdapTok uses seven progressive tiers with locked Stage-1 Base-Anchor")
+    if config.variant not in SF_VARIANTS:
+        raise ValueError("SF-AdapTok variant must be adaptive or uniform")
+    require_int(config.tile_batch_size, 1, 135, "tile batch size")
+    return CodecCapabilities(4, 7, reference_stage=1, intra_frames_per_unit=4, intra_layers=7)
+
+
+def _adaptok_capabilities(config: BackendConfig, *, atomic: bool = False) -> CodecCapabilities:
+    if config.layers is not None or config.reference_stage is not None:
+        raise ValueError("AdapTok uses native token budgets without a reference stage")
     if config.variant not in (None, "s128", "s96"):
         raise ValueError("AdapTok variant must be s128 or s96")
     require_int(config.tile_batch_size, 1, 135, "tile batch size")
+    if atomic:
+        return CodecCapabilities(16, 1, qp_candidates=BUDGET_GRID)
     return CodecCapabilities(16, 7)
 
 
@@ -66,11 +81,13 @@ def _ordered_capabilities(config: BackendConfig, frames: int, nominal: int) -> C
 
 
 _REGISTRY = {
-    "adaptok": _Spec("adaptok", 16, 7),
+    "sf_adaptok": _Spec("sf_adaptok", 4, 7),
     "pht_ld": _Spec("ordered", 1, 8),
     "pht_hts": _Spec("ordered", 8, 16),
     "native_ld": _Spec("native", 1, 1),
     "native_hts": _Spec("native", 8, 1),
+    "adaptok_budget": _Spec("adaptok", 16, 1),
+    "adaptok": _Spec("adaptok", 16, 7),
 }
 
 
@@ -96,6 +113,7 @@ def build_backend(config: BackendConfig) -> ProgressiveBackend:
     if checkpoint is None:
         raise ValueError(f"supply --checkpoint for {config.backend}")
     factories: dict[str, Callable[..., ProgressiveBackend]] = {
+        "sf_adaptok": _sf_adaptok,
         "adaptok": _adaptok,
         "ordered": _ordered,
         "native": _native,
@@ -103,10 +121,18 @@ def build_backend(config: BackendConfig) -> ProgressiveBackend:
     return factories[spec.family](config, caps, checkpoint.resolve())
 
 
+def _sf_adaptok(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:
+    from .sf_adaptok import SFAdapTokBackend
+
+    return SFAdapTokBackend(config.variant or "adaptive", checkpoint, config.device)
+
+
 def _adaptok(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:
-    from .adaptok import AdapTokBackend
+    from .adaptok import AdapTokBackend, AdapTokBudgetBackend
 
     stride = 96 if config.variant == "s96" else 128
+    if config.backend == "adaptok_budget":
+        return AdapTokBudgetBackend(stride, checkpoint, config.device, config.tile_batch_size)
     return AdapTokBackend(stride, checkpoint, config.device, config.tile_batch_size)
 
 

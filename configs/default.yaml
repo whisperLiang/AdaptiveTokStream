@@ -1,5 +1,5 @@
 codec:
-  backend: adaptok
+  backend: sf_adaptok
   device: cuda:0
   tile_batch_size: 8
 network:

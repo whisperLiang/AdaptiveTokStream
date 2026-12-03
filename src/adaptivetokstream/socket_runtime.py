@@ -270,7 +270,7 @@ class SenderRuntime:
         self.asset = iter(asset) if asset is not None else None
         self.encoder = encoder
         self.assembly = None if video is None or asset is not None else FrameAssembler(
-            video, tx.hello.capabilities, cfg.streaming.gop_frames if tx.hello.capabilities.stateful_reference else 0)
+            video, tx.hello.capabilities, tx.hello.capabilities.effective_gop(cfg.streaming.gop_frames))
         self.pace = TraceLink(configured_trace(cfg), cfg.network.rtt_ms, cfg.network.jitter_ms, cfg.seed)
         self.start = time.monotonic()
         self.eos_received = False

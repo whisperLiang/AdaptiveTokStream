@@ -70,7 +70,8 @@ def _rate_comparisons(curves, out):
         if row["cohort"] == "historical" and row["frames"] == 174 and row["closed_reference_chain"] == "True":
             by_case[row["case"]].append(row)
     by_quality, by_rate = [], []
-    anchors = ("s128", "s96", "native-ld", "native-hts", "ld-a3-l8", "hts-a3-l8")
+    anchors = ("sf-adaptok", "sf-adaptok-uniform", "adaptok-s128", "adaptok-s96",
+               "s128", "s96", "native-ld", "native-hts", "ld-a3-l8", "hts-a3-l8")
     for baseline in anchors:
         for candidate, values in by_case.items():
             if candidate == baseline or baseline not in by_case:
@@ -265,6 +266,9 @@ def _paired(rows, path):
     }
     comparisons = []
     targets = [
+        ("sf-adaptok", "prefix_only", "adaptok-s128", "qp_only"),
+        ("sf-adaptok", "prefix_only", "sf-adaptok-uniform", "prefix_only"),
+        ("sf-adaptok", "prefix_only", "sf-adaptok", "fixed"),
         ("ld-a3-l8", "joint", "native-ld", "qp_only"),
         ("hts-a3-l16", "joint", "native-hts", "qp_only"),
         ("ld-a4-l8", "joint", "ld-a3-l8", "joint"),
@@ -276,6 +280,8 @@ def _paired(rows, path):
     for case in ("ld-a3-l8", "hts-a3-l16"):
         targets.extend((case, policy, case, "joint") for policy in
                        ("fixed", "qp_only", "prefix_only", "content", "deadline_mpc", "oracle"))
+        targets.extend((case, "joint", "sf-adaptok", "prefix_only") for _ in (0,))
+        targets.extend((case, "joint", "adaptok-s128", "qp_only") for _ in (0,))
         targets.extend((case, "joint", anchor, "prefix_only") for anchor in ("s128", "s96"))
     rng = np.random.default_rng(272026)
     for case, policy, control, ctrl_policy in targets:

@@ -81,10 +81,11 @@ class AdaptiveScheduler:
             caps.check_qp(fixed)
             return None
         if self.vod or not self.policy.dynamic_qp:
-            return 32 if fixed is None else fixed
+            return caps.default_qp if fixed is None else fixed
+        unit_intra = intra or not caps.stateful_reference
         slack = deadline - max(state.available, state.now) - state.one_way
         budget = max(0.0, min(duration, slack) * state.goodput - state.unconfirmed_bytes)
-        return self.prior.choose_qp(intra=intra, count=count, budget_bytes=budget,
+        return self.prior.choose_qp(intra=unit_intra, count=count, budget_bytes=budget,
                                     candidates=caps.qp_candidates,
                                     reference_stage=caps.reference_stage,
                                     full=self.policy is Policy.QP_ONLY)
