@@ -143,7 +143,7 @@ class AdaptiveScheduler:
             self.policy in (Policy.FIXED, Policy.QP_ONLY, Policy.FULL_ONLY)
             or (self.policy is Policy.ATOMIC_STAGE and d.unit_id in self.locked_stages)
         )
-        lower = max(existing + 1, floor if mandatory else 1)
+        lower = max(existing + 1, floor if (mandatory or self.policy is Policy.ATOMIC_STAGE) else 1)
         choices = tuple(self._cost(view, k, link, gpu, state) for k in range(lower, ceiling + 1))
         if self.policy is Policy.NO_DEADLINE or mandatory:
             return choices

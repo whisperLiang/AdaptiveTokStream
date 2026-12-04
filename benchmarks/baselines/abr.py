@@ -253,6 +253,7 @@ def _summarize_outcomes(
         "freeze_ratio": total_stall / max(1e-6, total_time),
         "playback_fps": total_frames / max(1e-6, total_time),
         "stall_events_200ms": sum(1 for o in outcomes if o.stall_s >= 0.2),
+        "latency_ms_p50": init_buffer_s * 1000.0,
         "latency_ms_p95": init_buffer_s * 1000.0,
         "forward_bytes": total_bytes,
         "upgraded_segments": sum(1 for o in outcomes if o.upgraded),

@@ -23,13 +23,14 @@ AV1_SVC_ANNOTATION = (
 
 
 def _encode_decode_clip(
-    frames: np.ndarray,
+    frames_chw: np.ndarray,
     fps: float,
     codec_args: list[str],
     container: str,
 ) -> tuple[int, np.ndarray]:
-    """Encode RGB24 uint8 ``(T, H, W, 3)`` via ffmpeg and decode back to RGB24 uint8."""
-    t, h, w, _ = frames.shape
+    """Encode RGB24 uint8 ``(T, 3, H, W)`` via ffmpeg and decode back to ``(T, 3, H, W)``."""
+    t, _, h, w = frames_chw.shape
+    hwc = np.ascontiguousarray(frames_chw.transpose(0, 2, 3, 1))
     with tempfile.TemporaryDirectory(prefix="ats-ffmpeg-") as tmp:
         bitstream = Path(tmp) / f"seg.{container}"
         enc_cmd = [
@@ -38,7 +39,7 @@ def _encode_decode_clip(
             "-s", f"{w}x{h}", "-r", f"{fps:.6f}", "-i", "pipe:0",
             *codec_args, str(bitstream),
         ]
-        subprocess.run(enc_cmd, input=frames.tobytes(), check=True)
+        subprocess.run(enc_cmd, input=hwc.tobytes(), check=True)
         size_bytes = bitstream.stat().st_size
 
         dec_cmd = [
@@ -46,23 +47,17 @@ def _encode_decode_clip(
             "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
         ]
         raw = subprocess.run(dec_cmd, check=True, stdout=subprocess.PIPE).stdout
-        recon = np.frombuffer(raw, dtype=np.uint8).reshape(t, h, w, 3).copy()
-        return size_bytes, recon
+        recon_hwc = np.frombuffer(raw, dtype=np.uint8).reshape(t, h, w, 3)
+        return size_bytes, np.ascontiguousarray(recon_hwc.transpose(0, 3, 1, 2))
 
 
 def _score_frames(ref: np.ndarray, recon: np.ndarray, metrics: QualityMetrics) -> dict[str, float]:
-    psnr_list, lpips_list, dists_list, msssim_list = [], [], [], []
-    for orig, rec in zip(ref, recon, strict=True):
-        s = metrics.score(orig, rec)
-        psnr_list.append(float(s["psnr"]))
-        lpips_list.append(float(s.get("lpips", 0.0)))
-        dists_list.append(float(s.get("dists", 0.0)))
-        msssim_list.append(float(s.get("ms_ssim", 0.0)))
+    rows = metrics.frames(ref, recon)
     return {
-        "psnr_db": float(np.mean(psnr_list)),
-        "lpips": float(np.mean(lpips_list)),
-        "dists": float(np.mean(dists_list)),
-        "ms_ssim": float(np.mean(msssim_list)),
+        "psnr_db": float(np.mean([r["psnr"] for r in rows])),
+        "lpips": float(np.mean([r.get("lpips", 0.0) for r in rows])),
+        "dists": float(np.mean([r.get("dists", 0.0) for r in rows])),
+        "ms_ssim": float(np.mean([r.get("ms_ssim", 0.0) for r in rows])),
     }
 
 
