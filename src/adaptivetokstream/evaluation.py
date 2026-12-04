@@ -70,13 +70,36 @@ def _scan_video(video, reconstruction, metrics, display):
     return rows
 
 
+def _stall_events(display: list[dict], threshold_s: float = 0.2) -> int:
+    events = 0
+    run_s = 0.0
+    for row in display:
+        freeze = float(row.get("freeze_seconds", 0.0))
+        if freeze > 0:
+            run_s += freeze
+        elif run_s >= threshold_s:
+            events += 1
+            run_s = 0.0
+        else:
+            run_s = 0.0
+    return events + int(run_s >= threshold_s)
+
+
 def _qoe_metrics(playback, display, count):
     quality_steps = [abs(a["stage"] - b["stage"]) for a, b in pairwise(display)]
     source_start = display[0]["pts_us"]
     delays = [(r["displayed_at"] - (r["pts_us"] - source_start) / 1e6) * 1000 for r in display]
+    step_s = (
+        (display[1]["pts_us"] - source_start) / 1e6 if count > 1 else 1.0 / 30.0
+    )
+    source_s = max(step_s, (display[-1]["pts_us"] - source_start) / 1e6 + step_s)
+    on_time_fresh = sum(bool(r["stage"] and not r["missed"]) for r in display)
     return {"deadline_miss_rate": playback["deadline_misses"] / count,
             "frame_drop_rate": playback["frame_drops"] / count,
             "stall_seconds": playback["stall_seconds"], "freeze_seconds": playback["freeze_seconds"],
+            "freeze_ratio": playback["freeze_seconds"] / source_s,
+            "playback_fps": on_time_fresh / source_s,
+            "stall_events_200ms": _stall_events(display),
             "mean_stage_change": float(np.mean(quality_steps)) if quality_steps else 0.0,
             "latency_ms_p50": float(np.percentile(delays, 50)),
             "latency_ms_p95": float(np.percentile(delays, 95))}

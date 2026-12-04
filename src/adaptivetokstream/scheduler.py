@@ -14,7 +14,10 @@ from .protocol import data_wire_bytes
 class Policy(str, Enum):
     FIXED = "fixed"
     QP_ONLY = "qp_only"
+    FULL_ONLY = "full_only"
+    ATOMIC_STAGE = "atomic_stage"
     PREFIX_ONLY = "prefix_only"
+    NO_DEADLINE = "no_deadline"
     JOINT = "joint"
     CONTENT = "content"
     MPC = "deadline_mpc"
@@ -22,7 +25,20 @@ class Policy(str, Enum):
 
     @property
     def dynamic_qp(self) -> bool:
-        return self in (self.QP_ONLY, self.JOINT, self.CONTENT, self.MPC)
+        return self in (
+            self.QP_ONLY, self.FULL_ONLY, self.ATOMIC_STAGE,
+            self.NO_DEADLINE, self.JOINT, self.CONTENT, self.MPC,
+        )
+
+    @property
+    def atomic_delivery(self) -> bool:
+        return self in (self.QP_ONLY, self.FULL_ONLY, self.ATOMIC_STAGE)
+
+    @property
+    def stage_stepping(self) -> bool:
+        return self in (
+            self.PREFIX_ONLY, self.NO_DEADLINE, self.JOINT, self.CONTENT, self.MPC, self.ORACLE,
+        )
 
     @property
     def content(self) -> bool:
@@ -74,6 +90,7 @@ class AdaptiveScheduler:
         self.horizon = horizon_ms / 1000
         self.vod = vod
         self.oracle_service = oracle_service
+        self.locked_stages: dict[int, int] = {}
 
     def choose_qp(self, caps: CodecCapabilities, fixed: int | None, *, intra: bool, count: int,
                   state: SendState, deadline: float, duration: float) -> int | None:
@@ -88,15 +105,18 @@ class AdaptiveScheduler:
         return self.prior.choose_qp(intra=unit_intra, count=count, budget_bytes=budget,
                                     candidates=caps.qp_candidates,
                                     reference_stage=caps.reference_stage,
-                                    full=self.policy is Policy.QP_ONLY)
+                                    full=self.policy in (Policy.QP_ONLY, Policy.FULL_ONLY))
 
     def _tier(self, view: UnitView) -> tuple[int, int]:
         d = view.descriptor
         if self.policy is Policy.FIXED:
             fixed = min(self.fixed_stage or d.full_stage, d.full_stage)
             return fixed, fixed
-        if self.policy is Policy.QP_ONLY:
+        if self.policy in (Policy.QP_ONLY, Policy.FULL_ONLY):
             return d.full_stage, d.full_stage
+        if self.policy is Policy.ATOMIC_STAGE and d.unit_id in self.locked_stages:
+            locked = self.locked_stages[d.unit_id]
+            return locked, locked
         return d.reference_stage if view.reference_needed else 0, d.full_stage
 
     def _cost(self, view: UnitView, stage: int, link: float, gpu: float,
@@ -117,9 +137,16 @@ class AdaptiveScheduler:
         d = view.descriptor
         floor, ceiling = self._tier(view)
         existing = d.stage_for_bytes(view.queued_offset)
-        mandatory = self.policy in (Policy.FIXED, Policy.QP_ONLY)
+        if existing >= ceiling:
+            return ()
+        mandatory = (
+            self.policy in (Policy.FIXED, Policy.QP_ONLY, Policy.FULL_ONLY)
+            or (self.policy is Policy.ATOMIC_STAGE and d.unit_id in self.locked_stages)
+        )
         lower = max(existing + 1, floor if mandatory else 1)
         choices = tuple(self._cost(view, k, link, gpu, state) for k in range(lower, ceiling + 1))
+        if self.policy is Policy.NO_DEADLINE or mandatory:
+            return choices
         return self._fit_deadline(choices, view.deadline, existing, floor)
 
     def _fit_deadline(self, choices: tuple[Decision, ...], deadline: float,
@@ -148,16 +175,32 @@ class AdaptiveScheduler:
             return self._beam(views, state, start)
         return self._greedy(views, state, start)
 
+    def _needs_base(self, view: UnitView) -> bool:
+        d = view.descriptor
+        floor = max(1, d.reference_stage if view.reference_needed else 1)
+        return d.stage_for_bytes(view.queued_offset) < floor
+
+    def _pick_option(self, view: UnitView, options: tuple[Decision, ...]) -> Decision:
+        if self.policy is Policy.CONTENT:
+            prior = self.quality.estimate(view.descriptor, view.decoded_stage, content=True)
+            return max(options, key=lambda a: ((a.utility - prior.utility) / (a.stop - a.offset),
+                                               a.utility, -a.stop))
+        return max(options, key=lambda a: (a.utility, -a.stop))
+
     def _greedy(self, views: tuple[UnitView, ...], state: SendState, start: float) -> Decision | None:
-        for view in views:
+        ordered = (
+            tuple(v for v in views if self._needs_base(v))
+            + tuple(v for v in views if not self._needs_base(v))
+            if self.policy.stage_stepping else views
+        )
+        for view in ordered:
             options = self._options(view, state, start, state.decoder_available)
             if not options:
                 continue
-            if self.policy is Policy.CONTENT:
-                prior = self.quality.estimate(view.descriptor, view.decoded_stage, content=True)
-                return max(options, key=lambda a: ((a.utility - prior.utility) / (a.stop - a.offset),
-                                                   a.utility, -a.stop))
-            return max(options, key=lambda a: (a.utility, -a.stop))
+            chosen = self._pick_option(view, options)
+            if self.policy is Policy.ATOMIC_STAGE:
+                self.locked_stages.setdefault(view.descriptor.unit_id, chosen.stage)
+            return chosen
         return None
 
     def _beam(self, views: tuple[UnitView, ...], state: SendState, start: float) -> Decision | None:

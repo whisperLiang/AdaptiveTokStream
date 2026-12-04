@@ -101,7 +101,12 @@ class Simulation:
             decoder.reset()
         receiver = ProgressiveReceiver(decoder, backend.identity, backend.capabilities,
                                        cfg.streaming.max_bytes, cfg.streaming.max_units)
-        self.play = Playback(hello, receiver, sink)
+        caps = backend.capabilities
+        lead = 0.06 if caps.incremental_entropy_decode else (0.25 if caps.layers > 1 else None)
+        atomic_policy = cfg.streaming.policy if scheduler.policy.atomic_delivery else None
+        locked = scheduler.locked_stages if scheduler.policy is Policy.ATOMIC_STAGE else None
+        self.play = Playback(hello, receiver, sink, lazy_render_lead_s=lead,
+                             atomic_policy=atomic_policy, locked_stages=locked)
         self.encoder: ProgressiveEncoder | None = None
         self.assembly: FrameAssembler | None = None
         self.asset = iter(asset) if asset is not None else None
@@ -311,7 +316,7 @@ class Simulation:
 
     def _playback_timer(self) -> None:
         at = self.play.next_wakeup()
-        if at != float("inf") and at != self.wake_at:
+        if at != float("inf") and at > self.now and at != self.wake_at:
             self.wake_at = at
             self.push(at, "PLAYBACK")
 

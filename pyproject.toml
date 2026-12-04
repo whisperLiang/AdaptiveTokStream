@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 dependencies = ["numpy>=1.26,<3", "PyYAML", "av>=12", "typing-extensions>=4.7"]
 
 [project.optional-dependencies]
-metrics = ["lpips", "DISTS-pytorch", "scipy", "matplotlib"]
+metrics = ["lpips", "DISTS-pytorch", "pytorch-msssim", "scipy", "matplotlib"]
 dev = ["pytest", "pytest-cov", "ruff", "radon", "mutmut", "mypy", "scipy"]
 
 [project.scripts]

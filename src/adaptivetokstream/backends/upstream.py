@@ -14,7 +14,7 @@ from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[3]
 MAIN = "a1c1997c2117321d26ffbedcbe2d433d560904df"
-PHT_TOK = "d96b9f3248683ae7390ac275d7ec47caea28bc18"
+PHT_TOK = "f9cc80823b3c0c9da8a69a07257e797f4158d618"
 SF_ADAPTOK = "843faf8b7378488fda62232b4b377d6bf59bf357"
 SF_ADAPTOK_SHA256 = "2cebc2f5afbb6a54eb995589a87cc08824ffe760ccf2b7612acb3ce08e0978ce"
 SF_CONFIG_SHA256 = "4eb738b8a9abbd61565826b8b997ea1ea4d5d46f377e98016d0ceb1811469ac9"
@@ -105,8 +105,18 @@ def native_extensions(family: str) -> dict[str, str]:
         origins[name] = str(Path(str(module.__file__)).resolve())
     if family == "pht_tok":
         cuda = importlib.import_module("inference_extensions_cuda")
-        if not all(hasattr(getattr(cuda, proxy), "pht_render") for proxy in ("DMCLDProxy", "DMCHTSProxy")):
-            raise RuntimeError("PHT-Tok requires the dual Prefix-Mod CUDA extension")
+        entropy = importlib.import_module("pht_entropy_native")
+        required_cuda = ("pht_render", "pht_prepare_prior", "pht_extract_context", "pht_prior_only")
+        if not all(
+            all(hasattr(getattr(cuda, proxy), attr) for attr in required_cuda)
+            for proxy in ("DMCLDProxy", "DMCHTSProxy")
+        ) or not hasattr(cuda.DMCHTSProxy, "pht_render_incremental"):
+            raise RuntimeError("PHT-Tok requires the updated dual Prefix-Mod CUDA extension")
+        if not all(
+            hasattr(entropy.SignedBank, attr)
+            for attr in ("encode_compacted", "decode_z_into", "decode_compacted_batch")
+        ) or not hasattr(entropy.PartitionPlan, "flat_order"):
+            raise RuntimeError("PHT-Tok requires the updated pht_entropy_native extension")
     return origins
 
 

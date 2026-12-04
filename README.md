@@ -25,7 +25,7 @@ uv pip install --python .venv/bin/python -e '.[dev]'
 | 进程环境 | 固定依赖 | 推理配置 |
 | --- | --- | --- |
 | SF-AdapTok | CP-AdapTok SF-AdapTok `843faf8b7378488fda62232b4b377d6bf59bf357` | Python 3.12，PyTorch 2.9.1+cu130，BF16 autocast |
-| PHT-Tok | CP-AdapTok PHT-Tok `d96b9f3248683ae7390ac275d7ec47caea28bc18` | Python 3.12，PyTorch 2.9.1+cu130，统一 dual CUDA 与 rANS，FP16 / DREC INT16 |
+| PHT-Tok | CP-AdapTok PHT-Tok `f9cc80823b3c0c9da8a69a07257e797f4158d618` | Python 3.12，PyTorch 2.9.1+cu130，统一 dual CUDA 与 rANS，FP16 / DREC INT16 |
 | Native DCVC | CP-AdapTok main，DCVC `cbdae87a5445114cdc7f48816da63ea80bdeac40` | Python 3.12，PyTorch 2.9.1+cu130，official CUDA，FP16 |
 | AdapTok（外部基线） | CP-AdapTok main `a1c1997c2117321d26ffbedcbe2d433d560904df` | Python 3.10，PyTorch 2.5.1+cu121，FP32 |
 

@@ -32,6 +32,8 @@ from .protocol import (
 from .scheduler import AdaptiveScheduler, SendState, UnitView
 from .transport import frame_message
 
+STEP_QUANTUM = 16_384
+
 
 @dataclass
 class ByteLedger:
@@ -185,7 +187,7 @@ class StreamSender:
 
     def _data(self, decision, now: float) -> bytes:
         p = self.pending[decision.unit_id]
-        end = min(decision.stop, decision.offset + DATA_LIMIT)
+        end = self._packet_end(p.unit.descriptor, decision)
         packet = ProgressivePacket(self.hello.stream_id, decision.unit_id, decision.offset,
                                    p.unit.payload[decision.offset:end])
         p.queued_offset = end
@@ -193,6 +195,12 @@ class StreamSender:
                             "offset": decision.offset, "end": end, "selected_stage": decision.stage,
                             "qp": p.unit.descriptor.qp, "predicted_finish": decision.finish})
         return frame_message(DATA, packet.serialize())
+
+    def _packet_end(self, d, decision) -> int:
+        if not self.scheduler.policy.stage_stepping:
+            return min(decision.stop, decision.offset + DATA_LIMIT)
+        next_stage = min(d.stage_for_bytes(decision.offset) + 1, decision.stage)
+        return min(decision.stop, d.end_offset(next_stage), decision.offset + STEP_QUANTUM)
 
     def sent(self, wire: bytes) -> None:
         kind, body = wire[4:5], wire[5:]

@@ -185,7 +185,9 @@ class ProgressiveReceiver:
             raise RuntimeError("the receiver already has an active decode task")
         if not self.reference_ready(state):
             raise ReferenceUnavailable("required reference is unavailable or the session was superseded")
-        if not state.decoded_stage < target_stage <= state.received_stage:
+        needs_render = render and state.frames is None and not state.display_frozen
+        same_stage_render = needs_render and 0 < target_stage == state.decoded_stage <= state.received_stage
+        if not (state.decoded_stage < target_stage <= state.received_stage or same_stage_render):
             raise ValueError("decode requires a new completely received prefix")
         d = state.descriptor
         end = d.end_offset(target_stage)

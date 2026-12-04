@@ -1,0 +1,131 @@
+experiment_id: ats-ue-2026-12-03
+seed: 272026
+random_seeds: [272026, 272027, 272028]
+
+ours:
+  sf-adaptok:
+    paper_id: O1
+    backend: sf_adaptok
+    variant: adaptive
+    frames_per_unit: 4
+    capture_wait_ms_30fps: 100.0
+    policy_vod: prefix_only
+    policy_live: prefix_only
+  ld-drec-l8:
+    paper_id: O2
+    backend: pht_ld
+    variant: drec
+    layers: 8
+    reference_stage: 5
+    frames_per_unit: 1
+    capture_wait_ms_30fps: 0.0
+    policy_vod: joint
+    policy_live: joint
+  hts-drec-l16:
+    paper_id: O3
+    backend: pht_hts
+    variant: drec
+    layers: 16
+    reference_stage: 8
+    frames_per_unit: 8
+    capture_wait_ms_30fps: 233.33
+    policy_vod: joint
+    policy_live: joint
+
+external_baselines:
+  bola_x265: {paper_id: B1, codec: libx265, mode: [vod], strategy: bola}
+  pensieve_x265: {paper_id: B2, codec: libx265, mode: [vod], strategy: pensieve}
+  bola_fs_x265: {paper_id: B3, codec: libx265, mode: [vod], strategy: bola_fs}
+  grad_av1_svc:
+    paper_id: B4
+    codec: libaom-av1
+    scalable_mode: AV1-SVC
+    mode: [vod]
+    strategy: grad
+    annotation: "Local ffmpeg libaom-av1 SVC substitute for SHVC; explicitly annotated in tables."
+  swift:
+    paper_id: B5
+    codec: swift_layered_convrnn
+    mode: [vod]
+    strategy: swift_abr
+    pretrained_codec_weights: absent_in_upstream_repo
+    execution_gate: "Require Phase 3 Gate G3 PASS before training Swift 3-layer codec on Train."
+  hevc_ll:
+    paper_id: B6
+    codec: [libx265_zerolatency, hevc_nvenc]
+    mode: [live]
+    strategy: vbv_cbr
+  native-ld: {paper_id: B7, backend: native_ld, variant: drec, mode: [vod, live], policy: qp_only}
+  native-hts: {paper_id: B8, backend: native_hts, variant: drec, mode: [vod, live], policy: qp_only}
+  adaptok-s128: {paper_id: B9, backend: adaptok_budget, variant: s128, mode: [vod, live], policy: qp_only}
+  adaptok-s96: {paper_id: B9-sens, backend: adaptok_budget, variant: s96, mode: [vod, live], policy: qp_only}
+
+controlled_ablation:
+  predictive_matrix:
+    C0: {name: Native Fixed-QP, family: native, policy: fixed, qp: 32}
+    C1: {name: Native Dynamic-QP, family: native, policy: qp_only}
+    C2: {name: PHT Full-only, family: pht, policy: full_only}
+    C3: {name: PHT Atomic-Stage, family: pht, policy: atomic_stage}
+    C4: {name: PHT Adaptive-Prefix, family: pht, policy: joint}
+    C5: {name: ATS w/o Dynamic-QP, family: pht, policy: prefix_only, qp: 32}
+    C6: {name: ATS w/o Deadline-aware, family: pht, policy: no_deadline}
+    C7: {name: ATS Full, family: pht, policy: deadline_mpc}
+  sf_adaptok_matrix:
+    C2_sf: {name: SF Full-only, backend: sf_adaptok, variant: adaptive, policy: full_only}
+    C3_sf: {name: SF Atomic-Stage, backend: sf_adaptok, variant: adaptive, policy: atomic_stage}
+    C6_sf: {name: SF w/o Deadline-aware, backend: sf_adaptok, variant: adaptive, policy: no_deadline}
+    C7_sf: {name: ATS-SF-AdapTok Full, backend: sf_adaptok, variant: adaptive, policy: prefix_only}
+    C7_sf_u: {name: ATS-SF-AdapTok Uniform, backend: sf_adaptok, variant: uniform, policy: prefix_only}
+
+datasets:
+  resolution: [1920, 1080]
+  fps: 30
+  calibration_videos: [car-turn, surf, train, mallard-fly]
+  uvg_sequences: [Beauty, Bosphorus, HoneyBee, Jockey, ReadySteadyGo, ShakeNDry, YachtRide]
+  hevc_class_b: [Kimono1, ParkScene, Cactus, BasketballDrive, BQTerrace]
+  validation_min_videos: 20
+  test_min_videos: 20
+  min_frames_per_video: 300
+  live_target_seconds: [30, 60]
+  vod_target_seconds: [120, 300]
+
+network:
+  swift_test_dir: third_party/swift/streamer/datasets/test
+  swift_min_mbps: 1.0
+  formal_trace_panel_size: 20
+  bandwidth_candidates_mbps: [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 40]
+  rtt_ms_candidates: [20, 40, 100, 200]
+  default_rtt_ms: 40
+  initial_estimate_mbps: 3.0
+  live_delay_ms: [100, 200, 250, 500, 1000, 2000]
+  default_delay_ms: {live: 500, vod: 1000}
+  netem_loss_pct: [0.0, 0.5, 1.0, 3.0, 5.0]
+  rta_rth_trace: {low_mbps: 1.0, high_mbps: 18.0, switch_up_s: 100.0, switch_down_s: 175.0, duration_s: 250.0}
+
+gates:
+  G1_engineering:
+    cross_gpu_decode_fraction: 1.0
+    minimum_continuous_units: 1000
+    reference_integer_mismatches: 0
+    rans_errors: 0
+    tcp_byte_difference: 0
+  G2_static:
+    full_bd_rate_increase_pct_max: 3.0
+    h100_encode_fps_min: 30.0
+    h100_decode_fps_min: 30.0
+  G3_progressive_mechanism:
+    dynamic_qoe_delta_min: 0.025
+    paired_ci_95_lower_exclusive: 0.0
+    paired_win_fraction_min: 0.70
+    stable_qoe_noninferiority_margin: -0.01
+    max_bytes_over_hard_budget: 0
+  G4_system_vs_native:
+    dynamic_qoe_delta_min: 0.025
+    paired_ci_95_lower_exclusive: 0.0
+    paired_win_fraction_min: 0.70
+    deadline_miss_relative_reduction_min: 0.20
+  statistics:
+    unit: independent_video_x_independent_trace
+    crossed_bootstrap_replicates: 10000
+    alpha: 0.05
+    multiple_comparison: holm

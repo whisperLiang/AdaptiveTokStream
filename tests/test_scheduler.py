@@ -95,3 +95,30 @@ def test_prefix_only_deadline_can_display_before_reference_is_delivered(prepared
     assert first.stage == 1 and first.stop == 1000
     ref = s.choose((replace(view, queued_offset=1000),), replace(current, now=0.11))
     assert ref.stage == 2 and ref.offset == 1000 and ref.finish > view.deadline
+
+
+def test_atomic_stage_full_only_and_no_deadline_ablation_policies(prepared, fake_backend):
+    from adaptivetokstream.backends.contracts import PrefixPoint
+
+    prior = StagePriorEstimator()
+    base = profile(prepared, fake_backend)
+    d = replace(base.descriptor, prefixes=(PrefixPoint(1, 1000), PrefixPoint(2, 4000), PrefixPoint(3, 9000)))
+    view = UnitView(d, 0, 0, 0, 0.5, False)
+
+    # C2 (full_only): always commits to full_stage regardless of deadline
+    full = AdaptiveScheduler(Policy.FULL_ONLY, prior, prior, vod=False)
+    assert full.choose((view,), SendState(0, 0, 0, 5000, 0)).stage == 3
+
+    # C3 (atomic_stage): selects best feasible stage (Stage 2 fits 0.5s at 10KB/s -> 0.4s) and locks it
+    atomic = AdaptiveScheduler(Policy.ATOMIC_STAGE, prior, prior, vod=False)
+    pick1 = atomic.choose((view,), SendState(0, 0, 0, 10_000, 0))
+    assert pick1.stage == 2 and atomic.locked_stages[d.unit_id] == 2
+    # Even if bandwidth surges later, atomic_stage cannot upgrade beyond locked Stage 2
+    assert atomic.choose((replace(view, queued_offset=4000),), SendState(0, 0, 0, 1_000_000, 0)) is None
+    # Even if bandwidth drops mid-unit after 1000B, atomic_stage remains locked to Stage 2
+    pick2 = atomic.choose((replace(view, queued_offset=1000),), SendState(0, 0, 0, 500, 0))
+    assert pick2.stage == 2 and pick2.stop == 4000
+
+    # C6 (no_deadline): ignores deadline and picks max utility Stage 3 even when it misses 0.5s
+    no_dl = AdaptiveScheduler(Policy.NO_DEADLINE, prior, prior, vod=False)
+    assert no_dl.choose((view,), SendState(0, 0, 0, 5000, 0)).stage == 3

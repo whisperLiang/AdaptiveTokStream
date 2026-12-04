@@ -142,3 +142,25 @@ def test_playback_lazy_render_policy() -> None:
     assert pb._should_render(st, 5, now=0.0) is False
     assert pb._should_render(st, 8, now=0.0) is True
     assert pb._should_render(st, 5, now=0.50) is True
+
+
+def test_atomic_policy_blocks_partial_stage_decode_and_logs_display_status(prepared, fake_backend):
+    backend = fake_backend(2)
+    hello = Hello(9, backend.identity, backend.capabilities, 16, 12, Fraction(30),
+                  prepared.pts_us[:3], "live", 100)
+    rx = ProgressiveReceiver(backend.create_decoder(), backend.identity, backend.capabilities)
+    play = Playback(hello, rx, atomic_policy="full_only")
+    unit = backend.create_encoder().encode(prepared.batch(0, 2))
+    play.begin_unit(unit.descriptor)
+    # Receiving Stage 1 & 2 (< full_stage=3) must NOT trigger decode under full_only
+    play.receive(ProgressivePacket(9, 0, 0, unit.prefix(2)), 0.05)
+    assert play.decode_ready(0.06) is None
+    play.advance(0.10)
+    assert play.rows[0].display_status == "black"
+    # Once Stage 3 arrives, decode proceeds and status becomes normal
+    play.receive(ProgressivePacket(9, 0, 4, unit.delta(2, 3)), 0.105)
+    decode(play, 0.11)
+    play.advance(0.135)
+    assert play.rows[1].stage == 3 and play.rows[1].display_status == "normal"
+    assert play.rows[1].decode_finish_time == pytest.approx(0.12)
+    assert play.rows[1].received_bytes == 6

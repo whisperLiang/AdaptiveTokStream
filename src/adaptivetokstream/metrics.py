@@ -1,13 +1,61 @@
 """Full-frame RGB metrics with pooled and per-frame PSNR reported independently."""
 
+import json
 import math
+import shutil
+import subprocess
+import tempfile
 from collections.abc import Iterable
+from pathlib import Path
 
 import numpy as np
 
 
 def psnr(mse: float) -> float:
     return -10 * math.log10(max(mse, 1e-12))
+
+
+def compute_vmaf(reference_rgb: np.ndarray, distorted_rgb: np.ndarray) -> list[float] | None:
+    """Run external Netflix vmaf CLI on matched (T,3,H,W) uint8 RGB arrays if available."""
+    binary = shutil.which("vmaf")
+    if binary is None or reference_rgb.shape != distorted_rgb.shape:
+        return None
+    _, _, height, width = reference_rgb.shape
+    with tempfile.TemporaryDirectory(prefix="ats-vmaf-") as scratch:
+        ref_yuv = Path(scratch) / "ref.yuv"
+        dis_yuv = Path(scratch) / "dis.yuv"
+        out_json = Path(scratch) / "vmaf.json"
+        _write_yuv420p(reference_rgb, ref_yuv)
+        _write_yuv420p(distorted_rgb, dis_yuv)
+        subprocess.run(
+            [binary, "-r", str(ref_yuv), "-d", str(dis_yuv), "-w", str(width), "-h", str(height),
+             "-p", "420", "-b", "8", "--json", "-o", str(out_json)],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        frames = json.loads(out_json.read_bytes())["frames"]
+        return [float(f["metrics"]["vmaf"]) for f in frames]
+
+
+def _write_yuv420p(rgb_tchw: np.ndarray, dest: Path) -> None:
+    import av
+
+    _, _, height, width = rgb_tchw.shape
+    with dest.open("wb") as handle:
+        for frame in rgb_tchw:
+            vf = av.VideoFrame.from_ndarray(frame.transpose(1, 2, 0), format="rgb24").reformat(
+                width=width, height=height, format="yuv420p"
+            )
+            for plane in vf.planes:
+                handle.write(bytes(plane))
+
+
+def _load_ms_ssim():
+    try:
+        from pytorch_msssim import ms_ssim
+
+        return ms_ssim
+    except ImportError:
+        return None
 
 
 class QualityMetrics:
@@ -17,11 +65,12 @@ class QualityMetrics:
         self.torch = torch
         self.device = device
         self.batch_size = batch_size
-        self.lpips = self.dists = None
+        self.lpips = self.dists = self.ms_ssim = None
         if perceptual:
             import lpips
             from DISTS_pytorch import DISTS
 
+            self.ms_ssim = _load_ms_ssim()
             self.lpips = lpips.LPIPS(net="alex").to(device).eval().requires_grad_(False)
             class SharedReferenceDISTS(DISTS):
                 reference = None
@@ -77,6 +126,10 @@ class QualityMetrics:
             dists_vals = self.dists(a, b).reshape(-1).tolist()
             for row, lp, ds in zip(rows, lpips_vals, dists_vals, strict=True):
                 row.update(lpips=lp, dists=ds)
+        if self.ms_ssim is not None and min(a.shape[-2:]) >= 161:
+            msssim_vals = self.ms_ssim(a, b, data_range=1.0, size_average=False).reshape(-1).tolist()
+            for row, val in zip(rows, msssim_vals, strict=True):
+                row["ms_ssim"] = float(val)
         return rows
 
 

@@ -78,9 +78,10 @@ def _profile_units(asset, video, metrics, receiver):
         source = video.frames[d.frame_ids[0]:d.frame_ids[-1] + 1]
         qualities = metrics.compare_prefixes(source, [r.frames for r in decodes])
         decode_ms = 0.0
+        incremental = receiver.capabilities.incremental_entropy_decode
         for result, quality in zip(decodes, qualities, strict=True):
             stage = result.stage
-            decode_ms += result.cost.elapsed_ms
+            decode_ms = (decode_ms + result.cost.elapsed_ms) if incremental else result.cost.elapsed_ms
             records.append(_rd_row(d, stage, decode_ms, quality, index.encode_ms))
             costs.append({"unit_id": d.unit_id, "stage": stage, **asdict(result.cost)})
             frames.extend({"unit_id": d.unit_id, "stage": stage, "frame_id": frame, **score}
@@ -128,7 +129,7 @@ def _curve_point(stage, groups, count, seconds, pixels):
 
     chosen = [options[min(stage, len(options))] for options in groups.values()]
     average = {key: sum(r[key] * r["frames"] for r in chosen) / count
-               for key in ("mse", "mean_frame_psnr", "lpips", "dists") if key in chosen[0]}
+               for key in ("mse", "mean_frame_psnr", "ms_ssim", "lpips", "dists") if key in chosen[0]}
     size = sum(r["bytes"] for r in chosen)
     wire = sum(r["wire_bytes"] for r in chosen)
     return {"stage": stage, "frames": count, "bytes": size, "wire_bytes_without_hello": wire,

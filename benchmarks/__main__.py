@@ -8,6 +8,8 @@ import sys
 
 SUITES = {
     "cohort": "benchmarks.freeze_cohort",
+    "paper-panel": "benchmarks.freeze_paper_panel",
+    "pilot-mechanism": "benchmarks.pilot_mechanism",
     "matrix": "benchmarks.run_matrix",
     "frozen-pairs": "benchmarks.run_frozen_pairs",
     "replay": "benchmarks.replay_batch",

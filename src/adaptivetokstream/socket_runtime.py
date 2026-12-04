@@ -152,9 +152,14 @@ class ReceiverRuntime:
                   ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-rx") as pool):
                 async_sink = _AsyncFrameSink(writer)
                 try:
-                    lead = 0.06 if self.hello.capabilities.incremental_entropy_decode else None
+                    caps = self.hello.capabilities
+                    lead = 0.06 if caps.incremental_entropy_decode else (0.25 if caps.layers > 1 else None)
+                    atomic_policy = (
+                        self.cfg.streaming.policy
+                        if self.cfg.streaming.policy in ("qp_only", "full_only") else None
+                    )
                     playback = Playback(self.hello, self.receiver, async_sink.write,
-                                        lazy_render_lead_s=lead)
+                                        lazy_render_lead_s=lead, atomic_policy=atomic_policy)
                     self._loop(playback, pool)
                 finally:
                     async_sink.close()
