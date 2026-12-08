@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -30,9 +31,12 @@ from .predictive import PredictiveTimeline
 from .token_ids import pack_ids, unpack_ids
 from .upstream import (
     SF_ADAPTOK,
+    SF_ADAPTOK_LEGACY_V52_SHA256,
     SF_ADAPTOK_SHA256,
     SF_CONFIG_SHA256,
     activate,
+    read_json,
+    sha256,
     upstream_import,
     verify_hash,
 )
@@ -231,6 +235,25 @@ def _resolve_sf_checkpoint(checkpoint: Path) -> Path:
     return candidate
 
 
+def _expected_sf_digest(weights: Path) -> str:
+    manifest_path = weights.parent / "custom_unsealed.json"
+    if not manifest_path.is_file():
+        if weights.is_file() and sha256(weights) == SF_ADAPTOK_LEGACY_V52_SHA256:
+            return SF_ADAPTOK_LEGACY_V52_SHA256
+        return SF_ADAPTOK_SHA256
+    meta = read_json(manifest_path)
+    expected = meta.get("sha256")
+    if (
+        meta.get("schema_version") != 1
+        or meta.get("method") != "SF-AdapTok"
+        or meta.get("sealed") is not False
+        or not isinstance(expected, str)
+        or re.fullmatch("[0-9a-f]{64}", expected) is None
+    ):
+        raise ValueError(f"Invalid SF-AdapTok custom_unsealed manifest: {manifest_path}")
+    return expected
+
+
 class SFAdapTokBackend:
     """Seamless 4-frame progressive video tokenizer with locked Base-Anchor reference."""
 
@@ -255,7 +278,7 @@ class SFAdapTokBackend:
         cfg_path = root / "configs/sf_adaptok_1080p.yaml"
         verify_hash(cfg_path, SF_CONFIG_SHA256)
         self.weights = _resolve_sf_checkpoint(checkpoint)
-        digest = verify_hash(self.weights, SF_ADAPTOK_SHA256)
+        digest = verify_hash(self.weights, _expected_sf_digest(self.weights))
         self.sf = upstream_import("sf_adaptok")
         self.sf_tokens = upstream_import("sf_adaptok.tokens")
         self.sf_alloc = upstream_import("sf_adaptok.allocation")

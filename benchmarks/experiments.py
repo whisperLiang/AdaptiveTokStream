@@ -8,7 +8,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from adaptivetokstream.asset import VideoAsset, cache_key, encode_video, repository_version
+from adaptivetokstream.asset import (
+    VideoAsset,
+    VideoAssetLadder,
+    cache_key,
+    encode_video,
+    repository_version,
+)
 from adaptivetokstream.backends.contracts import ProgressiveBackend
 from adaptivetokstream.backends.upstream import checkout, read_json, sha256
 from adaptivetokstream.config import Config
@@ -30,7 +36,8 @@ def verify_source_metadata(metadata: dict, cohort: str) -> None:
 
 
 def replay_identity(config: Config, backend: ProgressiveBackend, video: PreparedVideo,
-                    prior: Path | None, rd: Path | None, asset: VideoAsset | None,
+                    prior: Path | None, rd: Path | None,
+                    asset: VideoAsset | VideoAssetLadder | None,
                     *, perceptual: bool) -> dict[str, Any]:
     inputs = {"trace": config.network.trace_path, "prior": prior, "rd": rd}
     return {
@@ -88,13 +95,17 @@ def _static(config, backend, video, args):
     qps = backend.capabilities.qp_candidates or (None,)
     if config.streaming.qp is not None:
         qps = (config.streaming.qp,)
+    gop_frames = config.streaming.gop_frames
+    if config.streaming.qp is None and backend.capabilities.supports_qp:
+        cli_gop = getattr(args, "gop_frames", None)
+        gop_frames = cli_gop if cli_gop is not None else (65 if gop_frames == 129 else gop_frames)
     profiles = []
     directories = {}
     for qp in qps:
         label = f"qp{qp}" if qp is not None else "native_budget"
         directory = args.output / label
         asset = encode_video(video, backend, directory / "asset", qp=qp,
-                             gop_frames=config.streaming.gop_frames, effective=config.to_dict()["codec"])
+                             gop_frames=gop_frames, effective=config.to_dict()["codec"])
         profiles.append(profile_codec(asset, video, backend, directory / "rd",
                                       device=config.codec.device, perceptual=not args.psnr_only))
         directories[qp] = directory
@@ -114,10 +125,25 @@ def _runtime(config, backend, video, base):
 def _replay(config, backend, video, base, args, by_qp: dict, prior):
     from adaptivetokstream.simulator import simulate
 
-    directory = by_qp.get(backend.capabilities.default_qp, next(iter(by_qp.values())))
     options: dict[str, Any] = {"video": video, "save_video": args.save_video}
     if args.prior or prior.exists():
         options["prior_path"] = args.prior or prior
     if config.streaming.mode == "vod":
-        options.update(asset_path=directory / "asset", rd_path=directory / "rd" / "rd.json")
+        if len(by_qp) > 1 and None not in by_qp:
+            ladder = VideoAssetLadder({int(qp): VideoAsset.load(d / "asset") for qp, d in by_qp.items()})
+            combined_rows = []
+            for d in by_qp.values():
+                combined_rows.extend(json.loads((d / "rd" / "rd.json").read_bytes())["rows"])
+            combined_rd = base / "dynamic_ladder_rd.json"
+            write_json(combined_rd, {
+                "codec": asdict(backend.identity),
+                "source_sha256": video.metadata["frames_sha256"],
+                "asset_key": ladder.cache_key,
+                "qps": list(ladder.qps),
+                "rows": combined_rows,
+            })
+            options.update(asset_ladder=ladder, rd_path=combined_rd)
+        else:
+            directory = by_qp.get(backend.capabilities.default_qp, next(iter(by_qp.values())))
+            options.update(asset_path=directory / "asset", rd_path=directory / "rd" / "rd.json")
     simulate(config, backend, base / "dynamic", **options)

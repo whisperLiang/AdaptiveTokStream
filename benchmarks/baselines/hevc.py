@@ -15,11 +15,8 @@ from adaptivetokstream.metrics import QualityMetrics
 from benchmarks.baselines.abr import SegmentManifest, SegmentRep
 
 HEVC_LADDER_KBPS = (800, 1600, 3200, 6400, 12000)
-AV1_SVC_LADDER_KBPS = (1000, 2500, 6000)
-AV1_SVC_ANNOTATION = (
-    "Local ffmpeg libaom-av1 3-layer scalable ladder substitute for SHVC (B4: Grad); "
-    "explicitly annotated in paper tables."
-)
+SWIFT_HEVC_LADDER_5_KBPS = (1000, 5000, 8000, 12000, 16000)
+SWIFT_HEVC_LADDER_6_KBPS = (1000, 3000, 5000, 8000, 12000, 16000)
 
 
 def _encode_decode_clip(
@@ -66,11 +63,30 @@ def build_vod_ladder(
     output: Path,
     metrics: QualityMetrics,
     *,
-    family: str = "hevc",
-    segment_frames: int = 32,
+    family: str = "hevc_swift5",
+    segment_frames: int = 150,
 ) -> list[SegmentManifest]:
-    """Encode and cache a VOD segment ladder for ``hevc`` (B1-B3) or ``av1_svc`` (B4)."""
-    manifest_path = output / f"{family}_ladder.json"
+    """Encode and cache an authentic HEVC VOD segment ladder.
+
+    Supported families:
+    - ``hevc_swift5``: Swift NSDI'22 listed 5-rung ladder (1, 5, 8, 12, 16 Mbps), ``-preset fast -g 30``.
+    - ``hevc_swift6``: 6-rung sensitivity ladder (1, 3, 5, 8, 12, 16 Mbps), ``-preset fast -g 30``.
+    - ``hevc``: Legacy 5-rung ladder (0.8, 1.6, 3.2, 6.4, 12 Mbps), ``-preset fast -g 30``.
+    """
+    if family == "av1_svc":
+        raise ValueError(
+            "Fake independent-AV1 delta SVC has been removed. Use authentic HM-SHM SHVC "
+            "(third_party/swift/baselines/shvc) for Grad."
+        )
+    ladder_map = {
+        "hevc": HEVC_LADDER_KBPS,
+        "hevc_swift5": SWIFT_HEVC_LADDER_5_KBPS,
+        "hevc_swift6": SWIFT_HEVC_LADDER_6_KBPS,
+    }
+    if family not in ladder_map:
+        raise ValueError(f"unsupported VOD ladder family: {family}")
+
+    manifest_path = output / f"{family}_seg{segment_frames}_ladder.json"
     if manifest_path.exists():
         data = json.loads(manifest_path.read_bytes())
         return [
@@ -82,32 +98,20 @@ def build_vod_ladder(
         ]
 
     fps = float(video.fps)
-    ladder = HEVC_LADDER_KBPS if family == "hevc" else AV1_SVC_LADDER_KBPS
+    ladder = ladder_map[family]
     segments: list[SegmentManifest] = []
     for seg_idx, start in enumerate(range(0, len(video.frames), segment_frames)):
         chunk = video.frames[start : start + segment_frames]
         reps: list[SegmentRep] = []
         for lvl, kbps in enumerate(ladder):
-            if family == "hevc":
-                args = [
-                    "-c:v", "libx265", "-preset", "medium", "-pix_fmt", "yuv420p",
-                    "-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.25)}k",
-                    "-bufsize", f"{kbps * 2}k", "-x265-params", "log-level=error",
-                ]
-                container = "mp4"
-            elif family == "av1_svc":
-                args = [
-                    "-c:v", "libaom-av1", "-cpu-used", "6", "-usage", "realtime",
-                    "-pix_fmt", "yuv420p", "-b:v", f"{kbps}k",
-                    "-maxrate", f"{int(kbps * 1.25)}k", "-bufsize", f"{kbps * 2}k",
-                ]
-                container = "mkv"
-            else:
-                raise ValueError(f"unsupported VOD ladder family: {family}")
-            nbytes, recon = _encode_decode_clip(chunk, fps, args, container)
+            args = [
+                "-c:v", "libx265", "-preset", "fast", "-g", "30", "-pix_fmt", "yuv420p",
+                "-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.25)}k",
+                "-bufsize", f"{kbps * 2}k", "-x265-params", "log-level=error:keyint=30:min-keyint=30",
+            ]
+            nbytes, recon = _encode_decode_clip(chunk, fps, args, "mp4")
             q = _score_frames(chunk, recon, metrics)
-            # Scalar utility aligns with PSNR - perceptual penalty
-            utility = q["psnr_db"] / 35.0 - 0.5 * q["lpips"]
+            utility = q["psnr_db"]
             reps.append(SegmentRep(
                 level=lvl, bytes=nbytes, psnr_db=q["psnr_db"],
                 lpips=q["lpips"], dists=q["dists"], ms_ssim=q["ms_ssim"], utility=utility,
@@ -121,7 +125,7 @@ def build_vod_ladder(
         "family": family,
         "segment_frames": segment_frames,
         "ladder_kbps": list(ladder),
-        "annotation": AV1_SVC_ANNOTATION if family == "av1_svc" else "Local ffmpeg libx265 VOD ladder",
+        "annotation": f"Authentic libx265 -preset fast -g 30 VOD ladder ({family})",
         "segments": [
             {
                 "index": s.index,

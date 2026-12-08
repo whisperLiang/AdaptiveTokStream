@@ -13,9 +13,10 @@ from typing import Any
 from .backends.contracts import EncodedUnit, ProgressiveBackend, UnitDescriptor
 from .backends.upstream import ROOT, git, sha256
 from .media import FrameAssembler, PreparedVideo, write_json
-from .protocol import Hello, read_hello, read_unit, write_hello, write_unit
+from .protocol import Hello, data_wire_bytes, read_hello, read_unit, write_hello, write_unit
 
 ASSET_SCHEMA = 2
+LADDER_MANIFEST = "ladder.json"
 
 
 def cache_key(data: dict[str, Any]) -> str:
@@ -78,6 +79,170 @@ class VideoAsset:
     @property
     def fps(self) -> Fraction:
         return self.hello.fps
+
+
+@dataclass(frozen=True, slots=True)
+class SegmentRungStats:
+    """Wire-byte budget summary for one GOP under a single QP representation."""
+
+    qp: int
+    gop_index: int
+    first_frame: int
+    frames: int
+    duration_s: float
+    ref_wire_bytes: int
+    full_wire_bytes: int
+
+
+class VideoAssetLadder:
+    """GOP-aligned family of single-QP VideoAsset representations for adaptive VOD."""
+
+    def __init__(self, assets: dict[int, VideoAsset], *, path: Path | None = None) -> None:
+        if not assets:
+            raise ValueError("VideoAssetLadder requires at least one QP asset")
+        self.path = path
+        self.assets: dict[int, VideoAsset] = dict(sorted(assets.items()))
+        self.qps: tuple[int, ...] = tuple(self.assets)
+        first = self.assets[self.qps[0]]
+        self.hello: Hello = first.hello
+        self._gops: dict[int, list[list[AssetUnit]]] = {}
+        for qp, asset in self.assets.items():
+            if (asset.hello.width, asset.hello.height, asset.hello.fps, asset.hello.pts_us,
+                    asset.hello.codec, asset.hello.capabilities) != (
+                self.hello.width, self.hello.height, self.hello.fps, self.hello.pts_us,
+                self.hello.codec, self.hello.capabilities,
+            ):
+                raise ValueError("ladder assets must share identical timeline and codec identity")
+            grouped: list[list[AssetUnit]] = []
+            for entry in asset.units:
+                if entry.descriptor.is_intra:
+                    grouped.append([entry])
+                elif not grouped:
+                    raise ValueError("ladder GOP must begin with an Intra unit")
+                else:
+                    grouped[-1].append(entry)
+            self._gops[qp] = grouped
+
+        self.num_gops = len(self._gops[self.qps[0]])
+        for qp in self.qps[1:]:
+            if len(self._gops[qp]) != self.num_gops:
+                raise ValueError("ladder assets differ in GOP count")
+            for g_idx in range(self.num_gops):
+                ref_g = self._gops[self.qps[0]][g_idx]
+                cur_g = self._gops[qp][g_idx]
+                if len(ref_g) != len(cur_g):
+                    raise ValueError("ladder assets differ in unit alignment within a GOP")
+                for u_ref, u_cur in zip(ref_g, cur_g, strict=True):
+                    if (u_ref.descriptor.unit_id, u_ref.descriptor.frame_ids,
+                            u_ref.descriptor.is_intra, u_ref.descriptor.reference_version) != (
+                        u_cur.descriptor.unit_id, u_cur.descriptor.frame_ids,
+                        u_cur.descriptor.is_intra, u_cur.descriptor.reference_version,
+                    ):
+                        raise ValueError("ladder assets disagree on unit boundaries or reference versions")
+
+        self._stats: list[tuple[SegmentRungStats, ...]] = []
+        inv_fps = 1.0 / float(self.hello.fps)
+        for g_idx in range(self.num_gops):
+            rungs: list[SegmentRungStats] = []
+            for qp in self.qps:
+                g_units = self._gops[qp][g_idx]
+                first_f = g_units[0].descriptor.frame_ids[0]
+                last_f = g_units[-1].descriptor.frame_ids[-1]
+                frames = sum(u.descriptor.valid_frames for u in g_units)
+                dur_s = (self.hello.pts_us[last_f] - self.hello.pts_us[first_f]) / 1e6 + inv_fps
+                ref_bytes = 0
+                full_bytes = 0
+                for u in g_units:
+                    d = u.descriptor
+                    hdr = len(write_unit(d))
+                    ref_stg = 1 if d.is_intra else max(1, d.reference_stage)
+                    ref_bytes += data_wire_bytes(d.end_offset(ref_stg)) + hdr
+                    full_bytes += data_wire_bytes(d.full_size) + hdr
+                rungs.append(SegmentRungStats(qp, g_idx, first_f, frames, dur_s, ref_bytes, full_bytes))
+            self._stats.append(tuple(rungs))
+
+        self.cache_key = cache_key({str(qp): asset.metadata["cache_key"] for qp, asset in self.assets.items()})
+        self.storage_bytes = sum(a.metadata["storage_bytes"] for a in self.assets.values())
+        self.preencode_wall_ms = sum(a.metadata["preencode_wall_ms"] for a in self.assets.values())
+        self.metadata: dict[str, Any] = {
+            "schema": ASSET_SCHEMA,
+            "kind": "ladder",
+            "qps": list(self.qps),
+            "num_gops": self.num_gops,
+            "cache_key": self.cache_key,
+            "storage_bytes": self.storage_bytes,
+            "preencode_wall_ms": self.preencode_wall_ms,
+            "assets": {str(qp): a.metadata["cache_key"] for qp, a in self.assets.items()},
+        }
+
+    @classmethod
+    def load(cls, path: Path) -> "VideoAssetLadder":
+        manifest = path / LADDER_MANIFEST
+        if manifest.is_file():
+            meta = json.loads(manifest.read_bytes())
+            qps = meta.get("qps")
+            if meta.get("schema") != ASSET_SCHEMA or not isinstance(qps, list) or not qps:
+                raise ValueError("incompatible ladder schema or cache identity")
+            assets = {int(qp): VideoAsset.load(path / f"qp{int(qp)}") for qp in qps}
+            ladder = cls(assets, path=path)
+            if ladder.cache_key != meta.get("cache_key"):
+                raise ValueError("incompatible ladder schema or cache identity")
+            return ladder
+        if path.is_dir():
+            subs = sorted(
+                (
+                    sub for sub in path.iterdir()
+                    if sub.is_dir() and sub.name.startswith("qp")
+                    and sub.name[2:].isdigit() and (sub / "asset.json").is_file()
+                ),
+                key=lambda sub: int(sub.name[2:]),
+            )
+            if not subs:
+                raise ValueError(f"no VideoAsset or VideoAssetLadder found at {path}")
+            assets = {int(sub.name[2:]): VideoAsset.load(sub) for sub in subs}
+            return cls(assets, path=path)
+        raise FileNotFoundError(path)
+
+    def gop_first_frame(self, gop_idx: int) -> int:
+        return self._gops[self.qps[0]][gop_idx][0].descriptor.frame_ids[0]
+
+    def gop_stats(self, gop_idx: int) -> tuple[SegmentRungStats, ...]:
+        return self._stats[gop_idx]
+
+    def gop_units(self, gop_idx: int, qp: int) -> list[EncodedUnit]:
+        asset = self.assets[qp]
+        entries = self._gops[qp][gop_idx]
+        out: list[EncodedUnit] = []
+        with (asset.path / "units.bin").open("rb") as stream:
+            stream.seek(entries[0].offset)
+            for entry in entries:
+                out.append(EncodedUnit(entry.descriptor, stream.read(entry.descriptor.full_size)))
+        return out
+
+
+def encode_video_ladder(video: PreparedVideo, backend: ProgressiveBackend, output_root: Path, *,
+                        qps: tuple[int, ...] | list[int] | None = None, gop_frames: int = 65,
+                        effective: dict[str, Any]) -> VideoAssetLadder:
+    """Encode or reuse GOP-aligned VideoAssets across all candidate QPs."""
+    target_qps = tuple(qps) if qps is not None else backend.capabilities.qp_candidates
+    if not target_qps:
+        raise ValueError("encode_video_ladder requires at least one candidate QP")
+    assets = {
+        int(qp): encode_video(
+            video, backend, output_root / f"qp{int(qp)}",
+            qp=int(qp), gop_frames=gop_frames, effective=effective,
+        )
+        for qp in target_qps
+    }
+    ladder = VideoAssetLadder(assets, path=output_root)
+    write_json(output_root / LADDER_MANIFEST, ladder.metadata)
+    return ladder
+
+
+def load_vod_asset(path: Path) -> tuple[VideoAsset | None, VideoAssetLadder | None]:
+    if (path / "asset.json").is_file():
+        return VideoAsset.load(path), None
+    return None, VideoAssetLadder.load(path)
 
 
 def _capability_identity(caps: Any) -> dict[str, Any]:

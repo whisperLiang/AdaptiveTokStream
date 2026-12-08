@@ -21,6 +21,7 @@ class Policy(str, Enum):
     JOINT = "joint"
     CONTENT = "content"
     MPC = "deadline_mpc"
+    VOD_WATERFILL = "vod_waterfill"
     ORACLE = "oracle"
 
     @property
@@ -31,18 +32,23 @@ class Policy(str, Enum):
         )
 
     @property
+    def vod_dynamic_qp(self) -> bool:
+        return self not in (self.FIXED, self.PREFIX_ONLY)
+
+    @property
     def atomic_delivery(self) -> bool:
         return self in (self.QP_ONLY, self.FULL_ONLY, self.ATOMIC_STAGE)
 
     @property
     def stage_stepping(self) -> bool:
         return self in (
-            self.PREFIX_ONLY, self.NO_DEADLINE, self.JOINT, self.CONTENT, self.MPC, self.ORACLE,
+            self.PREFIX_ONLY, self.NO_DEADLINE, self.JOINT, self.CONTENT,
+            self.MPC, self.VOD_WATERFILL, self.ORACLE,
         )
 
     @property
     def content(self) -> bool:
-        return self in (self.CONTENT, self.MPC, self.ORACLE)
+        return self in (self.CONTENT, self.MPC, self.VOD_WATERFILL, self.ORACLE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +71,7 @@ class SendState:
     unconfirmed_bytes: int = 0
     offered_credit: int = 0
     observed_decode_ms: float = 0
+    harmonic_goodput: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +87,7 @@ class Decision:
 class AdaptiveScheduler:
     def __init__(self, policy: Policy, quality: QualityEstimator, prior: StagePriorEstimator,
                  *, fixed_stage: int | None = None, horizon_ms: int = 500, vod: bool = True,
+                 safe_buffer_s: float = 4.0, lazy_render_lead_s: float = 0.25,
                  oracle_service: Callable[[int, float], float] | None = None):
         if (policy is Policy.ORACLE) != (oracle_service is not None):
             raise ValueError("only the restricted oracle receives a future service function")
@@ -89,6 +97,8 @@ class AdaptiveScheduler:
         self.fixed_stage = fixed_stage
         self.horizon = horizon_ms / 1000
         self.vod = vod
+        self.safe_buffer_s = safe_buffer_s
+        self.lazy_render_lead_s = lazy_render_lead_s
         self.oracle_service = oracle_service
         self.locked_stages: dict[int, int] = {}
 
@@ -171,9 +181,215 @@ class AdaptiveScheduler:
         # in the kernel/feedback window, so do not schedule beyond advertised credit.
         if state.offered_credit and state.unconfirmed_bytes >= state.offered_credit:
             return None
+        if self.policy is Policy.VOD_WATERFILL:
+            return self._waterfill(views, state, start)
         if self.policy in (Policy.MPC, Policy.ORACLE):
             return self._beam(views, state, start)
         return self._greedy(views, state, start)
+
+    def _waterfill(self, views: tuple[UnitView, ...], state: SendState, start: float) -> Decision | None:
+        """Two-watermark VOD progressive scheduler with single-session awareness.
+
+        - For multi-session codecs (e.g., SF-AdapTok, ``max_active_decode_sessions != 1``):
+          1. Safety watermark: fill mandatory base/reference prefixes until buffered_base_s >= safe_buffer_s.
+          2. Enhancement water-filling: upgrade buffered undisplayed units by max marginal utility/byte
+             subject to safe arrival + decode slack and base-prefetch reserve.
+          3. Buffer fill: continue prefetching base/reference up to buffer_max_s.
+
+        - For single-active-session codecs (e.g., PHT-Tok):
+          Once a later unit starts decoding, earlier units' sessions are superseded and cannot accept
+          further enhancements. Therefore, enhance the earliest incomplete unit to its bandwidth-safe
+          target stage sequentially before advancing, avoiding superseded/wasted bytes.
+        """
+        fps = 30.0
+        guard_s = max(0.05, state.one_way)
+
+        # Single-session sequential progressive mode (e.g., PHT-Tok incremental rANS):
+        # Never send enhancements to a unit once a strictly newer unit has already started decoding.
+        single_session = any(v.descriptor.codec.backend.startswith("pht_") for v in views)
+        if single_session:
+            eff_gp = (
+                min(state.goodput, state.harmonic_goodput)
+                if state.harmonic_goodput > 0 else state.goodput
+            )
+            highest_queued_uid = max(
+                (v.descriptor.unit_id for v in views if v.queued_offset > 0 or v.decoded_stage > 0),
+                default=-1,
+            )
+            for v in views:
+                d = v.descriptor
+                existing = d.stage_for_bytes(v.queued_offset)
+                if existing >= d.full_stage:
+                    continue
+                if self._needs_base(v):
+                    floor = max(1, d.reference_stage if v.reference_needed else 1)
+                    return self._cost(v, floor, start, state.now, state)
+                # Lock prior units once a later unit has begun queuing to prevent superseded bytes.
+                if d.unit_id < highest_queued_uid:
+                    continue
+                unit_dur = max(1e-4, d.valid_frames / fps)
+                best_opt: Decision | None = None
+                for stg in range(existing + 1, d.full_stage + 1):
+                    opt = self._cost(v, stg, start, state.now, state)
+                    slack_s = v.deadline - opt.finish
+                    unit_wire = data_wire_bytes(d.end_offset(stg)) + 93
+                    unit_rate = unit_wire / unit_dur
+                    if slack_s < self.safe_buffer_s:
+                        admit = slack_s >= max(0.5, guard_s) and unit_rate <= 0.78 * eff_gp
+                    else:
+                        high_s = max(self.safe_buffer_s * 2.0, 8.0)
+                        alpha = min(
+                            1.0, (slack_s - self.safe_buffer_s) / max(1e-3, high_s - self.safe_buffer_s)
+                        )
+                        admit = unit_rate <= (0.90 + 0.30 * alpha) * eff_gp
+                    if admit:
+                        best_opt = opt
+                if best_opt is not None:
+                    return best_opt
+            return None
+
+        # Multi-session interleaved water-filling mode (e.g., SF-AdapTok):
+        buffered_base_s = 0.0
+        for v in views:
+            if not self._needs_base(v):
+                if v.deadline > state.now:
+                    buffered_base_s += v.descriptor.valid_frames / fps
+            else:
+                break
+
+        # Phase 1: Safety watermark — prioritize earliest base/reference unit to prevent stall.
+        if buffered_base_s < self.safe_buffer_s:
+            for v in views:
+                if self._needs_base(v):
+                    d = v.descriptor
+                    floor = max(1, d.reference_stage if v.reference_needed else 1)
+                    return self._cost(v, floor, start, state.decoder_available, state)
+
+        # Compute earliest un-fetched base deadline so enhancement never starves future base prefetch.
+        next_base_deadline = next((v.deadline for v in views if self._needs_base(v)), None)
+        base_reserve_s = self.safe_buffer_s * 0.5
+
+        # Phase 2: Enhancement water-filling — pick single next-stage increment maximizing dU / dBytes
+        # without triggering redundant re-decodes or exceeding link/GPU decode budgets.
+        eff_gp = (
+            min(state.goodput, state.harmonic_goodput)
+            if state.harmonic_goodput > 0 else state.goodput
+        )
+        vod_lead_s = self.lazy_render_lead_s if self.vod else 0.25
+        freeze_lead_s = vod_lead_s + max(guard_s, 0.08)
+        undec_prefix_s: dict[int, float] = {}
+        running_dec_s = 0.0
+        first_undec_due: float | None = None
+        for u in views:
+            if self._needs_base(u):
+                continue
+            needs_render = u.decoded_stage == 0 or (
+                u.decoded_stage <= u.descriptor.reference_stage and state.now < u.deadline - freeze_lead_s
+            )
+            if needs_render:
+                if first_undec_due is None:
+                    first_undec_due = u.deadline
+                u_stg = max(1, u.descriptor.stage_for_bytes(u.queued_offset))
+                u_est = self.quality.estimate(u.descriptor, u_stg, content=True)
+                u_dec = (u_est.decode_ms if u_est.decode_ms > 0 else state.observed_decode_ms) / 1000.0
+                running_dec_s += u_dec
+            undec_prefix_s[u.descriptor.unit_id] = running_dec_s
+
+        best_dec: Decision | None = None
+        best_key: tuple[float, float, float] = (-1.0, -1.0, 0.0)
+        for v in views:
+            already_rendered = (
+                v.decoded_stage > v.descriptor.reference_stage
+                or (v.decoded_stage > 0 and state.now >= v.deadline - freeze_lead_s)
+            )
+            if self._needs_base(v) or already_rendered or state.now >= v.deadline - freeze_lead_s:
+                continue
+            d = v.descriptor
+            existing = d.stage_for_bytes(v.queued_offset)
+            if existing >= d.full_stage:
+                continue
+            nxt = self._cost(v, existing + 1, start, state.decoder_available, state)
+            delta_wire = data_wire_bytes(d.end_offset(existing + 1) - v.queued_offset)
+            arrival = start + delta_wire / max(1.0, state.goodput) + state.one_way
+            if arrival > v.deadline - freeze_lead_s:
+                continue
+            if next_base_deadline is not None and arrival > next_base_deadline - base_reserve_s:
+                continue
+            unit_dur = max(1e-4, d.valid_frames / fps)
+            target_rate = (data_wire_bytes(d.end_offset(existing + 1)) + 93) / unit_dur
+            rate_cap = (0.85 if buffered_base_s < self.safe_buffer_s * 1.5 else 1.00) * eff_gp
+            if target_rate > rate_cap:
+                continue
+            cur_est = self.quality.estimate(d, existing, content=True)
+            nxt_est = self.quality.estimate(d, existing + 1, content=True)
+            cur_dec = (cur_est.decode_ms if cur_est.decode_ms > 0 else state.observed_decode_ms) / 1000.0
+            nxt_dec = (nxt_est.decode_ms if nxt_est.decode_ms > 0 else state.observed_decode_ms) / 1000.0
+            gpu_start = max(
+                state.now,
+                (first_undec_due - vod_lead_s) if first_undec_due is not None else state.now,
+            )
+            cum_gpu_finish = gpu_start + undec_prefix_s.get(d.unit_id, 0.0) + max(0.0, nxt_dec - cur_dec)
+            if cum_gpu_finish > v.deadline - guard_s:
+                continue
+            gain = max(0.0, nxt.utility - cur_est.utility)
+            delta_bytes = max(1, nxt.stop - nxt.offset)
+            key = (gain / delta_bytes, gain, -v.deadline)
+            if key > best_key:
+                best_key = key
+                best_dec = nxt
+        if best_dec is not None:
+            return best_dec
+
+        # Phase 3: Prefetch next base/reference unit beyond safe_buffer_s up to buffer_max_s.
+        for v in views:
+            if self._needs_base(v):
+                d = v.descriptor
+                floor = max(1, d.reference_stage if v.reference_needed else 1)
+                return self._cost(v, floor, start, state.decoder_available, state)
+        return None
+
+    def choose_vod_gop_qp(
+        self,
+        rungs,
+        state: SendState,
+        *,
+        buffer_s: float,
+        initial: bool,
+        last_qp: int | None,
+        fixed_qp: int | None = None,
+    ) -> int:
+        """Select the highest GOP QP whose mandatory prefix preserves playback buffer headroom."""
+        available_qps = tuple(sorted(int(r.qp) for r in rungs))
+        if fixed_qp is not None:
+            if fixed_qp not in available_qps:
+                raise ValueError(f"requested QP {fixed_qp} is not in VOD ladder {available_qps}")
+            return int(fixed_qp)
+        if not self.policy.vod_dynamic_qp:
+            return 32 if 32 in available_qps else int(available_qps[len(available_qps) // 2])
+        ordered = sorted(
+            rungs,
+            key=lambda r: r.full_wire_bytes if self.policy is Policy.FULL_ONLY else r.ref_wire_bytes,
+        )
+        eff_gp = (
+            state.goodput
+            if (initial or state.harmonic_goodput <= 0)
+            else min(state.goodput, state.harmonic_goodput)
+        )
+        chosen = ordered[0].qp
+        for rung in ordered:
+            wire_bytes = rung.full_wire_bytes if self.policy is Policy.FULL_ONLY else rung.ref_wire_bytes
+            dl_s = wire_bytes / max(1e3, eff_gp) + state.one_way
+            rate_bps = wire_bytes / max(1e-4, rung.duration_s)
+            if initial:
+                feasible = dl_s <= 0.70 * max(0.5, buffer_s) and rate_bps <= 0.75 * eff_gp
+            else:
+                post_buf = max(0.0, buffer_s - dl_s) + rung.duration_s
+                target_buf = min(self.safe_buffer_s * 0.85, max(1.0, buffer_s + 0.25))
+                cap = 0.90 if (last_qp is not None and rung.qp > last_qp) else 1.00
+                feasible = post_buf >= target_buf and rate_bps <= cap * eff_gp
+            if feasible:
+                chosen = rung.qp
+        return int(chosen)
 
     def _needs_base(self, view: UnitView) -> bool:
         d = view.descriptor

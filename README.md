@@ -43,11 +43,11 @@ python -m adaptivetokstream encode-video --prepared artifacts/video --output art
 python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/adaptok_b4 \
   --backend adaptok_budget --variant s128 --checkpoint "$ADAPTOK_WEIGHTS" --qp 4
 python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/ld \
-  --backend pht_ld --variant fp16 --checkpoint "$PHT_TOK_WEIGHTS" --qp 32
+  --backend pht_ld --variant fp16 --checkpoint "$PHT_TOK_WEIGHTS"
 python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/hts \
-  --backend pht_hts --variant fp16 --checkpoint "$PHT_TOK_WEIGHTS" --qp 32
+  --backend pht_hts --variant fp16 --checkpoint "$PHT_TOK_WEIGHTS"
 python -m adaptivetokstream encode-video --prepared artifacts/video --output artifacts/native \
-  --backend native_hts --checkpoint "$NATIVE_WEIGHTS" --qp 32
+  --backend native_hts --checkpoint "$NATIVE_WEIGHTS"
 ```
 
 `prepare-video` 保持原始尺寸和 PTS。真实用户视频可以用 `--fps` 显式重设播放时间轴，原始 PTS 保存在元数据。协议允许同一分辨率上的多种编码粒度，正式实验固定 1920×1080。
@@ -68,7 +68,7 @@ python -m adaptivetokstream evaluate --prepared artifacts/video \
   --output artifacts/evaluation
 ```
 
-Live 动态 QP 需要覆盖候选 QP 的 Train Calibration 表。手动固定 QP 可用 `--policy fixed --qp 32`。VOD 使用一条预编码参考链并在码流合法前缀之间调整。独立 I 帧用于恢复。Live 的每帧显示截止时间由源 PTS 和会话播放预算决定，首帧缺图时显示黑帧，之后保持最近实际显示帧。
+Live 动态 QP 需要覆盖候选 QP 的 Train Calibration 表。对支持 QP 的后端（`pht_ld`、`pht_hts`、`native_*`、`adaptok_budget`），`encode-video` 默认生成多 QP 对齐的 VOD 阶梯资产（`ladder.json`，可通过 `--qp 32` 手动锁定单 QP）；VOD 模式在 `vod_waterfill` 等自适应策略下按缓冲水位与吞吐跨 GOP 动态切换 QP，并在 GOP 内以码流合法前缀渐进增强（`simulate` 与持久 TCP 均支持）。独立 I 帧用于恢复。Live 的每帧显示截止时间由源 PTS 和会话播放预算决定，首帧缺图时显示黑帧，之后保持最近实际显示帧。
 
 ## TCP
 
@@ -77,10 +77,10 @@ python -m adaptivetokstream run-receiver --host 127.0.0.1 --port 8765 \
   --backend pht_ld --checkpoint "$PHT_TOK_WEIGHTS" --output artifacts/receiver
 
 python -m adaptivetokstream run-sender --host 127.0.0.1 --port 8765 \
-  --asset artifacts/ld --mode vod --policy fixed --output artifacts/sender
+  --asset artifacts/ld --mode vod --policy vod_waterfill --output artifacts/sender
 
 python -m adaptivetokstream socket-demo --asset artifacts/ld --backend pht_ld \
-  --checkpoint "$PHT_TOK_WEIGHTS" --policy fixed --output artifacts/socket
+  --checkpoint "$PHT_TOK_WEIGHTS" --policy vod_waterfill --output artifacts/socket
 ```
 
 `socket-demo` 检查双端应用字节并保存接收端无损 RGB24/NUT 视频。Live 演示使用 `--prepared artifacts/video --mode live`。同机 TCP 使用应用层 Trace 节奏控制，指标按实际应用字节统计。Native 在同一应用中运行双角色时使用独立解码进程，运行表报告 IPC。

@@ -11,7 +11,14 @@ from time import perf_counter
 
 import numpy as np
 
-from adaptivetokstream.asset import VideoAsset, cache_key, encode_video
+from adaptivetokstream.asset import (
+    VideoAsset,
+    VideoAssetLadder,
+    cache_key,
+    encode_video,
+    encode_video_ladder,
+    load_vod_asset,
+)
 from adaptivetokstream.backends.registry import BackendConfig, build_backend
 from adaptivetokstream.buffer import ProgressiveReceiver
 from adaptivetokstream.cli import _seed
@@ -25,7 +32,7 @@ from adaptivetokstream.media import (
     write_json,
 )
 from adaptivetokstream.metrics import QualityMetrics
-from adaptivetokstream.profiling import profile_codec, write_csv
+from adaptivetokstream.profiling import profile_codec, profile_codec_ladder, write_csv
 from adaptivetokstream.simulator import Simulation, configured_trace, make_hello, scheduler_for
 from benchmarks.experiments import (
     replay_identity,
@@ -89,30 +96,34 @@ def config_from(request):
 
 
 def replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, rd, *, perceptual,
-           warmup=None):
+           warmup=None, asset_ladder: VideoAssetLadder | None = None):
     network = replace(cfg.network, trace_path=Path(spec["trace"]))
     streaming = replace(cfg.streaming, mode=spec["mode"], policy=spec["policy"],
                         delay_ms=spec["delay_ms"], fixed_stage=spec.get("fixed_stage"))
     opts = replace(cfg, network=network, streaming=streaming, seed=spec["seed"]).validate()
     folder = Path(spec["output"])
     use_rd = rd if spec["policy"] in ("oracle", "content", "deadline_mpc") else None
-    identity = replay_identity(opts, backend, source, prior, use_rd, asset, perceptual=perceptual)
+    vod_ref = asset if asset is not None else asset_ladder
+    identity = replay_identity(opts, backend, source, prior, use_rd, vod_ref, perceptual=perceptual)
     if warmup:
         identity["warmup_train_sha256"] = warmup["source_sha256"]
     key = cache_key(identity)
     if replay_is_complete(folder, key):
         return False
-    hello = make_hello(opts, backend, asset, source)
+    hello = make_hello(opts, backend, asset, source, asset_ladder=asset_ladder)
     trace = configured_trace(opts)
     future = trace.finish if streaming.policy == "oracle" else None
-    scheduler = scheduler_for(opts, prior, use_rd, future, hello=hello,
-                              asset_key=asset.metadata["cache_key"] if asset else None)
+    asset_key = (
+        asset.metadata["cache_key"] if asset is not None
+        else (asset_ladder.cache_key if asset_ladder is not None else None)
+    )
+    scheduler = scheduler_for(opts, prior, use_rd, future, hello=hello, asset_key=asset_key)
     evaluator = DisplayEvaluator(source, metrics)
     report = Simulation(opts, hello, backend, scheduler, trace, asset, source, evaluator.frame,
-                        encoder=encoder, decoder=decoder).run()
+                        encoder=encoder, decoder=decoder, asset_ladder=asset_ladder).run()
     report["effective_config"] = opts.to_dict()
     report["trace"] = {"time_seconds": trace.times, "mbps": trace.mbps}
-    report["asset_identity"] = asset.metadata["cache_key"] if asset else None
+    report["asset_identity"] = asset_key
     report.update(cache_key=key, replay_identity=identity, command=sys.argv,
                   optimizer_updates=0, test_pixel_reads=0)
     if warmup:
@@ -131,11 +142,11 @@ def run(request):
     backend = build_backend(cfg.codec)
     mode = request["mode"]
     prior = Path(request["prior"])
-    asset = rd = encoder = None
+    asset = asset_ladder = rd = encoder = None
     if mode == "vod":
-        asset = load_asset(request, source, backend)
+        asset, asset_ladder = load_asset(request, source, backend)
         if request.get("offline_rd"):
-            rd = prepare_rd(request, asset, source, backend, cfg)
+            rd = prepare_rd(request, asset, asset_ladder, source, backend, cfg)
     else:
         encoder = backend.create_encoder()
     decoder = backend.create_decoder(
@@ -155,7 +166,7 @@ def run(request):
             folder = Path(spec["output"])
             try:
                 ran = replay(cfg, backend, source, metrics, spec, decoder, encoder, asset, prior, rd,
-                             perceptual=perceptual, warmup=warmup)
+                             perceptual=perceptual, warmup=warmup, asset_ladder=asset_ladder)
                 print(f"{folder.name} {'complete' if ran else 'cached'}", flush=True)
             except (RuntimeError, ValueError, OSError) as error:
                 print(f"{folder.name}: {error}", flush=True)
@@ -196,22 +207,33 @@ def warm_live(backend, source, encoder, decoder):
             "qp": qps, "wall_ms": (perf_counter() - began) * 1000}
 
 
-def load_asset(request, source, backend):
+def load_asset(request, source, backend) -> tuple[VideoAsset | None, VideoAssetLadder | None]:
     path = Path(request["asset"])
-    if (path / "asset.json").exists():
-        asset = VideoAsset.load(path)
-        if asset.metadata["effective_config"]["source_sha256"] != source.metadata["frames_sha256"]:
+    if (path / "asset.json").exists() or (path / "ladder.json").exists():
+        asset, ladder = load_vod_asset(path)
+        source_sha = (
+            asset.metadata["effective_config"]["source_sha256"] if asset is not None
+            else next(iter(ladder.assets.values())).metadata["effective_config"]["source_sha256"]  # type: ignore[union-attr]
+        )
+        if source_sha != source.metadata["frames_sha256"]:
             raise ValueError("VOD asset source differs from the frozen replay source")
-        return asset
-    qp = backend.capabilities.default_qp
-    return encode_video(source, backend, path, qp=qp, gop_frames=129,
-                        effective=request["codec"])
+        return asset, ladder
+    if backend.capabilities.supports_qp:
+        return None, encode_video_ladder(
+            source, backend, path, gop_frames=65, effective=request["codec"],
+        )
+    return encode_video(source, backend, path, qp=None, gop_frames=129,
+                        effective=request["codec"]), None
 
 
-def prepare_rd(request, asset, source, backend, cfg):
+def prepare_rd(request, asset, asset_ladder, source, backend, cfg):
     path = Path(request["offline_rd"])
     if not (path / "rd.json").is_file():
-        profile_codec(asset, source, backend, path, device=cfg.codec.device, perceptual=False)
+        if asset_ladder is not None:
+            profile_codec_ladder(asset_ladder, source, backend, path,
+                                 device=cfg.codec.device, perceptual=False)
+        else:
+            profile_codec(asset, source, backend, path, device=cfg.codec.device, perceptual=False)
     return path / "rd.json"
 
 

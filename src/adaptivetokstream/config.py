@@ -45,6 +45,8 @@ class StreamingConfig:
     max_bytes: int = 32 * 1024**2
     horizon_ms: int = 500
     shared_gpu: bool = True
+    buffer_max_s: float | None = None
+    vod_safe_buffer_s: float = 4.0
 
     def __post_init__(self) -> None:
         from .scheduler import Policy
@@ -52,9 +54,16 @@ class StreamingConfig:
         if self.mode not in ("vod", "live"):
             raise ValueError("mode must be vod or live")
         Policy(self.policy)
-        for name in ("delay_ms", "feedback_ms", "max_units", "max_bytes", "horizon_ms"):
+        for name in ("delay_ms", "feedback_ms", "max_units", "max_bytes", "horizon_ms", "vod_safe_buffer_s"):
             _positive(getattr(self, name), name)
+        if self.buffer_max_s is not None:
+            _positive(self.buffer_max_s, "buffer_max_s")
         _positive(self.gop_frames, "GOP", zero=True)
+
+    def effective_max_units(self, fps: float, frames_per_unit: int) -> int:
+        if self.buffer_max_s is None:
+            return self.max_units
+        return max(self.max_units, int(math.ceil(self.buffer_max_s * float(fps) / max(1, frames_per_unit))))
 
 
 @dataclass(frozen=True, slots=True)

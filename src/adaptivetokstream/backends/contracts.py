@@ -111,8 +111,8 @@ class CodecCapabilities:
     def effective_gop(self, gop_frames: int) -> int:
         if not self.stateful_reference or gop_frames == 0:
             return 0
-        if gop_frames == 129 and self.intra_frames_per_unit != 1:
-            return 128
+        if gop_frames in (65, 129) and self.intra_frames_per_unit != 1:
+            return gop_frames - 1
         return gop_frames
 
     def check_qp(self, qp: int | None) -> None:

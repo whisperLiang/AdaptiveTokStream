@@ -10,14 +10,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .asset import VideoAsset
+from .asset import VideoAsset, VideoAssetLadder, load_vod_asset
 from .backends.contracts import EncodedUnit, ProgressiveBackend, ProgressiveEncoder, UnitDecoder
 from .buffer import ProgressiveReceiver
 from .config import Config
 from .estimator import OfflineRDEstimator, OracleEstimator, QualityEstimator, StagePriorEstimator
 from .media import FrameAssembler, PreparedVideo, VideoWriter, write_json
 from .network import BandwidthTrace, TraceLink, Transfer
-from .playback import Playback
+from .playback import Playback, default_lazy_render_lead_s
 from .protocol import (
     DATA,
     EOS,
@@ -55,21 +55,25 @@ def scheduler_for(cfg: Config, prior_path: Path | None, rd_path: Path | None,
         quality = rd_type.load(prior, rd_path, codec, asset_key)
     if policy is Policy.ORACLE and rd_path is None:
         raise ValueError("restricted oracle requires real offline RD evidence")
+    lead = min(1.25, max(0.25, 0.60 * cfg.streaming.delay_ms / 1000)) if mode == "vod" else 0.25
     return AdaptiveScheduler(policy, quality, prior, fixed_stage=cfg.streaming.fixed_stage,
                              horizon_ms=cfg.streaming.horizon_ms, vod=mode == "vod",
+                             safe_buffer_s=cfg.streaming.vod_safe_buffer_s,
+                             lazy_render_lead_s=lead,
                              oracle_service=future_service)
 
 
 def make_hello(cfg: Config, backend: ProgressiveBackend, asset: VideoAsset | None,
-               video: PreparedVideo | None) -> Hello:
+               video: PreparedVideo | None, *, asset_ladder: VideoAssetLadder | None = None) -> Hello:
     s = cfg.streaming
     if s.mode == "vod":
-        if asset is None:
-            raise ValueError("VOD requires a pre-encoded --asset")
-        if asset.hello.codec != backend.identity:
+        source_hello = asset.hello if asset is not None else (asset_ladder.hello if asset_ladder is not None else None)
+        if source_hello is None:
+            raise ValueError("VOD requires a pre-encoded --asset or asset ladder")
+        if source_hello.codec != backend.identity:
             raise ValueError("VOD asset codec identity differs from the selected backend")
-        return replace(asset.hello, delay_ms=s.delay_ms)
-    if video is None or asset is not None:
+        return replace(source_hello, delay_ms=s.delay_ms)
+    if video is None or asset is not None or asset_ladder is not None:
         raise ValueError("Live requires --prepared and makes its own encoding decisions")
     return Hello(1, backend.identity, backend.capabilities, video.width, video.height,
                  video.fps, video.pts_us, "live", s.delay_ms)
@@ -85,7 +89,8 @@ class Simulation:
     def __init__(self, cfg: Config, hello: Hello, backend: ProgressiveBackend,
                  scheduler: AdaptiveScheduler, trace: BandwidthTrace, asset: VideoAsset | None,
                  video: PreparedVideo | None, sink: Callable[[Any, int], None] | None = None, *,
-                 encoder: ProgressiveEncoder | None = None, decoder: UnitDecoder | None = None):
+                 encoder: ProgressiveEncoder | None = None, decoder: UnitDecoder | None = None,
+                 asset_ladder: VideoAssetLadder | None = None):
         self.config = cfg
         self.hello = hello
         self.tx = StreamSender(hello, cfg, scheduler)
@@ -99,10 +104,10 @@ class Simulation:
                 isolated=hello.mode == "live" and backend.capabilities.isolate_native_peers)
         else:
             decoder.reset()
+        max_units = cfg.streaming.effective_max_units(float(hello.fps), backend.capabilities.frames_per_unit)
         receiver = ProgressiveReceiver(decoder, backend.identity, backend.capabilities,
-                                       cfg.streaming.max_bytes, cfg.streaming.max_units)
-        caps = backend.capabilities
-        lead = 0.06 if caps.incremental_entropy_decode else (0.25 if caps.layers > 1 else None)
+                                       cfg.streaming.max_bytes, max_units)
+        lead = default_lazy_render_lead_s(backend.capabilities, hello.mode, hello.delay_ms)
         atomic_policy = cfg.streaming.policy if scheduler.policy.atomic_delivery else None
         locked = scheduler.locked_stages if scheduler.policy is Policy.ATOMIC_STAGE else None
         self.play = Playback(hello, receiver, sink, lazy_render_lead_s=lead,
@@ -110,6 +115,7 @@ class Simulation:
         self.encoder: ProgressiveEncoder | None = None
         self.assembly: FrameAssembler | None = None
         self.asset = iter(asset) if asset is not None else None
+        self.asset_ladder = asset_ladder
         if hello.mode == "live":
             self._init_live(backend, video, encoder)
         self.captured = 0
@@ -236,9 +242,11 @@ class Simulation:
             if read_hello(body) != self.hello:
                 raise ValueError("simulated HELLO negotiation failed")
             self.hello_arrived = True
+            self.feedback.observe(len(wire), transfer.service_end - transfer.service_start)
         elif kind == UNIT:
             self.play.begin_unit(read_unit(body, self.hello))
             self.peak_reserved = max(self.peak_reserved, self.play.receiver.reserved)
+            self.feedback.observe(len(wire), transfer.service_end - transfer.service_start)
         elif kind == DATA:
             packet = ProgressivePacket.deserialize(body)
             self.play.receive(packet, self.now)
@@ -253,6 +261,9 @@ class Simulation:
             raise ValueError("unexpected forward message")
 
     def _offer_vod(self) -> None:
+        if self.asset_ladder is not None:
+            self._offer_vod_ladder()
+            return
         if self.asset is None or self.tx.exhausted:
             return
         while self.tx.may_offer:
@@ -261,6 +272,12 @@ class Simulation:
                 self.tx.exhausted = True
                 break
             self.tx.offer(unit)
+
+    def _offer_vod_ladder(self) -> None:
+        assert self.asset_ladder is not None
+        self.tx.offer_vod_ladder(
+            self.asset_ladder, self.now, self.forward.available_at, require_status=True,
+        )
 
     def _capture(self) -> None:
         self.play.log("FRAME_CAPTURED", self.now, frame=self.captured)
@@ -349,23 +366,37 @@ class Simulation:
 def simulate(config: Config, backend: ProgressiveBackend, output: Path, *,
              asset_path: Path | None = None, video: PreparedVideo | None = None,
              prior_path: Path | None = None, rd_path: Path | None = None,
-             save_video: bool = False, trace: BandwidthTrace | None = None) -> dict:
-    asset = VideoAsset.load(asset_path) if asset_path else None
-    hello = make_hello(config, backend, asset, video)
+             save_video: bool = False, trace: BandwidthTrace | None = None,
+             asset_ladder: VideoAssetLadder | None = None) -> dict:
+    if asset_path is not None and asset_ladder is not None:
+        raise ValueError("supply either asset_path or asset_ladder, not both")
+    asset: VideoAsset | None = None
+    if asset_path is not None:
+        asset, asset_ladder = load_vod_asset(asset_path)
+    hello = make_hello(config, backend, asset, video, asset_ladder=asset_ladder)
     trace = trace or configured_trace(config)
+    asset_key = (
+        asset.metadata["cache_key"] if asset is not None
+        else (asset_ladder.cache_key if asset_ladder is not None else None)
+    )
     scheduler = scheduler_for(
         config, prior_path, rd_path, trace.finish if config.streaming.policy == "oracle" else None,
-        hello=hello, asset_key=asset.metadata["cache_key"] if asset is not None else None,
+        hello=hello, asset_key=asset_key,
     )
     if save_video:
         with VideoWriter(output / "reconstruction.nut", hello.width, hello.height, hello.fps) as writer:
-            report = Simulation(config, hello, backend, scheduler, trace, asset, video, writer.write).run()
+            report = Simulation(config, hello, backend, scheduler, trace, asset, video, writer.write,
+                                asset_ladder=asset_ladder).run()
     else:
-        report = Simulation(config, hello, backend, scheduler, trace, asset, video).run()
+        report = Simulation(config, hello, backend, scheduler, trace, asset, video,
+                            asset_ladder=asset_ladder).run()
     report["effective_config"] = config.to_dict()
     report["trace"] = {"time_seconds": trace.times, "mbps": trace.mbps}
     if asset is not None:
         report["preencode_ms"] = asset.metadata["preencode_wall_ms"]
         report["asset_storage_bytes"] = asset.metadata["storage_bytes"]
+    elif asset_ladder is not None:
+        report["preencode_ms"] = asset_ladder.preencode_wall_ms
+        report["asset_storage_bytes"] = asset_ladder.storage_bytes
     write_json(output / "simulation.json", report)
     return report

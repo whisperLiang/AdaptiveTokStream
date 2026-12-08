@@ -19,14 +19,14 @@ from pathlib import Path
 
 import yaml
 
-from .asset import VideoAsset
+from .asset import VideoAsset, VideoAssetLadder, load_vod_asset
 from .backends.contracts import DecodeResult, EncodedUnit
 from .backends.registry import build_backend
 from .buffer import DecodeJob, ProgressiveReceiver
 from .config import Config
 from .media import FrameAssembler, VideoWriter, read_prepared, write_json
 from .network import TraceLink
-from .playback import Playback
+from .playback import Playback, default_lazy_render_lead_s
 from .protocol import (
     DATA,
     EOS,
@@ -80,7 +80,7 @@ class ReceiverReadAudit:
         if event != "open" or not isinstance(args[0], (str, bytes)):
             return
         path = Path(os.fsdecode(args[0]))
-        if path.name in ("tokens.npy", "units.bin", "asset.json"):
+        if path.name in ("tokens.npy", "units.bin", "asset.json", "ladder.json"):
             self.sender_asset_reads += 1
         if path.name in ("frames.npy", "frames.rgb") or path.suffix.lower() in (
             ".mp4", ".mov", ".avi", ".mkv", ".yuv", ".webm",
@@ -152,8 +152,7 @@ class ReceiverRuntime:
                   ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-rx") as pool):
                 async_sink = _AsyncFrameSink(writer)
                 try:
-                    caps = self.hello.capabilities
-                    lead = 0.06 if caps.incremental_entropy_decode else (0.25 if caps.layers > 1 else None)
+                    lead = default_lazy_render_lead_s(self.hello.capabilities, self.hello.mode, self.hello.delay_ms)
                     atomic_policy = (
                         self.cfg.streaming.policy
                         if self.cfg.streaming.policy in ("qp_only", "full_only") else None
@@ -235,22 +234,32 @@ def run_receiver(cfg: Config, args) -> dict:
     _seed(cfg.seed)
     begin = time.monotonic()
     backend = build_backend(cfg.codec)
-    receiver = ProgressiveReceiver(backend.create_decoder(), backend.identity, backend.capabilities,
-                                   cfg.streaming.max_bytes, cfg.streaming.max_units)
+    decoder = backend.create_decoder()
     load_ms = (time.monotonic() - begin) * 1000
-    with socket.create_server((args.host, args.port)) as listener:
-        listener.settimeout(args.timeout)
-        if args.ready_file is not None:
-            write_json(args.ready_file, {"port": listener.getsockname()[1]})
-        connection, _ = listener.accept()
-        with connection:
-            channel = Channel(connection, args.timeout)
-            opening = _wait_hello(channel, args.timeout)
-            hello = read_hello(opening[1])
-            if hello.codec != backend.identity or hello.capabilities != backend.capabilities:
-                raise ValueError("remote codec/weights or capabilities differ from the local decoder")
-            return ReceiverRuntime(cfg, channel, receiver, args.output, hello, args.timeout,
-                                   load_ms, audit=audit).run(opening[2])
+    try:
+        with socket.create_server((args.host, args.port)) as listener:
+            listener.settimeout(args.timeout)
+            if args.ready_file is not None:
+                write_json(args.ready_file, {"port": listener.getsockname()[1]})
+            connection, _ = listener.accept()
+            with connection:
+                channel = Channel(connection, args.timeout)
+                opening = _wait_hello(channel, args.timeout)
+                hello = read_hello(opening[1])
+                if hello.codec != backend.identity or hello.capabilities != backend.capabilities:
+                    raise ValueError("remote codec/weights or capabilities differ from the local decoder")
+                max_units = cfg.streaming.effective_max_units(
+                    float(hello.fps), backend.capabilities.frames_per_unit,
+                )
+                receiver = ProgressiveReceiver(
+                    decoder, backend.identity, backend.capabilities,
+                    cfg.streaming.max_bytes, max_units,
+                )
+                return ReceiverRuntime(cfg, channel, receiver, args.output, hello, args.timeout,
+                                       load_ms, audit=audit).run(opening[2])
+    except Exception:
+        decoder.close()
+        raise
 
 
 def _wait_hello(channel: Channel, timeout: float) -> tuple[bytes, bytes, int]:
@@ -266,15 +275,17 @@ def _wait_hello(channel: Channel, timeout: float) -> tuple[bytes, bytes, int]:
 
 class SenderRuntime:
     def __init__(self, cfg: Config, channel: Channel, tx: StreamSender, *,
-                 asset: VideoAsset | None, video, encoder, timeout: float, output: Path):
+                 asset: VideoAsset | None, video, encoder, timeout: float, output: Path,
+                 asset_ladder: VideoAssetLadder | None = None):
         self.cfg = cfg
         self.channel = channel
         self.tx = tx
         self.timeout = timeout
         self.output = output
         self.asset = iter(asset) if asset is not None else None
+        self.asset_ladder = asset_ladder
         self.encoder = encoder
-        self.assembly = None if video is None or asset is not None else FrameAssembler(
+        self.assembly = None if video is None or asset is not None or asset_ladder is not None else FrameAssembler(
             video, tx.hello.capabilities, tx.hello.capabilities.effective_gop(cfg.streaming.gop_frames))
         self.pace = TraceLink(configured_trace(cfg), cfg.network.rtt_ms, cfg.network.jitter_ms, cfg.seed)
         self.start = time.monotonic()
@@ -339,7 +350,9 @@ class SenderRuntime:
         return min(delays)
 
     def _offer(self, pool: ThreadPoolExecutor, now: float) -> None:
-        if self.asset is not None:
+        if self.asset_ladder is not None:
+            self.tx.offer_vod_ladder(self.asset_ladder, now, self.pace.available_at, require_status=False)
+        elif self.asset is not None:
             self._offer_vod()
         elif self.assembly is not None:
             self._offer_live(pool, now)
@@ -376,24 +389,29 @@ class SenderRuntime:
 
 
 def run_sender(cfg: Config, args) -> dict:
-    asset = VideoAsset.load(args.asset) if args.asset else None
+    asset, asset_ladder = load_vod_asset(args.asset) if args.asset else (None, None)
     video = read_prepared(args.prepared) if args.prepared else None
     encoder = None
-    if cfg.streaming.mode == "vod" and asset is not None:
-        hello = replace(asset.hello, delay_ms=cfg.streaming.delay_ms)
+    if cfg.streaming.mode == "vod" and (asset is not None or asset_ladder is not None):
+        source_hello = asset.hello if asset is not None else asset_ladder.hello  # type: ignore[union-attr]
+        hello = replace(source_hello, delay_ms=cfg.streaming.delay_ms)
     else:
         from .cli import _seed
 
         _seed(cfg.seed)
         backend = build_backend(cfg.codec)
-        hello = make_hello(cfg, backend, asset, video)
+        hello = make_hello(cfg, backend, asset, video, asset_ladder=asset_ladder)
         encoder = backend.create_encoder()
-    policy = scheduler_for(cfg, args.prior, args.rd, hello=hello,
-                           asset_key=asset.metadata["cache_key"] if asset else None)
+    asset_key = (
+        asset.metadata["cache_key"] if asset is not None
+        else (asset_ladder.cache_key if asset_ladder is not None else None)
+    )
+    policy = scheduler_for(cfg, args.prior, args.rd, hello=hello, asset_key=asset_key)
     with socket.create_connection((args.host, args.port), timeout=args.timeout) as conn:
         tx = StreamSender(hello, cfg, policy)
         return SenderRuntime(cfg, Channel(conn, args.timeout), tx, asset=asset, video=video,
-                             encoder=encoder, timeout=args.timeout, output=args.output).run()
+                             encoder=encoder, timeout=args.timeout, output=args.output,
+                             asset_ladder=asset_ladder).run()
 
 
 def socket_demo(cfg: Config, args) -> dict:

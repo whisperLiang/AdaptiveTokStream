@@ -63,12 +63,25 @@ def test_one_upstream_runtime_owns_each_python_namespace(monkeypatch, tmp_path):
     assert checked == [("sf_adaptok", upstream.SF_ADAPTOK)]
 
 
-def test_registry_defaults_to_the_formal_pht_tok_bundle(monkeypatch, tmp_path):
+def test_registry_defaults_to_the_upgraded_pht_tok_and_sf_bundles(monkeypatch, tmp_path):
     from adaptivetokstream.backends import registry
 
-    monkeypatch.setenv("ATS_CP_PHT_TOK", str(tmp_path))
+    monkeypatch.delenv("ATS_PHT_TOK_WEIGHTS", raising=False)
+    monkeypatch.delenv("ATS_SF_ADAPTOK_WEIGHTS", raising=False)
     monkeypatch.setattr(registry, "_pht_tok", lambda config, caps, checkpoint: (config.backend, caps, checkpoint))
+    monkeypatch.setattr(registry, "_sf_adaptok", lambda config, caps, checkpoint: (config.backend, caps, checkpoint))
+
     backend, caps, checkpoint = registry.build_backend(BackendConfig("pht_hts"))
     assert backend == "pht_hts"
     assert (caps.layers, caps.reference_stage) == (8, 4)
-    assert checkpoint == tmp_path / "weights/pht_tok"
+    assert checkpoint == (upstream.ROOT / "artifacts/weights/PHT-Tok").resolve()
+
+    sf_backend, sf_caps, sf_ckpt = registry.build_backend(BackendConfig("sf_adaptok"))
+    assert sf_backend == "sf_adaptok"
+    assert (sf_caps.layers, sf_caps.reference_stage) == (7, 1)
+    assert sf_ckpt == (upstream.ROOT / "artifacts/weights/SF-AdapTok").resolve()
+
+    monkeypatch.setenv("ATS_PHT_TOK_WEIGHTS", str(tmp_path / "custom_pht"))
+    monkeypatch.setenv("ATS_SF_ADAPTOK_WEIGHTS", str(tmp_path / "custom_sf"))
+    assert registry.build_backend(BackendConfig("pht_hts"))[2] == (tmp_path / "custom_pht").resolve()
+    assert registry.build_backend(BackendConfig("sf_adaptok"))[2] == (tmp_path / "custom_sf").resolve()

@@ -69,11 +69,20 @@ class StagePriorEstimator:
 class OfflineRDEstimator:
     def __init__(self, prior: StagePriorEstimator, rows: list[dict]):
         self.prior = prior
-        self.by_unit = {(r["unit_id"], r["stage"]): QualityEstimate(r["quality"], r["decode_ms"])
-                        for r in rows}
+        self.by_unit_qp = {
+            (r["unit_id"], r.get("qp"), r["stage"]): QualityEstimate(r["quality"], r["decode_ms"])
+            for r in rows
+        }
+        self.by_unit_legacy = {
+            (r["unit_id"], r["stage"]): QualityEstimate(r["quality"], r["decode_ms"])
+            for r in rows
+            if "qp" not in r
+        }
 
     def estimate(self, unit: UnitDescriptor, stage: int, *, content: bool = False) -> QualityEstimate:
-        decoded = self.by_unit.get((unit.unit_id, stage))
+        decoded = self.by_unit_qp.get((unit.unit_id, unit.qp, stage))
+        if decoded is None:
+            decoded = self.by_unit_legacy.get((unit.unit_id, stage))
         if decoded is None:
             return self.prior.estimate(unit, stage)
         if content:

@@ -40,6 +40,15 @@ def _display_status(stage: int, displayed_from: int | None, state: UnitState | N
     return "normal"
 
 
+def default_lazy_render_lead_s(caps, mode: str, delay_ms: int) -> float | None:
+    """Compute receiver lazy-render lead time from codec capabilities and playout delay."""
+    if caps.incremental_entropy_decode:
+        return 0.06
+    if caps.layers > 1:
+        return min(1.25, max(0.25, 0.60 * delay_ms / 1000)) if mode == "vod" else 0.25
+    return None
+
+
 class Playback:
     def __init__(self, hello: Hello, receiver: ProgressiveReceiver,
                  sink: Callable[[Any, int], None] | None = None, *,
@@ -98,6 +107,8 @@ class Playback:
         if self.done:
             return inf
         if self.stall is not None:
+            if self.hello.mode == "vod":
+                return inf
             return self.stall + self.max_stall
         return self.nominal(self.next_frame) + self.stall_seconds
 
@@ -157,7 +168,12 @@ class Playback:
         rx = self.receiver
         if rx.in_flight is not None:
             return None
-        for unit, state in rx.states.items():
+        items = (
+            sorted(rx.states.items(), key=lambda kv: (kv[1].frames is not None, kv[1].descriptor.frame_ids[0]))
+            if rx.capabilities.max_active_decode_sessions != 1
+            else rx.states.items()
+        )
+        for unit, state in items:
             target = min(state.received_stage, state.descriptor.reference_stage) if state.display_frozen else state.received_stage
             if target < self._min_decodable_stage(state) or not rx.reference_ready(state):
                 continue
@@ -174,7 +190,19 @@ class Playback:
     def _lazy_render(self, state: UnitState, target: int, now: float) -> bool | None:
         d = state.descriptor
         due = self.nominal(d.frame_ids[0]) + self.stall_seconds
-        if target >= d.full_stage or (due - now) <= (self.lazy_render_lead_s or 0.0) + 1e-9:
+        # Never allow a newer single-session unit to start and supersede an undisplayed unit.
+        next_unit_started = (
+            self.receiver.capabilities.max_active_decode_sessions == 1
+            and any(
+                uid > d.unit_id and other.received_offset > 0
+                for uid, other in self.receiver.states.items()
+            )
+        )
+        if (
+            (self.receiver.capabilities.incremental_entropy_decode and target >= d.full_stage)
+            or next_unit_started
+            or (due - now) <= (self.lazy_render_lead_s or 0.0) + 1e-9
+        ):
             return True if (target > state.decoded_stage or state.frames is None) else None
         needs_ref = bool(d.reference_stage) and not state.reference_committed
         return False if (needs_ref and target >= d.reference_stage) else None
@@ -220,7 +248,11 @@ class Playback:
         if self.stall is None:
             self.stall = due
             self.log("PLAYBACK_STALL", due, frame=index)
-        return now < self.stall + self.max_stall
+        # True VOD playout waits until data arrives (no black/dropped frames),
+        # only releasing if EOS has already arrived and no decode is in flight.
+        if self.eos and self.receiver.in_flight is None:
+            return False
+        return True
 
     def _display(self, index: int, state: UnitState | None, due: float, now: float) -> None:
         stalled = self.stall is not None

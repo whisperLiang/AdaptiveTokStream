@@ -123,18 +123,75 @@ def _mpc_choose(
     return best_first
 
 
+def _waterfill_enhance(
+    segments: list[SegmentManifest],
+    outcomes: list[SegmentOutcome],
+    buffered: list[tuple[int, float]],
+    trace: BandwidthTrace,
+    *,
+    now: float,
+    buffer_s: float,
+    est_bps: float,
+    total_bytes: int,
+    rtt_ms: float,
+    safe_buf: float,
+) -> tuple[float, float, float, int]:
+    """Iteratively enhance buffered undisplayed segments by max marginal utility/byte."""
+    active = [(idx, pt) for idx, pt in buffered if pt > now + 0.15]
+    while buffer_s >= safe_buf * 0.75 and active:
+        best_cand: tuple[float, int, float, int, int, Any] | None = None
+        for b_idx, play_at in active:
+            out = outcomes[b_idx]
+            b_seg = segments[b_idx]
+            if out.level >= len(b_seg.reps) - 1:
+                continue
+            cur_rep = b_seg.reps[out.level]
+            nxt_rep = b_seg.reps[out.level + 1]
+            xfer = max(1, nxt_rep.bytes - cur_rep.bytes)
+            dl_est = xfer / max(1e3, est_bps) + rtt_ms / 1000.0
+            if now + dl_est >= play_at - 0.15:
+                continue
+            if buffer_s - dl_est < safe_buf * 0.75:
+                continue
+            gain = max(1e-6, nxt_rep.utility - cur_rep.utility)
+            score = gain / xfer
+            if best_cand is None or score > best_cand[0]:
+                best_cand = (score, b_idx, play_at, out.level + 1, xfer, nxt_rep)
+        if best_cand is None:
+            break
+        _, b_idx, play_at, target_lvl, xfer, target_rep = best_cand
+        up_done = _download(trace, xfer, now, rtt_ms)
+        up_s = max(1e-6, up_done - now)
+        est_bps = 0.5 * est_bps + 0.5 * (xfer / up_s)
+        buffer_s = max(0.0, buffer_s - up_s)
+        now = up_done
+        total_bytes += xfer
+        if up_done < play_at:
+            out = outcomes[b_idx]
+            out.level = target_lvl
+            out.bytes_downloaded += xfer
+            out.psnr_db = target_rep.psnr_db
+            out.lpips = target_rep.lpips
+            out.dists = target_rep.dists
+            out.ms_ssim = target_rep.ms_ssim
+            out.upgraded = True
+        active = [(idx, pt) for idx, pt in active if pt > now + 0.15]
+    return now, buffer_s, est_bps, total_bytes
+
+
 def simulate_vod_abr(
     segments: list[SegmentManifest],
     trace: BandwidthTrace,
     *,
     strategy: str,
     rtt_ms: float = 40.0,
-    buffer_max_s: float = 16.0,
-    init_buffer_s: float = 1.0,
+    buffer_max_s: float = 30.0,
+    init_buffer_s: float = 2.0,
     layered_delta: bool = False,
+    trace_mean_mbps: float | None = None,
 ) -> dict[str, Any]:
-    """Run ``bola``, ``bola_fs``, ``pensieve_mpc``, or ``grad`` over ``segments``."""
-    if strategy not in ("bola", "bola_fs", "pensieve_mpc", "grad"):
+    """Run ``bola``, ``bola_fs``, ``robust_mpc``, ``grad``, or ``swift_waterfill`` over ``segments``."""
+    if strategy not in ("bola", "bola_fs", "robust_mpc", "pensieve_mpc", "grad", "swift_waterfill"):
         raise ValueError(f"unsupported ABR strategy: {strategy}")
     v_param, gamma_p = _bola_params(segments, buffer_max_s)
     now = 0.0
@@ -144,7 +201,7 @@ def simulate_vod_abr(
     est_bps = 375_000.0  # 3 Mbps initial estimate
     last_level = 0
     outcomes: list[SegmentOutcome] = []
-    # Queue of buffered segments eligible for replacement (BOLA-FS) or layer enhancement (Grad)
+    # Queue of buffered segments eligible for replacement (BOLA-FS) or layer enhancement (Grad/Waterfill)
     buffered: list[tuple[int, float]] = []  # (segment_index, playout_time)
     playout_cursor = init_buffer_s
 
@@ -155,10 +212,13 @@ def simulate_vod_abr(
             now += wait
             buffer_s = max(0.0, buffer_s - wait)
 
+        safe_buf = max(4.0, 1.5 * seg.duration_s)
         if strategy in ("bola", "bola_fs"):
             lvl = _bola_choose(seg, buffer_s, v_param, gamma_p)
-        elif strategy == "pensieve_mpc":
+        elif strategy in ("robust_mpc", "pensieve_mpc"):
             lvl = _mpc_choose(segments, i, buffer_s, est_bps, rtt_ms, last_level)
+        elif strategy == "swift_waterfill":
+            lvl = 0
         else:  # grad: always fetch base layer first; enhance buffered segments when healthy
             lvl = 0 if buffer_s < 2.0 * seg.duration_s else min(
                 len(seg.reps) - 1, _bola_choose(seg, buffer_s, v_param, gamma_p),
@@ -182,10 +242,17 @@ def simulate_vod_abr(
         ))
         buffered.append((i, play_at))
 
-        # Segment replacement (BOLA-FS: re-download full higher rep) or layer enhancement (Grad: delta bytes)
-        if strategy in ("bola_fs", "grad") and buffer_s >= 3.0 * seg.duration_s:
+        # Segment replacement (BOLA-FS: re-download full higher rep) or layer enhancement (Grad/Waterfill)
+        if strategy == "swift_waterfill" and buffer_s >= safe_buf:
+            now, buffer_s, est_bps, total_bytes = _waterfill_enhance(
+                segments, outcomes, buffered, trace,
+                now=now, buffer_s=buffer_s, est_bps=est_bps,
+                total_bytes=total_bytes, rtt_ms=rtt_ms, safe_buf=safe_buf,
+            )
+            buffered = [(idx, pt) for idx, pt in buffered if pt > now + 0.15]
+        elif strategy in ("bola_fs", "grad") and buffer_s >= 3.0 * seg.duration_s:
             buffered = [(idx, pt) for idx, pt in buffered if pt > now + 0.2]
-            for b_idx, play_at in buffered:
+            for b_idx, b_play_at in buffered:
                 out = outcomes[b_idx]
                 b_seg = segments[b_idx]
                 if out.level >= len(b_seg.reps) - 1:
@@ -197,10 +264,10 @@ def simulate_vod_abr(
                     if (strategy == "grad" and layered_delta) else target_rep.bytes
                 )
                 est_finish = now + xfer / max(1e3, est_bps) + rtt_ms / 1000.0
-                if est_finish >= play_at - 0.15:
+                if est_finish >= b_play_at - 0.15:
                     continue
                 up_done = _download(trace, xfer, now, rtt_ms)
-                if up_done < play_at:
+                if up_done < b_play_at:
                     up_s = max(1e-6, up_done - now)
                     est_bps = 0.5 * est_bps + 0.5 * (xfer / up_s)
                     buffer_s = max(0.0, buffer_s - up_s)
@@ -215,7 +282,16 @@ def simulate_vod_abr(
                     out.upgraded = True
                     break
 
-    return _summarize_outcomes(outcomes, strategy, total_stall, total_bytes, init_buffer_s)
+    if strategy == "swift_waterfill" and segments and buffered:
+        now, buffer_s, est_bps, total_bytes = _waterfill_enhance(
+            segments, outcomes, buffered, trace,
+            now=now, buffer_s=buffer_s, est_bps=est_bps,
+            total_bytes=total_bytes, rtt_ms=rtt_ms, safe_buf=0.5,
+        )
+
+    return _summarize_outcomes(
+        outcomes, strategy, total_stall, total_bytes, init_buffer_s, trace_mean_mbps=trace_mean_mbps,
+    )
 
 
 def _summarize_outcomes(
@@ -224,23 +300,36 @@ def _summarize_outcomes(
     total_stall: float,
     total_bytes: int,
     init_buffer_s: float,
+    *,
+    trace_mean_mbps: float | None = None,
 ) -> dict[str, Any]:
     total_frames = sum(o.frames for o in outcomes)
     weights = np.array([o.frames for o in outcomes], dtype=np.float64)
     w_sum = max(1.0, float(weights.sum()))
     mean_psnr = float(np.sum(weights * np.array([o.psnr_db for o in outcomes])) / w_sum)
+    # Also compute MSE-pooled PSNR for direct apples-to-apples comparison with neural evaluation.
+    seg_mse = np.power(10.0, -np.array([o.psnr_db for o in outcomes]) / 10.0)
+    pooled_mse = float(np.sum(weights * seg_mse) / w_sum)
+    pooled_psnr = float(-10.0 * math.log10(max(1e-12, pooled_mse)))
     mean_lpips = float(np.sum(weights * np.array([o.lpips for o in outcomes])) / w_sum)
     mean_dists = float(np.sum(weights * np.array([o.dists for o in outcomes])) / w_sum)
     mean_msssim = float(np.sum(weights * np.array([o.ms_ssim for o in outcomes])) / w_sum)
     changes = [abs(outcomes[k].psnr_db - outcomes[k - 1].psnr_db) for k in range(1, len(outcomes))]
     nominal_dur = total_frames / 30.0
     total_time = nominal_dur + total_stall
+    actual_sent_mbps = total_bytes * 8.0 / max(1e-6, nominal_dur) / 1e6
+    hist: dict[str, int] = {}
+    for o in outcomes:
+        k = str(o.level + 1)
+        hist[k] = hist.get(k, 0) + o.frames
+    hist_frac = {k: round(v / max(1, total_frames), 4) for k, v in sorted(hist.items(), key=lambda kv: int(kv[0]))}
     return {
         "strategy": strategy,
         "frames": total_frames,
         "segments": len(outcomes),
         "actual_displayed_quality": {
-            "pooled_psnr": mean_psnr,
+            "pooled_psnr": pooled_psnr,
+            "mean_frame_psnr": mean_psnr,
             "lpips": mean_lpips,
             "dists": mean_dists,
             "ms_ssim": mean_msssim,
@@ -249,6 +338,7 @@ def _summarize_outcomes(
         "deadline_miss_rate": 0.0,
         "frame_drop_rate": 0.0,
         "stall_seconds": total_stall,
+        "rebuffer_ratio": total_stall / max(1e-6, nominal_dur),
         "freeze_seconds": total_stall,
         "freeze_ratio": total_stall / max(1e-6, total_time),
         "playback_fps": total_frames / max(1e-6, total_time),
@@ -256,5 +346,11 @@ def _summarize_outcomes(
         "latency_ms_p50": init_buffer_s * 1000.0,
         "latency_ms_p95": init_buffer_s * 1000.0,
         "forward_bytes": total_bytes,
+        "actual_sent_mbps": round(actual_sent_mbps, 4),
+        "bandwidth_utilization": (
+            round(actual_sent_mbps / trace_mean_mbps, 4)
+            if (trace_mean_mbps and trace_mean_mbps > 0) else None
+        ),
+        "displayed_stage_histogram": hist_frac,
         "upgraded_segments": sum(1 for o in outcomes if o.upgraded),
     }

@@ -738,7 +738,7 @@ def main() -> int:
     parser.add_argument(
         "--pht-weights",
         type=Path,
-        default=Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", "weights/pht_tok")),
+        default=Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", "artifacts/weights/PHT-Tok")),
     )
     parser.add_argument("--prepared", type=Path, default=Path("artifacts/data/calibration/car-turn"))
     parser.add_argument("--val-root", type=Path, default=Path("artifacts/data/validation"))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -40,14 +41,48 @@ class PHTTokBackend(PredictiveRuntime):
         directory = weight_directory(checkpoint, config.CHECKPOINT_FILENAMES[self.mode_name])
         self.reset_interval = config.RESET_INTERVAL
         self.skip = config.SKIP_THRESHOLD
-        self.endpoint = api.PHTTok(
-            backend=self.mode_name,
-            checkpoint=directory,
-            device=str(self.device),
-            precision=self.precision,
-            layers=capabilities.layers,
-            reference_layers=capabilities.reference_stage,
-        )
+        manifest_path = directory / "manifest.json"
+        orig_load_manifest = None
+        if manifest_path.is_file():
+            local_manifest = json.loads(manifest_path.read_bytes())
+            if local_manifest.get("sealed") is False:
+                header = local_manifest.get("schema_version"), local_manifest.get("method")
+                files_map = local_manifest.get("files")
+                if header != (1, "PHT-Tok") or not isinstance(files_map, dict):
+                    raise ValueError(f"invalid PHT-Tok custom manifest: {manifest_path}")
+                for role in ("image", self.mode_name):
+                    config._validate_entry(
+                        files_map.get(role, {}),
+                        role,
+                        config.CHECKPOINT_FILENAMES[role],
+                        digest_required=True,
+                    )
+                orig_load_manifest = config.load_manifest
+                config.load_manifest = lambda: local_manifest
+        drec_spec_path = directory / "drec_spec_v1.json"
+        drec_spec_mod = None
+        orig_load_drec_spec = None
+        if self.precision == "drec" and drec_spec_path.is_file():
+            drec_spec_mod = upstream_import("pht_tok.drec.spec")
+            orig_load_drec_spec = drec_spec_mod.load_drec_spec
+            local_drec_spec = orig_load_drec_spec(drec_spec_path)
+            drec_spec_mod.load_drec_spec = (
+                lambda path=None, _s=local_drec_spec, _orig=orig_load_drec_spec: _s if path is None else _orig(path)
+            )
+        try:
+            self.endpoint = api.PHTTok(
+                backend=self.mode_name,
+                checkpoint=directory,
+                device=str(self.device),
+                precision=self.precision,
+                layers=capabilities.layers,
+                reference_layers=capabilities.reference_stage,
+            )
+        finally:
+            if orig_load_manifest is not None:
+                config.load_manifest = orig_load_manifest
+            if drec_spec_mod is not None and orig_load_drec_spec is not None:
+                drec_spec_mod.load_drec_spec = orig_load_drec_spec
         self.mode = self.endpoint.mode
         self.weights = self.endpoint.weights
         self.hashes = self.endpoint.weight_hashes

@@ -16,7 +16,7 @@ A6000_IP = os.environ.get("ATS_REMOTE_HOST", "192.168.66.205")
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"]
 H100_PY = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
 H100_EXT = os.environ.get("ATS_EXTENSION_DIR", str(ROOT / "third_party/CP-AdapTok-pht-tok/.build/pht-tok/dual/site"))
-H100_WEIGHTS = os.environ.get("ATS_PHT_TOK_WEIGHTS", str(ROOT / "weights/pht_tok"))
+H100_WEIGHTS = os.environ.get("ATS_PHT_TOK_WEIGHTS", str(ROOT / "artifacts/weights/PHT-Tok"))
 
 A6000_ROOT = os.environ.get("ATS_REMOTE_ROOT", "")
 A6000_PY = os.environ.get("ATS_REMOTE_PYTHON", "python3")

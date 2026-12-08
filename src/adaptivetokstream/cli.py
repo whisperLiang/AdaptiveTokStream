@@ -89,6 +89,8 @@ def _stream_arguments(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--delay-ms", type=int)
     cmd.add_argument("--fixed-stage", type=int)
     cmd.add_argument("--gop-frames", type=int)
+    cmd.add_argument("--buffer-max-s", type=float)
+    cmd.add_argument("--vod-safe-buffer-s", type=float)
     cmd.add_argument("--prior", type=Path)
     cmd.add_argument("--rd", type=Path)
     cmd.add_argument("--save-video", action="store_true")
@@ -102,7 +104,10 @@ def configuration(args):
     network = _overrides(args, "bandwidth_mbps", "rtt_ms", "initial_estimate_mbps")
     if getattr(args, "trace", None) is not None:
         network["trace_path"] = args.trace.resolve()
-    stream = _overrides(args, "mode", "policy", "delay_ms", "fixed_stage", "qp", "gop_frames")
+    stream = _overrides(
+        args, "mode", "policy", "delay_ms", "fixed_stage", "qp",
+        "gop_frames", "buffer_max_s", "vod_safe_buffer_s",
+    )
     return set_config(cfg, codec=codec, network=network, streaming=stream, seed=args.seed)
 
 
@@ -153,7 +158,6 @@ def _run_codec(args, cfg, cmd):
 
     _seed(cfg.seed)
     backend = build_backend(cfg.codec)
-    qp = cfg.streaming.qp if cfg.streaming.qp is not None else backend.capabilities.default_qp
     if cmd == "experiments":
         from benchmarks.experiments import verify_source_metadata
 
@@ -161,24 +165,42 @@ def _run_codec(args, cfg, cmd):
 
         verify_source_metadata(read_prepared_metadata(args.prepared), args.cohort)
     video = read_prepared(args.prepared) if getattr(args, "prepared", None) else None
-    return _codec_action(cmd, args, cfg, backend, qp, video)
+    return _codec_action(cmd, args, cfg, backend, video)
 
 
-def _codec_action(cmd, args, cfg, backend, qp, video):
-    from .asset import VideoAsset, encode_video
+def _codec_action(cmd, args, cfg, backend, video):
+    from .asset import encode_video, encode_video_ladder, load_vod_asset
 
     if cmd == "encode-video":
-        return encode_video(video, backend, args.output, qp=qp, gop_frames=cfg.streaming.gop_frames,
-                            effective=cfg.to_dict()["codec"]).metadata
+        if cfg.streaming.qp is None and backend.capabilities.supports_qp:
+            gop = (
+                args.gop_frames if getattr(args, "gop_frames", None) is not None
+                else (65 if cfg.streaming.gop_frames == 129 else cfg.streaming.gop_frames)
+            )
+            return encode_video_ladder(
+                video, backend, args.output, gop_frames=gop, effective=cfg.to_dict()["codec"],
+            ).metadata
+        return encode_video(
+            video, backend, args.output, qp=cfg.streaming.qp, gop_frames=cfg.streaming.gop_frames,
+            effective=cfg.to_dict()["codec"],
+        ).metadata
     if cmd == "profile-codec":
-        from .profiling import profile_codec
+        from .profiling import profile_codec, profile_codec_ladder
 
-        return profile_codec(VideoAsset.load(args.asset), video, backend, args.output,
+        asset, ladder = load_vod_asset(args.asset)
+        if ladder is not None:
+            return profile_codec_ladder(
+                ladder, video, backend, args.output,
+                device=cfg.codec.device, perceptual=not args.psnr_only,
+            )
+        assert asset is not None
+        return profile_codec(asset, video, backend, args.output,
                              device=cfg.codec.device, perceptual=not args.psnr_only)
     if cmd == "benchmark":
         from .profiling import benchmark
 
-        return benchmark(video, backend, qp, args.output, repeats=args.repeats,
+        bench_qp = cfg.streaming.qp if cfg.streaming.qp is not None else backend.capabilities.default_qp
+        return benchmark(video, backend, bench_qp, args.output, repeats=args.repeats,
                          incremental=args.incremental)
     if cmd == "simulate":
         from .simulator import simulate

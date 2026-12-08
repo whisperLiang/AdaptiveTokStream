@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import asdict, dataclass
 from time import perf_counter_ns
+from typing import TYPE_CHECKING
 
 from .backends.contracts import EncodedUnit
 from .config import Config
@@ -31,6 +33,9 @@ from .protocol import (
 )
 from .scheduler import AdaptiveScheduler, SendState, UnitView
 from .transport import frame_message
+
+if TYPE_CHECKING:
+    from .asset import VideoAssetLadder
 
 STEP_QUANTUM = 16_384
 
@@ -98,11 +103,83 @@ class StreamSender:
         self.suspended_until_intra = False
         self.ledger = ByteLedger()
         self.events: list[dict] = []
-        self.prefix_calls = self.prefix_ns = self.qp_calls = self.qp_ns = 0
+        self.prefix_calls = self.prefix_ns = self.qp_calls = self.qp_ns = self.status_updates = 0
+        self._next_vod_gop = 0
+        self._pending_vod_units: deque[EncodedUnit] = deque()
+        self._last_vod_qp: int | None = None
+
+    def _unstarted_count(self) -> int:
+        return sum(p.queued_offset == 0 and not p.abandoned for p in self.pending.values())
 
     @property
     def may_offer(self) -> bool:
-        return len(self.pending) < self.config.streaming.max_units
+        limit = self.config.streaming.effective_max_units(
+            float(self.hello.fps), self.hello.capabilities.frames_per_unit,
+        )
+        if self.hello.capabilities.max_active_decode_sessions == 1:
+            return len(self.pending) < limit and self._unstarted_count() < 2
+        return len(self.pending) < limit
+
+    def offer_vod_ladder(
+        self,
+        ladder: VideoAssetLadder,
+        now: float,
+        available: float,
+        *,
+        require_status: bool = False,
+    ) -> None:
+        if self.exhausted or (require_status and not self.status_updates):
+            return
+        while self.may_offer:
+            if not self._pending_vod_units:
+                if self._next_vod_gop >= ladder.num_gops:
+                    self.exhausted = True
+                    break
+                if self._unstarted_count() > 0:
+                    break
+                g_idx = self._next_vod_gop
+                st = self.state(now, available)
+                eff_gp = (
+                    st.goodput if (g_idx == 0 or st.harmonic_goodput <= 0)
+                    else min(st.goodput, st.harmonic_goodput)
+                )
+                pending_ref = sum(
+                    max(
+                        0,
+                        p.unit.descriptor.end_offset(
+                            1 if p.unit.descriptor.is_intra
+                            else max(1, p.unit.descriptor.reference_stage)
+                        ) - p.queued_offset,
+                    )
+                    for p in self.pending.values()
+                    if not p.abandoned
+                )
+                link_free = max(now, available) + pending_ref / max(1e3, eff_gp)
+                first_f = ladder.gop_first_frame(g_idx)
+                buf_s = max(0.0, self.deadline(first_f) - link_free)
+                began = perf_counter_ns()
+                qp = self.scheduler.choose_vod_gop_qp(
+                    ladder.gop_stats(g_idx), st,
+                    buffer_s=buf_s, initial=(g_idx == 0), last_qp=self._last_vod_qp,
+                    fixed_qp=self.config.streaming.qp,
+                )
+                self.qp_calls += 1
+                self.qp_ns += perf_counter_ns() - began
+                self._last_vod_qp = qp
+                self.events.append({
+                    "kind": "VOD_GOP_QP_SELECTED",
+                    "time": now,
+                    "gop": g_idx,
+                    "first_frame": first_f,
+                    "qp": qp,
+                    "buffer_s": round(buf_s, 3),
+                    "goodput_mbps": round(eff_gp * 8 / 1e6, 3),
+                })
+                self._pending_vod_units.extend(ladder.gop_units(g_idx, qp))
+                self._next_vod_gop += 1
+                if not self._pending_vod_units:
+                    continue
+            self.offer(self._pending_vod_units.popleft())
 
     def offer(self, unit: EncodedUnit) -> None:
         d = unit.descriptor
@@ -121,8 +198,14 @@ class StreamSender:
         backlog = sum(p.decoded_stage < p.unit.stage_for_bytes(p.acked_offset)
                       for p in self.pending.values() if not p.abandoned)
         decoder_available = now + backlog * self.decoder_ms / 1000
+        recent = self.goodput.recent[-5:]
+        harmonic = (
+            len(recent) / sum(1.0 / max(1.0, x) for x in recent)
+            if recent else self.goodput.estimate
+        )
         return SendState(now, available, decoder_available, self.goodput.estimate, one_way,
-                         unconfirmed, self.config.streaming.max_bytes, self.decoder_ms)
+                         unconfirmed, self.config.streaming.max_bytes, self.decoder_ms,
+                         harmonic_goodput=harmonic)
 
     def deadline(self, frame: int) -> float:
         return (self.hello.pts_us[frame] - self.hello.pts_us[0]) / 1e6 + (
@@ -151,11 +234,19 @@ class StreamSender:
             self.hello_sent = True
             return write_hello(self.hello)
         next_unit = self._next_unannounced()
-        if next_unit is not None and self._has_room(next_unit):
+        single_session = self.hello.capabilities.max_active_decode_sessions == 1
+        unstarted_announced = single_session and any(
+            p.announced and not p.abandoned and p.queued_offset == 0
+            for p in self.pending.values()
+        )
+        if next_unit is not None and not unstarted_announced and self._has_room(next_unit):
             next_unit.announced = True
             return write_unit(next_unit.unit.descriptor)
         if decision := self._choose_prefix(now, available):
             return self._data(decision, now)
+        if next_unit is not None and self._has_room(next_unit):
+            next_unit.announced = True
+            return write_unit(next_unit.unit.descriptor)
         if self.exhausted and next_unit is None:
             self.eos = True
             return frame_message(EOS, b"")
@@ -172,7 +263,21 @@ class StreamSender:
         return next((p for p in self.pending.values() if not p.announced and not p.abandoned), None)
 
     def _views(self) -> tuple[UnitView, ...]:
-        return tuple(self._view(p) for p in self.pending.values() if p.announced and not p.abandoned)
+        views = []
+        for p in self.pending.values():
+            if not p.announced or p.abandoned:
+                continue
+            d = p.unit.descriptor
+            already_played = d.frame_ids[-1] < self.playback_frame
+            ref_pending = (
+                d.reference_stage > 0
+                and not p.reference_committed
+                and d.stage_for_bytes(p.queued_offset) < d.reference_stage
+            )
+            if already_played and not ref_pending:
+                continue
+            views.append(self._view(p))
+        return tuple(views)
 
     def _has_room(self, next_unit: Pending) -> bool:
         reserved = sum(p.unit.descriptor.full_size for p in self.pending.values() if p.announced)
@@ -263,11 +368,14 @@ class StreamSender:
         status = read_status(body)
         if not self.playback_frame <= status.playback_frame <= len(self.hello.pts_us):
             raise ValueError("invalid receiver playback watermark")
+        self.status_updates += 1
         self.playback_frame = status.playback_frame
         self.retired_through = max(self.retired_through, status.retired_through)
         self.stall = status.stall_us / 1e6
         self.decoder_ms = status.decode_us / 1000
         if status.goodput_bytes_per_second > 0:
+            if not self.goodput.recent:
+                self.goodput.estimate = status.goodput_bytes_per_second
             self.goodput.observe(status.goodput_bytes_per_second, 1)
 
     def _prune(self) -> None:
@@ -287,6 +395,7 @@ class FeedbackState:
         self.bytes_since_status = 0
         self.service_seconds = 0.0
         self.decode_ms = 0.0
+        self._handshake_reported = False
 
     def observe(self, wire_bytes: int, service_seconds: float = 0.0) -> None:
         self.bytes_since_status += wire_bytes
@@ -301,10 +410,12 @@ class FeedbackState:
         if play.recovery is not None:
             messages.append(write_recover(play.recovery))
             play.recovery = None
-        due = final or (self.pending(play) and now >= self.last_status + self.interval - 1e-9)
+        handshake_due = self.measured_link and not self._handshake_reported and self.bytes_since_status > 0
+        due = final or handshake_due or (self.pending(play) and now >= self.last_status + self.interval - 1e-9)
         if (due or play.urgent_ack) and (ack := play.acknowledgements()):
             messages.append(write_ack(ack))
         if due:
+            self._handshake_reported = True
             messages.append(self._status(play, now))
         return messages
 

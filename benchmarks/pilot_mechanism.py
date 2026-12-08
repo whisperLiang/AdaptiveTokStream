@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.asset import encode_video
+from adaptivetokstream.asset import encode_video, encode_video_ladder
 from adaptivetokstream.backends.registry import BackendConfig, build_backend
 from adaptivetokstream.cli import _seed
 from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
@@ -85,8 +85,9 @@ def _run_condition(
     trace_path: Path,
     prior_path: Path,
     asset: Any,
-    encoder: Any,
-    decoder: Any,
+    asset_ladder: Any = None,
+    encoder: Any = None,
+    decoder: Any = None,
     mode: str,
     delay_ms: int,
     out_dir: Path,
@@ -96,17 +97,20 @@ def _run_condition(
         network=replace(cfg.network, trace_path=trace_path),
         streaming=replace(cfg.streaming, mode=mode, policy=policy, delay_ms=delay_ms),
     ).validate()
-    hello = make_hello(opts, backend, asset, source)
+    hello = make_hello(opts, backend, asset, source, asset_ladder=asset_ladder)
     trace = configured_trace(opts)
-    sched = scheduler_for(opts, prior_path, None, hello=hello,
-                          asset_key=asset.metadata["cache_key"] if asset is not None else None)
+    asset_key = (
+        asset.metadata["cache_key"] if asset is not None
+        else (asset_ladder.cache_key if asset_ladder is not None else None)
+    )
+    sched = scheduler_for(opts, prior_path, None, hello=hello, asset_key=asset_key)
     rendered: list[np.ndarray] = []
 
     def _sink(pixels: np.ndarray, _pts_us: int) -> None:
         rendered.append(pixels.transpose(2, 0, 1).copy())
 
     report = Simulation(opts, hello, backend, sched, trace, asset, source, _sink,
-                        encoder=encoder, decoder=decoder).run()
+                        encoder=encoder, decoder=decoder, asset_ladder=asset_ladder).run()
     records = _score_timeline(source, rendered, metrics)
     display = report["playback"]
     for row, event in zip(records, display, strict=True):
@@ -169,22 +173,36 @@ def main() -> int:
     for item in (panel["formal_20_traces"][0], panel["formal_20_traces"][10]):
         trace_paths.append(Path(item["path"]))
 
-    policies = (
-        ["full_only", "atomic_stage", "no_deadline", "prefix_only"]
-        if not backend.capabilities.supports_qp
-        else ["full_only", "atomic_stage", "no_deadline", "joint", "deadline_mpc"]
-    )
+    if args.mode == "vod":
+        policies = (
+            ["full_only", "atomic_stage", "no_deadline", "prefix_only", "vod_waterfill"]
+            if not backend.capabilities.supports_qp
+            else ["full_only", "atomic_stage", "no_deadline", "joint", "deadline_mpc", "vod_waterfill"]
+        )
+    else:
+        policies = (
+            ["full_only", "atomic_stage", "no_deadline", "prefix_only"]
+            if not backend.capabilities.supports_qp
+            else ["full_only", "atomic_stage", "no_deadline", "joint", "deadline_mpc"]
+        )
     cfg = Config(
         codec=codec_cfg,
         network=NetworkConfig(rtt_ms=40.0, initial_estimate_mbps=3.0),
         streaming=StreamingConfig(mode=args.mode, delay_ms=args.delay_ms, shared_gpu=False),
         seed=272026,
     )
-    asset = (
-        encode_video(source, backend, args.output / "pilot_asset", qp=backend.capabilities.default_qp,
-                     gop_frames=129, effective={"backend": args.backend, "variant": args.variant})
-        if args.mode == "vod" else None
-    )
+    asset = None
+    asset_ladder = None
+    if args.mode == "vod":
+        eff = {"backend": args.backend, "variant": args.variant}
+        if backend.capabilities.supports_qp:
+            asset_ladder = encode_video_ladder(
+                source, backend, args.output / "pilot_asset_ladder", gop_frames=65, effective=eff,
+            )
+        else:
+            asset = encode_video(
+                source, backend, args.output / "pilot_asset", qp=None, gop_frames=129, effective=eff,
+            )
     encoder = None if args.mode == "vod" else backend.create_encoder()
     decoder = backend.create_decoder(isolated=args.mode == "live" and backend.capabilities.isolate_native_peers)
     if encoder is not None:
@@ -197,7 +215,7 @@ def main() -> int:
                 row = _run_condition(
                     cfg, backend, source, metrics, qoe_cal,
                     policy=policy, trace_path=trace_path, prior_path=prior_path,
-                    asset=asset, encoder=encoder, decoder=decoder,
+                    asset=asset, asset_ladder=asset_ladder, encoder=encoder, decoder=decoder,
                     mode=args.mode, delay_ms=args.delay_ms,
                     out_dir=args.output / "runs" / trace_path.stem / policy,
                 )

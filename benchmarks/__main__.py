@@ -11,7 +11,7 @@ SUITES = {
     "paper-panel": "benchmarks.freeze_paper_panel",
     "pilot-mechanism": "benchmarks.pilot_mechanism",
     "paper-eval": "benchmarks.run_paper_eval",
-    "swift-b5": "benchmarks.baselines.swift_codec",
+    "diagnostics": "benchmarks.run_diagnostics",
     "responsiveness": "benchmarks.responsiveness",
     "matrix": "benchmarks.run_matrix",
     "frozen-pairs": "benchmarks.run_frozen_pairs",

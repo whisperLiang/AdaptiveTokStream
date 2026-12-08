@@ -132,12 +132,14 @@ class Matrix:
     def socket(self, case):
         source = self.args.sources / "validation" / "blackswan"
         vod = self._vod_asset(case, source)
+        caps = self._caps(case)
         for mode in ("vod", "live"):
             out = self.args.artifacts / "socket" / case / mode
             if not (out / "socket.json").exists():
                 opts = {"asset": vod} if mode == "vod" else {"prepared": source}
+                pol = "vod_waterfill" if (mode == "vod" and caps.supports_qp) else "fixed"
                 self.call(case, "socket-demo", out, **opts, mode=mode, delay_ms=2000,
-                          policy="fixed", timeout=180, bandwidth_mbps=20)
+                          policy=pol, timeout=180, bandwidth_mbps=20)
             self._readback_result(case, source, out, mode, kind="socket")
 
     def _caps(self, case):
@@ -147,8 +149,12 @@ class Matrix:
 
     def _vod_asset(self, case, source):
         caps = self._caps(case)
-        label = f"qp{caps.default_qp}" if caps.default_qp is not None else "native_budget"
-        asset = self.args.artifacts / "historical" / case / source.name / label / "asset"
+        if caps.supports_qp:
+            asset = self.args.artifacts / "assets" / case / f"{source.name}_multi_qp"
+            if not (asset / "ladder.json").exists():
+                self.call(case, "encode-video", asset, prepared=source)
+            return asset
+        asset = self.args.artifacts / "historical" / case / source.name / "native_budget" / "asset"
         if not (asset / "asset.json").exists():
             asset = self.args.artifacts / "assets" / case / source.name
             if not (asset / "asset.json").exists():

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import os
 from pathlib import Path
 
 from .contracts import CodecCapabilities, ProgressiveBackend, require_int
@@ -106,14 +107,24 @@ def capabilities(config: BackendConfig) -> CodecCapabilities:
     return spec_for(config).capabilities(config)
 
 
+def _default_checkpoint(family: str) -> Path | None:
+    from .upstream import ROOT
+
+    if family == "sf_adaptok":
+        override = os.environ.get("ATS_SF_ADAPTOK_WEIGHTS")
+        return Path(override) if override else ROOT / "artifacts/weights/SF-AdapTok"
+    if family == "pht_tok":
+        override = os.environ.get("ATS_PHT_TOK_WEIGHTS")
+        return Path(override) if override else ROOT / "artifacts/weights/PHT-Tok"
+    return None
+
+
 def build_backend(config: BackendConfig) -> ProgressiveBackend:
     spec = spec_for(config)
     caps = spec.capabilities(config)
     checkpoint = config.checkpoint
-    if checkpoint is None and spec.family == "pht_tok":
-        from .upstream import checkout
-
-        checkpoint = checkout("pht_tok") / "weights/pht_tok"
+    if checkpoint is None:
+        checkpoint = _default_checkpoint(spec.family)
     if checkpoint is None:
         raise ValueError(f"supply --checkpoint for {config.backend}")
     factories: dict[str, Callable[..., ProgressiveBackend]] = {

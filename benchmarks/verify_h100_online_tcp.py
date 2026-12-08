@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PY_NATIVE = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
 EXT_SITE = os.environ.get("ATS_EXTENSION_DIR", str(ROOT / "third_party/CP-AdapTok-pht-tok/.build/pht-tok/dual/site"))
 OFFICIAL_CKPT = Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", str(ROOT / "artifacts/weights/official")))
-PHT_WEIGHTS = Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", ROOT / "weights/pht_tok"))
+PHT_WEIGHTS = Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", ROOT / "artifacts/weights/PHT-Tok"))
 PREPARED = ROOT / "artifacts/data/long/soapbox"
 
 

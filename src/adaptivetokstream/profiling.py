@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from .asset import VideoAsset, cache_key
+from .asset import VideoAsset, VideoAssetLadder, cache_key
 from .backends.contracts import ProgressiveBackend
 from .buffer import ProgressiveReceiver
 from .media import FrameAssembler, PreparedVideo, write_json
@@ -36,7 +36,8 @@ def latency_summary(values: list[float]) -> dict[str, float]:
 
 
 def profile_codec(asset: VideoAsset, video: PreparedVideo, backend: ProgressiveBackend,
-                  output: Path, *, device: str, perceptual: bool = True) -> dict[str, Any]:
+                  output: Path, *, device: str, perceptual: bool = True,
+                  metrics: QualityMetrics | None = None) -> dict[str, Any]:
     if asset.hello.codec != backend.identity or asset.hello.pts_us != video.pts_us:
         raise ValueError("source/decoder does not match the VOD asset identity")
     if asset.metadata["effective_config"]["source_sha256"] != video.metadata["frames_sha256"]:
@@ -50,9 +51,9 @@ def profile_codec(asset: VideoAsset, video: PreparedVideo, backend: ProgressiveB
             raise ValueError("output contains a profile with a different method or source")
         return cached
     began = time.perf_counter()
-    metrics = QualityMetrics(device, perceptual)
+    active_metrics = metrics if metrics is not None else QualityMetrics(device, perceptual, batch_size=8)
     receiver = ProgressiveReceiver(backend.create_decoder(), backend.identity, backend.capabilities)
-    costs, records, frames = _profile_units(asset, video, metrics, receiver)
+    costs, records, frames = _profile_units(asset, video, active_metrics, receiver)
     receiver.close()
     result = {"codec": asdict(backend.identity), "source_sha256": video.metadata["frames_sha256"],
               "cache_key": key, "asset_key": asset.metadata["cache_key"], "rows": records,
@@ -68,24 +69,130 @@ def profile_codec(asset: VideoAsset, video: PreparedVideo, backend: ProgressiveB
     return result
 
 
+def profile_codec_ladder(
+    ladder: VideoAssetLadder,
+    video: PreparedVideo,
+    backend: ProgressiveBackend,
+    output: Path,
+    *,
+    device: str,
+    perceptual: bool = True,
+    metrics: QualityMetrics | None = None,
+) -> dict[str, Any]:
+    if ladder.hello.codec != backend.identity or ladder.hello.pts_us != video.pts_us:
+        raise ValueError("source/decoder does not match the VOD ladder identity")
+    key = cache_key({"asset": ladder.cache_key, "device": device,
+                     "perceptual": perceptual, "profile": 1})
+    manifest = output / "rd.json"
+    if manifest.is_file():
+        cached = json.loads(manifest.read_bytes())
+        if cached["cache_key"] != key:
+            raise ValueError("output contains a profile with a different method or source")
+        return cached
+    began = time.perf_counter()
+    active_metrics = (
+        metrics if metrics is not None else QualityMetrics(device, perceptual, batch_size=8)
+    )
+    all_rows: list[dict[str, Any]] = []
+    curve_rows: list[dict[str, Any]] = []
+    for qp, asset in ladder.assets.items():
+        sub = profile_codec(
+            asset, video, backend, output / f"qp{qp}",
+            device=device, perceptual=perceptual, metrics=active_metrics,
+        )
+        all_rows.extend(sub["rows"])
+        for pt in summarize_rd(sub["rows"], asset):
+            curve_rows.append({"qp": qp, **pt})
+    output.mkdir(parents=True, exist_ok=True)
+    write_csv(output / "curve.csv", curve_rows)
+    result: dict[str, Any] = {
+        "codec": asdict(backend.identity),
+        "source_sha256": video.metadata["frames_sha256"],
+        "cache_key": key,
+        "asset_key": ladder.cache_key,
+        "qps": list(ladder.qps),
+        "rows": all_rows,
+        "precompute_ms": (time.perf_counter() - began) * 1000,
+        "asset_storage_bytes": ladder.storage_bytes,
+        "profile_storage_bytes": (output / "curve.csv").stat().st_size,
+    }
+    write_json(manifest, result)
+    return result
+
+
 def _profile_units(asset, video, metrics, receiver):
     records: list[dict] = []
     frames: list[dict] = []
     costs: list[dict] = []
+    # Warm up CUDA kernels/graphs across all stages on unit 0 before timing.
+    first_unit = next(iter(asset), None)
+    if first_unit is not None:
+        _decode_prefixes(first_unit, receiver)
+        receiver.reset()
+    target_batch = max(1, int(getattr(metrics, "batch_size", 8)))
+    pending: list[tuple[Any, Any, list[Any], Any]] = []
+    pending_frames = 0
+
+    def flush_pending() -> None:
+        nonlocal pending_frames
+        if not pending:
+            return
+        if len(pending) == 1:
+            _, _, decs0, src0 = pending[0]
+            all_quals = [metrics.compare_prefixes(src0, [r.frames for r in decs0])]
+        else:
+            torch_mod = getattr(metrics, "torch", None)
+            cat_src = np.concatenate([item[3] for item in pending], axis=0)
+            n_stages = len(pending[0][2])
+            cat_recons = []
+            for s in range(n_stages):
+                parts = [item[2][s].frames for item in pending]
+                if isinstance(parts[0], np.ndarray) or torch_mod is None:
+                    cat_recons.append(np.concatenate(parts, axis=0))
+                else:
+                    cat_recons.append(torch_mod.cat(parts, dim=0))
+            cat_quals = metrics.compare_prefixes(cat_src, cat_recons)
+            all_quals = []
+            offset = 0
+            for _, _, _, src_i in pending:
+                nf = len(src_i)
+                all_quals.append([sq[offset : offset + nf] for sq in cat_quals])
+                offset += nf
+
+        incremental = receiver.capabilities.incremental_entropy_decode
+        for (d, index, decodes, _), qualities in zip(pending, all_quals, strict=True):
+            cum_entropy_ms = 0.0
+            for result, quality in zip(decodes, qualities, strict=True):
+                stage = result.stage
+                if incremental:
+                    cum_entropy_ms += float(result.cost.entropy_ms or 0.0)
+                    # Single-shot decode to stage k pays cumulative entropy parse + one reconstruction.
+                    decode_ms = (
+                        cum_entropy_ms
+                        + float(result.cost.reconstruction_ms or 0.0)
+                        + float(result.cost.stitching_ms or 0.0)
+                        + float(result.cost.ipc_ms or 0.0)
+                    )
+                else:
+                    decode_ms = result.cost.elapsed_ms
+                records.append(_rd_row(d, stage, decode_ms, quality, index.encode_ms))
+                costs.append({"unit_id": d.unit_id, "stage": stage, **asdict(result.cost)})
+                frames.extend({"unit_id": d.unit_id, "stage": stage, "frame_id": frame, **score}
+                              for frame, score in zip(d.frame_ids, quality, strict=True))
+        pending.clear()
+        pending_frames = 0
+
     for unit, index in zip(asset, asset.units, strict=True):
         d = unit.descriptor
         decodes = _decode_prefixes(unit, receiver)
         source = video.frames[d.frame_ids[0]:d.frame_ids[-1] + 1]
-        qualities = metrics.compare_prefixes(source, [r.frames for r in decodes])
-        decode_ms = 0.0
-        incremental = receiver.capabilities.incremental_entropy_decode
-        for result, quality in zip(decodes, qualities, strict=True):
-            stage = result.stage
-            decode_ms = (decode_ms + result.cost.elapsed_ms) if incremental else result.cost.elapsed_ms
-            records.append(_rd_row(d, stage, decode_ms, quality, index.encode_ms))
-            costs.append({"unit_id": d.unit_id, "stage": stage, **asdict(result.cost)})
-            frames.extend({"unit_id": d.unit_id, "stage": stage, "frame_id": frame, **score}
-                          for frame, score in zip(d.frame_ids, quality, strict=True))
+        if pending and (len(decodes) != len(pending[0][2]) or pending_frames + len(source) > target_batch):
+            flush_pending()
+        pending.append((d, index, decodes, source))
+        pending_frames += len(source)
+        if pending_frames >= target_batch:
+            flush_pending()
+    flush_pending()
     return costs, records, frames
 
 
