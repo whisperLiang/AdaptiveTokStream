@@ -9,6 +9,7 @@ to verify real layered decodability and compute exact reconstruction quality.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 import tempfile
@@ -194,10 +195,17 @@ def build_shvc_vod_ladder(
     *,
     qps: tuple[int, ...] = SHVC_DEFAULT_QPS,
     segment_frames: int = 32,
+    gop_frames: int | None = None,
+    workers: int = 1,
 ) -> list[SegmentManifest]:
     """Encode and cache an authentic HM-SHM SHVC multi-layer VOD ladder for Grad (B4)."""
     tag = "_".join(str(q) for q in qps)
-    manifest_path = output / f"shvc_qps{tag}_seg{segment_frames}_ladder.json"
+    if gop_frames is not None:
+        if segment_frames % gop_frames != 0:
+            raise ValueError(f"gop_frames={gop_frames} must divide segment_frames={segment_frames}")
+        manifest_path = output / f"shvc_qps{tag}_gop{gop_frames}_seg{segment_frames}_ladder.json"
+    else:
+        manifest_path = output / f"shvc_qps{tag}_seg{segment_frames}_ladder.json"
     if manifest_path.exists():
         data = json.loads(manifest_path.read_bytes())
         return [
@@ -210,23 +218,63 @@ def build_shvc_vod_ladder(
 
     fps = float(video.fps)
     segments: list[SegmentManifest] = []
-    for seg_idx, start in enumerate(range(0, len(video.frames), segment_frames)):
-        chunk = video.frames[start : start + segment_frames]
-        decoded_layers = encode_shvc_clip(chunk, fps, qps=qps)
-        reps: list[SegmentRep] = []
-        for lvl, (cum_bytes, recon) in enumerate(decoded_layers):
-            rows = metrics.frames(chunk, recon)
-            psnr = float(np.mean([r["psnr"] for r in rows]))
-            lpips = float(np.mean([r.get("lpips", 0.0) for r in rows]))
-            dists = float(np.mean([r.get("dists", 0.0) for r in rows]))
-            msssim = float(np.mean([r.get("ms_ssim", 0.0) for r in rows]))
-            reps.append(SegmentRep(
-                level=lvl, bytes=cum_bytes, psnr_db=psnr,
-                lpips=lpips, dists=dists, ms_ssim=msssim, utility=psnr,
+    if gop_frames is not None:
+        gop_starts = list(range(0, len(video.frames), gop_frames))
+        gop_chunks = [video.frames[s : s + gop_frames] for s in gop_starts]
+        with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
+            decoded_gops = list(pool.map(lambda ch: encode_shvc_clip(ch, fps, qps=qps), gop_chunks))
+        gop_stats: list[list[tuple[int, int, float, float, float, float]]] = []
+        for chunk, decoded_layers in zip(gop_chunks, decoded_gops):
+            n_ch = len(chunk)
+            per_lvl: list[tuple[int, int, float, float, float, float]] = []
+            for cum_bytes, recon in decoded_layers:
+                rows = metrics.frames(chunk, recon)
+                per_lvl.append((
+                    cum_bytes,
+                    n_ch,
+                    float(np.mean([r["psnr"] for r in rows])),
+                    float(np.mean([r.get("lpips", 0.0) for r in rows])),
+                    float(np.mean([r.get("dists", 0.0) for r in rows])),
+                    float(np.mean([r.get("ms_ssim", 0.0) for r in rows])),
+                ))
+            gop_stats.append(per_lvl)
+
+        gops_per_seg = segment_frames // gop_frames
+        for seg_idx, g0 in enumerate(range(0, len(gop_stats), gops_per_seg)):
+            seg_gops = gop_stats[g0 : g0 + gops_per_seg]
+            total_f = sum(g[0][1] for g in seg_gops)
+            reps: list[SegmentRep] = []
+            for lvl in range(len(qps)):
+                tot_bytes = sum(g[lvl][0] for g in seg_gops)
+                psnr = sum(g[lvl][2] * g[lvl][1] for g in seg_gops) / total_f
+                lpips = sum(g[lvl][3] * g[lvl][1] for g in seg_gops) / total_f
+                dists = sum(g[lvl][4] * g[lvl][1] for g in seg_gops) / total_f
+                msssim = sum(g[lvl][5] * g[lvl][1] for g in seg_gops) / total_f
+                reps.append(SegmentRep(
+                    level=lvl, bytes=tot_bytes, psnr_db=psnr,
+                    lpips=lpips, dists=dists, ms_ssim=msssim, utility=psnr,
+                ))
+            segments.append(SegmentManifest(
+                index=seg_idx, duration_s=total_f / fps, frames=total_f, reps=tuple(reps),
             ))
-        segments.append(SegmentManifest(
-            index=seg_idx, duration_s=len(chunk) / fps, frames=len(chunk), reps=tuple(reps),
-        ))
+    else:
+        for seg_idx, start in enumerate(range(0, len(video.frames), segment_frames)):
+            chunk = video.frames[start : start + segment_frames]
+            decoded_layers = encode_shvc_clip(chunk, fps, qps=qps)
+            reps = []
+            for lvl, (cum_bytes, recon) in enumerate(decoded_layers):
+                rows = metrics.frames(chunk, recon)
+                psnr = float(np.mean([r["psnr"] for r in rows]))
+                lpips = float(np.mean([r.get("lpips", 0.0) for r in rows]))
+                dists = float(np.mean([r.get("dists", 0.0) for r in rows]))
+                msssim = float(np.mean([r.get("ms_ssim", 0.0) for r in rows]))
+                reps.append(SegmentRep(
+                    level=lvl, bytes=cum_bytes, psnr_db=psnr,
+                    lpips=lpips, dists=dists, ms_ssim=msssim, utility=psnr,
+                ))
+            segments.append(SegmentManifest(
+                index=seg_idx, duration_s=len(chunk) / fps, frames=len(chunk), reps=tuple(reps),
+            ))
 
     output.mkdir(parents=True, exist_ok=True)
     write_json(manifest_path, {

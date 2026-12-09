@@ -47,7 +47,7 @@ external_baselines:
     paper_id: B5
     codec: swift_layered_convrnn
     mode: [vod]
-    strategy: swift_abr
+    strategy: swift_waterfill
     pretrained_codec_weights: absent_in_upstream_repo
     execution_gate: "Require Phase 3 Gate G3 PASS before training Swift 3-layer codec on Train."
   hevc_ll:

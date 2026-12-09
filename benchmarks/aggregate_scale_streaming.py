@@ -1,4 +1,4 @@
-"""Aggregate streaming QoE results across sealed vs scaled models and external baselines."""
+"""Aggregate streaming QoE results across best-performing models and external baselines."""
 
 from __future__ import annotations
 
@@ -139,30 +139,21 @@ def main() -> None:
         "uvg7_strat6_vod": {},
         "uvg7_live_d500": {},
         "paper_live_sla": {},
+        "swift_track_b_60s": {},
     }
     flat_rows: list[dict[str, Any]] = []
 
     # 1. ShakeNDry 20-trace VOD (N1_broadband, N2_mobile, N3_stress) with all external baselines
-    swift_path = args.paper_v2 / "swift_official_vod_shakendry_gop30.json"
-    swift_doc = json.loads(swift_path.read_bytes()) if swift_path.is_file() else {}
     for panel in ("N1_broadband", "N2_mobile", "N3_stress"):
         rows: list[dict[str, Any]] = []
         rows.extend(_load_csv_rows(args.paper_v2 / f"shvc_grad_{panel}/external_vod_summary.csv"))
-        rows.extend(_load_csv_rows(args.paper_v2 / f"sf_adaptok_vod_{panel}/summary.csv", "sf_v52_sealed", "vod_waterfill"))
-        rows.extend(_load_csv_rows(args.paper_v2 / f"pht_hts_vod_{panel}/summary.csv", "pht_hts_sealed", "vod_waterfill"))
-        for tag in ("pht_hts_protected", "pht_ld_protected"):
-            rows.extend(_load_csv_rows(
-                args.scale_dir / f"shakendry_{tag}_fixedqp_wm_{panel}/summary.csv",
-                f"{tag}_fixedqp_wm", "vod_waterfill",
-            ))
         for tag in ("sf_scale_7k", "pht_hts_protected", "pht_ld_protected"):
             rows.extend(_load_csv_rows(
                 args.scale_dir / f"shakendry_{tag}_v3_{panel}/summary.csv", tag, "vod_waterfill",
             ))
+        rows.extend(_load_csv_rows(args.scale_dir / f"swift_restored_track_a/shakendry_{panel}.csv"))
         if rows:
             grp = _summarize_group(rows, "swift_qoe_psnr")
-            if panel in swift_doc:
-                grp["methods"]["B5_swift_official_gop30"] = swift_doc[panel]
             doc["shakendry_20trace_vod"][panel] = grp
             for m, st in grp["methods"].items():
                 flat_rows.append({"suite": f"shakendry_vod_{panel}", "method": m, **st})
@@ -175,10 +166,9 @@ def main() -> None:
             r for r in _load_csv_rows(args.paper_v2 / f"uvg7_external_vod_{full_panel}/external_vod_summary.csv")
             if r["trace"] in allowed_traces
         ]
-        for tag in ("sf_v52_sealed", "pht_hts_sealed"):
-            rows.extend(_load_csv_rows(args.scale_dir / f"uvg7_{tag}_{spanel}/summary.csv", tag, "vod_waterfill"))
         for tag in ("sf_scale_7k", "pht_hts_protected", "pht_ld_protected"):
             rows.extend(_load_csv_rows(args.scale_dir / f"uvg7_{tag}_v3_{spanel}/summary.csv", tag, "vod_waterfill"))
+        rows.extend(_load_csv_rows(args.scale_dir / f"swift_restored_track_a/uvg7_{spanel}.csv"))
         if rows:
             grp = _summarize_group(rows, "swift_qoe_psnr")
             doc["uvg7_strat6_vod"][spanel] = grp
@@ -188,9 +178,7 @@ def main() -> None:
     # 3. UVG Live 500ms (3-video comparison)
     live_rows: list[dict[str, Any]] = []
     for tag, pol in (
-        ("sf_v52_sealed", "prefix_only"),
         ("sf_scale_7k", "prefix_only"),
-        ("pht_hts_sealed", "deadline_mpc"),
         ("pht_hts_protected", "deadline_mpc"),
     ):
         live_rows.extend(_load_csv_rows(args.scale_dir / f"live_d500_{tag}/summary.csv", tag, pol))
@@ -201,12 +189,10 @@ def main() -> None:
             flat_rows.append({"suite": "uvg7_live_d500", "method": m, **st})
 
     # 4. Paper Live SLA benchmark (150 / 250 / 500 ms across Beauty + ShakeNDry x 4 probes, unified QoE ruler)
-    shared_cal = json.loads((args.paper_v2 / "pht_hts_vod_N1_broadband/qoe_calibration.json").read_bytes())
+    shared_cal = json.loads((args.scale_dir / "cal_pht_hts_protected/qoe_calibration.json").read_bytes())
     for sla in (150, 250, 500):
         sla_key = f"d{sla}"
         s_rows: list[dict[str, Any]] = []
-        s_rows.extend(_load_live_unified_rows(args.paper_v2 / f"live_pht_hts_{sla_key}", "pht_hts_sealed", shared_cal, float(sla)))
-        s_rows.extend(_load_live_unified_rows(args.paper_v2 / f"live_pht_ld_{sla_key}", "pht_ld_sealed", shared_cal, float(sla)))
         s_rows.extend(_load_live_unified_rows(args.scale_dir / f"live_paper_pht_hts_protected_v3_{sla_key}", "pht_hts_protected", shared_cal, float(sla)))
         s_rows.extend(_load_live_unified_rows(args.scale_dir / f"live_paper_pht_ld_protected_v3_{sla_key}", "pht_ld_protected", shared_cal, float(sla)))
         if s_rows:
@@ -214,6 +200,13 @@ def main() -> None:
             doc["paper_live_sla"][sla_key] = grp
             for m, st in grp["methods"].items():
                 flat_rows.append({"suite": f"paper_live_{sla_key}", "method": m, **st})
+
+    track_b_path = ROOT / "artifacts/scale_eval/swift_track_b_summary.json"
+    if track_b_path.is_file():
+        track_b_doc = json.loads(track_b_path.read_bytes())
+        doc["swift_track_b_60s"] = track_b_doc
+        for m, st in track_b_doc.get("summary", {}).get("methods", {}).items():
+            flat_rows.append({"suite": "swift_track_b_60s", "method": m, **st})
 
     write_json(args.output, doc)
     write_csv(args.output.with_suffix(".csv"), flat_rows)

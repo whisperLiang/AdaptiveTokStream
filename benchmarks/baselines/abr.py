@@ -59,6 +59,12 @@ def _download(trace: BandwidthTrace, size_bytes: int, start_s: float, rtt_ms: fl
     return trace.finish(max(1, size_bytes), start_s) + rtt_ms / 1000.0
 
 
+def _harmonic_mean(samples: list[float]) -> float:
+    if not samples:
+        return 0.0
+    return len(samples) / sum(1.0 / max(1e-6, s) for s in samples)
+
+
 def _bola_params(segments: list[SegmentManifest], buffer_max_s: float, gamma_p: float = 5.0) -> tuple[float, float]:
     reps = segments[0].reps
     v_min = reps[0].utility
@@ -135,11 +141,24 @@ def _waterfill_enhance(
     total_bytes: int,
     rtt_ms: float,
     safe_buf: float,
+    next_idx: int,
+    tput_samples: list[float],
+    is_drain: bool = False,
 ) -> tuple[float, float, float, int]:
-    """Iteratively enhance buffered undisplayed segments by max marginal utility/byte."""
+    """Smoothness-aware layered waterfill upgrade with harmonic-mean protection."""
     active = [(idx, pt) for idx, pt in buffered if pt > now + 0.15]
-    while buffer_s >= safe_buf * 0.75 and active:
-        best_cand: tuple[float, int, float, int, int, Any] | None = None
+    n_tot = max(1, len(segments))
+    while active:
+        eff_bps = min(est_bps, _harmonic_mean(tput_samples[-5:])) if tput_samples else est_bps
+        next_base_dl = (
+            segments[next_idx].reps[0].bytes / max(1e3, eff_bps) + rtt_ms / 1000.0
+            if next_idx < len(segments) else 0.0
+        )
+        min_post_buf = 0.5 if is_drain else max(safe_buf, next_base_dl + 1.5)
+        if buffer_s < min_post_buf:
+            break
+
+        eligible: list[tuple[float, float, int, float, int, int, Any]] = []
         for b_idx, play_at in active:
             out = outcomes[b_idx]
             b_seg = segments[b_idx]
@@ -148,21 +167,38 @@ def _waterfill_enhance(
             cur_rep = b_seg.reps[out.level]
             nxt_rep = b_seg.reps[out.level + 1]
             xfer = max(1, nxt_rep.bytes - cur_rep.bytes)
-            dl_est = xfer / max(1e3, est_bps) + rtt_ms / 1000.0
-            if now + dl_est >= play_at - 0.15:
+            dl_est = xfer / max(1e3, eff_bps) + rtt_ms / 1000.0
+            if now + dl_est >= play_at - 0.15 or buffer_s - dl_est < min_post_buf:
                 continue
-            if buffer_s - dl_est < safe_buf * 0.75:
-                continue
-            gain = max(1e-6, nxt_rep.utility - cur_rep.utility)
-            score = gain / xfer
-            if best_cand is None or score > best_cand[0]:
-                best_cand = (score, b_idx, play_at, out.level + 1, xfer, nxt_rep)
-        if best_cand is None:
+            u_old, u_new = cur_rep.utility, nxt_rep.utility
+            d_smooth = 0.0
+            for nbr in (b_idx - 1, b_idx + 1):
+                if 0 <= nbr < len(outcomes):
+                    d_smooth += abs(u_new - outcomes[nbr].psnr_db) - abs(u_old - outcomes[nbr].psnr_db)
+            net_qoe = (u_new - u_old) / n_tot - d_smooth / max(1, n_tot - 1)
+            eligible.append((net_qoe, net_qoe / xfer, b_idx, play_at, out.level + 1, xfer, nxt_rep))
+
+        if not eligible:
             break
-        _, b_idx, play_at, target_lvl, xfer, target_rep = best_cand
+
+        positive = [c for c in eligible if c[0] > 1e-6]
+        if positive:
+            _, _, b_idx, play_at, target_lvl, xfer, target_rep = max(positive, key=lambda c: c[1])
+        else:
+            min_lvl = min(outcomes[c[2]].level for c in eligible)
+            plateau = [c for c in eligible if outcomes[c[2]].level == min_lvl]
+            plateau_dl = sum(c[5] for c in plateau) / max(1e3, eff_bps) + len(plateau) * (rtt_ms / 1000.0)
+            if plateau_dl > max(0.0, buffer_s - min_post_buf) * 1.15:
+                break
+            if not (next_idx < len(segments) or len(plateau) == len(eligible)):
+                break
+            _, _, b_idx, play_at, target_lvl, xfer, target_rep = min(plateau, key=lambda c: c[3])
+
         up_done = _download(trace, xfer, now, rtt_ms)
         up_s = max(1e-6, up_done - now)
-        est_bps = 0.5 * est_bps + 0.5 * (xfer / up_s)
+        sample_bps = xfer / up_s
+        tput_samples.append(sample_bps)
+        est_bps = 0.5 * est_bps + 0.5 * sample_bps
         buffer_s = max(0.0, buffer_s - up_s)
         now = up_done
         total_bytes += xfer
@@ -199,6 +235,7 @@ def simulate_vod_abr(
     total_stall = 0.0
     total_bytes = 0
     est_bps = 375_000.0  # 3 Mbps initial estimate
+    tput_samples: list[float] = []
     last_level = 0
     outcomes: list[SegmentOutcome] = []
     # Queue of buffered segments eligible for replacement (BOLA-FS) or layer enhancement (Grad/Waterfill)
@@ -213,12 +250,21 @@ def simulate_vod_abr(
             buffer_s = max(0.0, buffer_s - wait)
 
         safe_buf = max(4.0, 1.5 * seg.duration_s)
+        eff_bps = min(est_bps, _harmonic_mean(tput_samples[-5:])) if tput_samples else est_bps
         if strategy in ("bola", "bola_fs"):
             lvl = _bola_choose(seg, buffer_s, v_param, gamma_p)
         elif strategy in ("robust_mpc", "pensieve_mpc"):
             lvl = _mpc_choose(segments, i, buffer_s, est_bps, rtt_ms, last_level)
         elif strategy == "swift_waterfill":
             lvl = 0
+            if i > 0 and tput_samples and buffer_s >= safe_buf + 0.5 * seg.duration_s:
+                max_k = min(len(seg.reps) - 1, outcomes[i - 1].level + 1)
+                for k in range(1, max_k + 1):
+                    dl_est = seg.reps[k].bytes / max(1e3, eff_bps) + rtt_ms / 1000.0
+                    if dl_est <= 0.55 * seg.duration_s and buffer_s - dl_est >= safe_buf:
+                        lvl = k
+                    else:
+                        break
         else:  # grad: always fetch base layer first; enhance buffered segments when healthy
             lvl = 0 if buffer_s < 2.0 * seg.duration_s else min(
                 len(seg.reps) - 1, _bola_choose(seg, buffer_s, v_param, gamma_p),
@@ -227,7 +273,9 @@ def simulate_vod_abr(
         rep = seg.reps[lvl]
         done = _download(trace, rep.bytes, now, rtt_ms)
         dl_s = max(1e-6, done - now)
-        est_bps = 0.5 * est_bps + 0.5 * (rep.bytes / dl_s)
+        sample_bps = rep.bytes / dl_s
+        tput_samples.append(sample_bps)
+        est_bps = 0.5 * est_bps + 0.5 * sample_bps
         stall = max(0.0, dl_s - buffer_s) if i > 0 else max(0.0, dl_s - init_buffer_s)
         total_stall += stall
         buffer_s = max(0.0, buffer_s - dl_s) + seg.duration_s
@@ -248,6 +296,7 @@ def simulate_vod_abr(
                 segments, outcomes, buffered, trace,
                 now=now, buffer_s=buffer_s, est_bps=est_bps,
                 total_bytes=total_bytes, rtt_ms=rtt_ms, safe_buf=safe_buf,
+                next_idx=i + 1, tput_samples=tput_samples, is_drain=False,
             )
             buffered = [(idx, pt) for idx, pt in buffered if pt > now + 0.15]
         elif strategy in ("bola_fs", "grad") and buffer_s >= 3.0 * seg.duration_s:
@@ -287,6 +336,7 @@ def simulate_vod_abr(
             segments, outcomes, buffered, trace,
             now=now, buffer_s=buffer_s, est_bps=est_bps,
             total_bytes=total_bytes, rtt_ms=rtt_ms, safe_buf=0.5,
+            next_idx=len(segments), tput_samples=tput_samples, is_drain=True,
         )
 
     return _summarize_outcomes(

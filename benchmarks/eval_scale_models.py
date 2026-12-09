@@ -278,7 +278,7 @@ def _cmd_aggregate(args: argparse.Namespace) -> None:
         doc = json.loads(mc.read_bytes())
         models[doc["tag"]] = doc
 
-    agg: dict[str, Any] = {"models": {}, "comparisons": {}}
+    agg: dict[str, Any] = {"models": {}}
     flat_rows: list[dict[str, Any]] = []
     for tag, doc in models.items():
         pts = doc["points"]
@@ -290,26 +290,6 @@ def _cmd_aggregate(args: argparse.Namespace) -> None:
         for c, rows in agg["models"][tag]["cohorts"].items():
             for r in rows:
                 flat_rows.append({"tag": tag, "cohort": c, **r})
-
-    pairs = [
-        ("sf_scale_vs_v52", "sf_v52_sealed", "sf_scale_7k", [None]),
-        ("pht_hts_protected_vs_sealed", "pht_hts_sealed", "pht_hts_protected", [1, 2, 4, 6, 8]),
-        ("pht_ld_protected_vs_sealed", "pht_ld_sealed", "pht_ld_protected", [1, 2, 5, 6, 8]),
-    ]
-    for cname, ref_tag, test_tag, stages in pairs:
-        if ref_tag not in models or test_tag not in models:
-            continue
-        pts_ref = models[ref_tag]["points"]
-        pts_test = models[test_tag]["points"]
-        cohorts = sorted({p["cohort"] for p in pts_ref} & {p["cohort"] for p in pts_test})
-        agg["comparisons"][cname] = {}
-        for cohort in cohorts:
-            agg["comparisons"][cname][cohort] = {}
-            for stg in stages:
-                s_key = "all_stages" if stg is None else f"stage_{stg}"
-                agg["comparisons"][cname][cohort][s_key] = _pairwise_bdrate(
-                    pts_ref, pts_test, cohort, filter_stage=stg
-                )
 
     write_json(args.output, agg)
     write_csv(args.output.with_suffix(".csv"), flat_rows)
