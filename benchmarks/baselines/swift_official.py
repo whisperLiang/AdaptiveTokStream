@@ -56,6 +56,8 @@ def _import_from_dir(directory: Path, module_name: str, alias: str) -> Any:
     if dir_str not in sys.path:
         sys.path.insert(0, dir_str)
         inserted = True
+    prev_dont_write = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
     try:
         spec = importlib.util.spec_from_file_location(alias, directory / f"{module_name}.py")
         assert spec is not None and spec.loader is not None
@@ -64,6 +66,7 @@ def _import_from_dir(directory: Path, module_name: str, alias: str) -> Any:
         spec.loader.exec_module(mod)
         return mod
     finally:
+        sys.dont_write_bytecode = prev_dont_write
         for k in list(sys.modules):
             if k in ("modules", "functions") or k.startswith(("modules.", "functions.")):
                 sys.modules.pop(k, None)

@@ -1,6 +1,7 @@
 """Authentic HM-SHM SHVC multi-layer scalable encoder/decoder wrapper for Grad (B4).
 
-Uses the compiled HM-SHM reference binaries in ``third_party/swift/baselines/shvc/bin/``
+Uses the compiled HM-SHM reference binaries in ``artifacts/bin/shvc/`` (built via
+``scripts/build_shvc.sh``; falls back to ``third_party/swift/baselines/shvc/bin/``)
 (``TAppEncoderStatic`` / ``TAppDecoderStatic``) to produce true inter-layer predicted
 SNR-scalable SHVC bitstreams, splits Annex-B NAL units by ``nuh_layer_id`` to measure
 exact cumulative layer byte sizes, and decodes each layer subset via ``TAppDecoderStatic``
@@ -23,8 +24,18 @@ from adaptivetokstream.metrics import QualityMetrics
 from benchmarks.baselines.abr import SegmentManifest, SegmentRep
 
 SHVC_ROOT = Path("third_party/swift/baselines/shvc")
-SHVC_ENC = SHVC_ROOT / "bin/TAppEncoderStatic"
-SHVC_DEC = SHVC_ROOT / "bin/TAppDecoderStatic"
+SHVC_ARTIFACT_BIN = Path("artifacts/bin/shvc")
+
+
+def _resolve_shvc_bin(name: str) -> Path:
+    artifact_bin = SHVC_ARTIFACT_BIN / name
+    if artifact_bin.is_file():
+        return artifact_bin
+    return SHVC_ROOT / "bin" / name
+
+
+SHVC_ENC = _resolve_shvc_bin("TAppEncoderStatic")
+SHVC_DEC = _resolve_shvc_bin("TAppDecoderStatic")
 SHVC_BASE_CFG = SHVC_ROOT / "cfg/encoder_lowdelay_P_main.cfg"
 SHVC_DEFAULT_QPS = (38, 32, 26)
 
@@ -136,9 +147,12 @@ def encode_shvc_clip(
     qps: tuple[int, ...] = SHVC_DEFAULT_QPS,
 ) -> list[tuple[int, np.ndarray]]:
     """Encode a clip into a true multi-layer SHVC bitstream and decode each cumulative layer."""
-    if not SHVC_ENC.is_file() or not SHVC_DEC.is_file():
+    shvc_enc = _resolve_shvc_bin("TAppEncoderStatic")
+    shvc_dec = _resolve_shvc_bin("TAppDecoderStatic")
+    if not shvc_enc.is_file() or not shvc_dec.is_file():
         raise FileNotFoundError(
-            f"SHVC binaries not found at {SHVC_ENC}. Build third_party/swift/baselines/shvc first."
+            f"SHVC binaries not found at {SHVC_ARTIFACT_BIN} or {SHVC_ROOT / 'bin'}. "
+            "Run `bash scripts/build_shvc.sh` first."
         )
     t, _, h, w = frames_chw.shape
     with tempfile.TemporaryDirectory(prefix="ats-shvc-") as tmp_str:
@@ -150,7 +164,7 @@ def encode_shvc_clip(
         bitstream_path = tmp / "stream.bin"
 
         enc_cmd = [
-            str(SHVC_ENC),
+            str(shvc_enc),
             "-c", str(SHVC_BASE_CFG),
             "-c", str(layers_cfg),
             f"--FramesToBeEncoded={t}",
@@ -176,7 +190,7 @@ def encode_shvc_clip(
             sub_path.write_bytes(sub_bits)
             dec_out = tmp / f"dec_l{target_lyr}.yuv"
             dec_cmd = [
-                str(SHVC_DEC),
+                str(shvc_dec),
                 "-b", str(sub_path),
                 f"-o{target_lyr}", str(dec_out),
                 "-ls", str(target_lyr + 1),

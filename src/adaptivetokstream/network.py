@@ -5,6 +5,7 @@ import itertools
 import math
 import os
 import random
+import sys
 import tempfile
 from bisect import bisect_right
 from dataclasses import dataclass
@@ -43,7 +44,12 @@ class BandwidthTrace:
         if spec is None or spec.loader is None:
             raise FileNotFoundError(module_path)
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        prev_dont_write = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.dont_write_bytecode = prev_dont_write
         # The upstream loader only accepts directories. A temporary symlink selects
         # one original trace without copying or rewriting its samples/timestamps.
         with tempfile.TemporaryDirectory(prefix="adaptivetok-trace-") as folder:
