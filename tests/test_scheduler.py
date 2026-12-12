@@ -122,3 +122,45 @@ def test_atomic_stage_full_only_and_no_deadline_ablation_policies(prepared, fake
     # C6 (no_deadline): ignores deadline and picks max utility Stage 3 even when it misses 0.5s
     no_dl = AdaptiveScheduler(Policy.NO_DEADLINE, prior, prior, vod=False)
     assert no_dl.choose((view,), SendState(0, 0, 0, 5000, 0)).stage == 3
+
+
+def test_progressive_scheduler_skips_non_positive_utility_upgrades(prepared, fake_backend):
+    class Quality:
+        def estimate(self, unit, stage, *, content=False):
+            return QualityEstimate([0.0, 10.0, 28.0, 27.0][stage], 0.0)
+
+    prior = StagePriorEstimator()
+    base = profile(prepared, fake_backend)
+    view_at_s2 = replace(base, queued_offset=base.descriptor.end_offset(2), acked_offset=base.descriptor.end_offset(2))
+    state = SendState(0, 0, 0, 10_000, 0)
+    for pol in (Policy.JOINT, Policy.MPC, Policy.NO_DEADLINE):
+        sched = AdaptiveScheduler(pol, Quality(), prior, vod=False)
+        first = sched.choose((base,), state)
+        assert first is not None and first.stage == 2
+        assert sched.choose((view_at_s2,), state) is None
+
+
+def test_live_beam_noop_preserves_next_unit_deadline(prepared, fake_backend):
+    from adaptivetokstream.backends.contracts import PrefixPoint
+
+    class Quality:
+        def estimate(self, unit, stage, *, content=False):
+            return QualityEstimate([0.0, 20.0, 20.5][stage], 0.0)
+
+    prior = StagePriorEstimator()
+    base = profile(prepared, fake_backend)
+    d0 = replace(base.descriptor, unit_id=0, prefixes=(PrefixPoint(1, 2000), PrefixPoint(2, 8000)))
+    d1 = replace(base.descriptor, unit_id=1, frame_ids=(1,), pts_us=(33_333,),
+                 prefixes=(PrefixPoint(1, 2000), PrefixPoint(2, 8000)))
+    # u0 already queued stage 1 (2000B); upgrading u0 -> stage 2 costs +6000B.
+    # At 40_000 B/s: upgrading u0 takes ~0.15s, pushing u1 (2000B -> 0.05s) past deadline 0.12s.
+    u0 = UnitView(d0, 2000, 2000, 1, 0.40, False)
+    u1 = UnitView(d1, 0, 0, 0, 0.12, False)
+    sched = AdaptiveScheduler(Policy.MPC, Quality(), prior, vod=False)
+
+    pick_tight = sched.choose((u0, u1), SendState(0, 0, 0, 40_000, 0))
+    assert pick_tight is not None and pick_tight.unit_id == 1 and pick_tight.stage == 1
+
+    # When bandwidth is ample (200_000 B/s), upgrading u0 (0.03s) still allows u1 to fit -> upgrades u0.
+    pick_ample = sched.choose((u0, u1), SendState(0, 0, 0, 200_000, 0))
+    assert pick_ample is not None and pick_ample.unit_id == 0 and pick_ample.stage == 2

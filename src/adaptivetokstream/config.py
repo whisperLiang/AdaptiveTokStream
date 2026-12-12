@@ -22,6 +22,8 @@ class NetworkConfig:
     ewma_alpha: float = 0.3
     trace_path: Path | None = None
     swift_path: Path = ROOT / "third_party/swift"
+    pacing: str = "trace"
+    bandwidth_bias: float = 0.0
 
     def __post_init__(self) -> None:
         _positive(self.bandwidth_mbps, "bandwidth")
@@ -30,6 +32,10 @@ class NetworkConfig:
         _positive(self.jitter_ms, "jitter", zero=True)
         if not 0 < self.ewma_alpha <= 1:
             raise ValueError("EWMA alpha must be in (0, 1]")
+        if self.pacing not in ("trace", "kernel"):
+            raise ValueError("pacing must be trace or kernel")
+        if not math.isfinite(self.bandwidth_bias) or self.bandwidth_bias <= -0.95:
+            raise ValueError("bandwidth_bias must exceed -0.95")
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +53,7 @@ class StreamingConfig:
     shared_gpu: bool = True
     buffer_max_s: float | None = None
     vod_safe_buffer_s: float = 4.0
+    content_scaling: bool = True
 
     def __post_init__(self) -> None:
         from .scheduler import Policy

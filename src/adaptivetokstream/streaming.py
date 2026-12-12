@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import deque
 from dataclasses import asdict, dataclass
 from time import perf_counter_ns
@@ -22,6 +23,7 @@ from .protocol import (
     Hello,
     ProgressivePacket,
     Status,
+    data_wire_bytes,
     read_ack,
     read_recover,
     read_status,
@@ -104,6 +106,20 @@ class StreamSender:
         self.ledger = ByteLedger()
         self.events: list[dict] = []
         self.prefix_calls = self.prefix_ns = self.qp_calls = self.qp_ns = self.status_updates = 0
+        self.live_rtt_ms: float | None = None
+        self.kernel_delivery_bps: float | None = None
+        self.kernel_min_rtt_ms: float | None = None
+        self.kernel_notsent_bytes: int = 0
+        self.kernel_snd_mss: int = 1448
+        self.kernel_congestion_alpha: float = 0.0
+        self.kernel_rttvar_ms: float = 0.0
+        self._kernel_wq_wb: float = 0.0
+        self._kernel_last_sample_at: float = 0.0
+        self._kernel_last_bytes_acked: int = 0
+        self._kernel_last_retrans: int = 0
+        self._kernel_last_retrans_at: float = -1e9
+        self.complexity_scale: float = 1.0
+        self._complexity_window: deque[float] = deque(maxlen=3)
         self._next_vod_gop = 0
         self._pending_vod_units: deque[EncodedUnit] = deque()
         self._last_vod_qp: int | None = None
@@ -191,21 +207,100 @@ class StreamSender:
                 return
             self.suspended_until_intra = False
         self.pending[d.unit_id] = Pending(unit)
+        if self.config.streaming.content_scaling and d.qp is not None:
+            if d.is_intra:
+                if d.unit_id > 0:
+                    self._complexity_window.clear()
+                    self.complexity_scale = 0.5 * self.complexity_scale + 0.5
+            else:
+                from .scheduler import Policy
+                full = self.scheduler.policy in (Policy.QP_ONLY, Policy.FULL_ONLY)
+                k_target = d.full_stage if full else max(1, d.reference_stage)
+                prior_bytes = self.scheduler.prior.expected_ref_bytes(
+                    intra=False,
+                    qp=d.qp,
+                    reference_stage=k_target,
+                    count=len(d.frame_ids),
+                    full=full,
+                )
+                if prior_bytes and prior_bytes > 0:
+                    actual_bytes = float(data_wire_bytes(d.end_offset(k_target)))
+                    ratio = min(2.5, max(0.35, actual_bytes / prior_bytes))
+                    self._complexity_window.append(ratio)
+                    med = sorted(self._complexity_window)[len(self._complexity_window) // 2]
+                    self.complexity_scale = 0.75 * self.complexity_scale + 0.25 * med
+
+    def observe_kernel_telemetry(self, ti: dict[str, int | float], now: float) -> None:
+        rtt_ms = float(ti.get("rtt_ms", 0.0))
+        if rtt_ms > 0:
+            self.live_rtt_ms = rtt_ms
+        min_rtt = float(ti.get("min_rtt_ms", 0.0))
+        cand_min = min_rtt if min_rtt > 0 else (rtt_ms if rtt_ms > 0 else 0.0)
+        if cand_min > 0:
+            self.kernel_min_rtt_ms = (
+                cand_min if self.kernel_min_rtt_ms is None else min(self.kernel_min_rtt_ms, cand_min)
+            )
+        retrans = int(ti.get("total_retrans", 0))
+        if retrans > self._kernel_last_retrans:
+            self._kernel_last_retrans = retrans
+            self._kernel_last_retrans_at = now
+        bytes_acked = int(ti.get("bytes_acked", 0))
+        deliv_mbps = float(ti.get("delivery_rate_mbps", 0.0))
+        if bytes_acked > self._kernel_last_bytes_acked and deliv_mbps > 0:
+            self._kernel_last_bytes_acked = bytes_acked
+            bps = deliv_mbps * 125_000.0
+            self.kernel_delivery_bps = (
+                bps if self.kernel_delivery_bps is None else 0.75 * self.kernel_delivery_bps + 0.25 * bps
+            )
+        self.kernel_notsent_bytes = int(ti.get("notsent_bytes", 0))
+        snd_mss = int(ti.get("snd_mss", 0))
+        if snd_mss > 0:
+            self.kernel_snd_mss = snd_mss
+        rttvar_ms = float(ti.get("rttvar_ms", 0.0))
+        if rttvar_ms >= 0:
+            self.kernel_rttvar_ms = rttvar_ms
+        self._kernel_last_sample_at = now
+        ref_min = self.kernel_min_rtt_ms or 0.0
+        frame_ms = 1000.0 / max(1.0, float(self.hello.fps))
+        r_base = ref_min + 2.0 * self.kernel_rttvar_ms
+        phi = max(0.0, rtt_ms - r_base) / max(ref_min, frame_ms) if (ref_min > 0 and rtt_ms > 0) else 0.0
+        w_q = min(1.0, max(0.0, phi / 0.5))
+        est_rate = self.kernel_delivery_bps or float(self.goodput.estimate)
+        bdp_bytes = max(4.0 * self.kernel_snd_mss, est_rate * max(ref_min, 10.0) / 1000.0)
+        w_b = min(1.0, max(0.0, self.kernel_notsent_bytes / (0.5 * bdp_bytes)))
+        w_rtx = math.exp(-max(0.0, now - self._kernel_last_retrans_at) / 0.5) if self._kernel_last_retrans > 0 else 0.0
+        self._kernel_wq_wb = max(w_q, w_b)
+        self.kernel_congestion_alpha = max(self._kernel_wq_wb, w_rtx)
 
     def state(self, now: float, available: float) -> SendState:
         unconfirmed = sum(p.queued_offset - p.acked_offset for p in self.pending.values())
-        one_way = self.config.network.rtt_ms / 2000
+        rtt_ms = self.live_rtt_ms if self.live_rtt_ms is not None else self.config.network.rtt_ms
+        one_way = rtt_ms / 2000
         backlog = sum(p.decoded_stage < p.unit.stage_for_bytes(p.acked_offset)
                       for p in self.pending.values() if not p.abandoned)
         decoder_available = now + backlog * self.decoder_ms / 1000
         recent = self.goodput.recent[-5:]
-        harmonic = (
+        bias = 1.0 + self.config.network.bandwidth_bias
+        raw_est = float(self.goodput.estimate)
+        raw_harm = (
             len(recent) / sum(1.0 / max(1.0, x) for x in recent)
-            if recent else self.goodput.estimate
+            if recent else raw_est
         )
-        return SendState(now, available, decoder_available, self.goodput.estimate, one_way,
+        if self.kernel_delivery_bps is not None:
+            ref_min = self.kernel_min_rtt_ms or max(10.0, rtt_ms)
+            bdp_bytes = max(4.0 * self.kernel_snd_mss, self.kernel_delivery_bps * max(ref_min, 10.0) / 1000.0)
+            w_u = min(1.0, max(0.0, (unconfirmed - bdp_bytes) / bdp_bytes))
+            w_rtx_now = math.exp(-max(0.0, now - self._kernel_last_retrans_at) / 0.5) if self._kernel_last_retrans > 0 else 0.0
+            alpha = min(1.0, max(self._kernel_wq_wb, w_u, w_rtx_now))
+            c_tcp = self.kernel_delivery_bps
+            raw_est = (1.0 - alpha) * max(raw_est, 0.80 * c_tcp) + alpha * min(raw_est, c_tcp)
+            raw_harm = (1.0 - alpha) * max(raw_harm, 0.80 * c_tcp) + alpha * min(raw_harm, c_tcp)
+        est_gp = max(1e3, raw_est * bias)
+        harmonic = max(1e3, raw_harm * bias)
+        c_scale = self.complexity_scale if self.config.streaming.content_scaling else 1.0
+        return SendState(now, available, decoder_available, est_gp, one_way,
                          unconfirmed, self.config.streaming.max_bytes, self.decoder_ms,
-                         harmonic_goodput=harmonic)
+                         harmonic_goodput=harmonic, complexity_scale=c_scale)
 
     def deadline(self, frame: int) -> float:
         return (self.hello.pts_us[frame] - self.hello.pts_us[0]) / 1e6 + (
@@ -213,15 +308,19 @@ class StreamSender:
         )
 
     def choose_qp(self, first: int, count: int, *, intra: bool, now: float, available: float) -> int | None:
+        return self.choose_encoding_plan(first, count, intra=intra, now=now, available=available)[0]
+
+    def choose_encoding_plan(self, first: int, count: int, *, intra: bool, now: float, available: float,
+                             allow_dynamic_ref: bool = False) -> tuple[int | None, int]:
         began = perf_counter_ns()
-        qp = self.scheduler.choose_qp(
+        plan = self.scheduler.choose_encoding_plan(
             self.hello.capabilities, self.config.streaming.qp, intra=intra, count=count,
             state=self.state(now, available), deadline=self.deadline(first),
-            duration=count / float(self.hello.fps),
+            duration=count / float(self.hello.fps), allow_dynamic_ref=allow_dynamic_ref,
         )
         self.qp_calls += 1
         self.qp_ns += perf_counter_ns() - began
-        return qp
+        return plan
 
     def scheduler_metrics(self) -> dict[str, int | float]:
         return {"prefix_calls": self.prefix_calls, "prefix_ms": self.prefix_ns / 1e6,
@@ -233,6 +332,9 @@ class StreamSender:
         if not self.hello_sent:
             self.hello_sent = True
             return write_hello(self.hello)
+        if self.hello.mode == "live" and self.playback_frame >= len(self.hello.pts_us):
+            self.eos = True
+            return frame_message(EOS, b"")
         next_unit = self._next_unannounced()
         single_session = self.hello.capabilities.max_active_decode_sessions == 1
         unstarted_announced = single_session and any(
@@ -287,8 +389,7 @@ class StreamSender:
         d = pending.unit.descriptor
         frame = min(max(self.playback_frame, d.frame_ids[0]), d.frame_ids[-1])
         return UnitView(d, pending.queued_offset, pending.acked_offset, pending.decoded_stage,
-                        self.deadline(frame), not pending.reference_committed
-                        and self.playback_frame <= d.frame_ids[-1] + self.hello.capabilities.frames_per_unit)
+                        self.deadline(frame), d.reference_stage > 0 and not pending.reference_committed)
 
     def _data(self, decision, now: float) -> bytes:
         p = self.pending[decision.unit_id]
@@ -304,6 +405,19 @@ class StreamSender:
     def _packet_end(self, d, decision) -> int:
         if not self.scheduler.policy.stage_stepping:
             return min(decision.stop, decision.offset + DATA_LIMIT)
+        ref_end = d.end_offset(d.reference_stage) if d.reference_stage > 0 else 0
+        if decision.offset < ref_end:
+            target_end = min(decision.stop, ref_end)
+            frame = min(max(self.playback_frame, d.frame_ids[0]), d.frame_ids[-1])
+            if (
+                d.valid_frames == 1
+                and decision.stop - ref_end <= 6144
+                and (self.deadline(frame) - decision.finish) >= 0.05
+            ):
+                target_end = decision.stop
+            return min(target_end, decision.offset + STEP_QUANTUM)
+        if d.valid_frames == 1:
+            return min(decision.stop, decision.offset + STEP_QUANTUM)
         next_stage = min(d.stage_for_bytes(decision.offset) + 1, decision.stage)
         return min(decision.stop, d.end_offset(next_stage), decision.offset + STEP_QUANTUM)
 
@@ -338,6 +452,14 @@ class StreamSender:
         return None
 
     def _recover(self, missing: int, now: float) -> bool:
+        parent = self.pending.get(missing)
+        if parent is not None and not parent.abandoned:
+            d_p = parent.unit.descriptor
+            ref_bytes = d_p.end_offset(max(1, d_p.reference_stage))
+            if parent.sent_offset >= ref_bytes or (
+                parent.queued_offset > 0 and ref_bytes - parent.sent_offset < 8192
+            ):
+                return False
         self.events.append({"kind": "REFERENCE_RECOVERY", "time": now, "missing": missing})
         for pending in self.pending.values():
             descriptor = pending.unit.descriptor

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import ctypes
 import json
 import os
 import queue
@@ -17,10 +18,97 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import yaml
 
+
+class _LinuxTcpInfo(ctypes.Structure):
+    _fields_ = [
+        ("tcpi_state", ctypes.c_uint8),
+        ("tcpi_ca_state", ctypes.c_uint8),
+        ("tcpi_retransmits", ctypes.c_uint8),
+        ("tcpi_probes", ctypes.c_uint8),
+        ("tcpi_backoff", ctypes.c_uint8),
+        ("tcpi_options", ctypes.c_uint8),
+        ("tcpi_wscale", ctypes.c_uint8),
+        ("tcpi_flags", ctypes.c_uint8),
+        ("tcpi_rto", ctypes.c_uint32),
+        ("tcpi_ato", ctypes.c_uint32),
+        ("tcpi_snd_mss", ctypes.c_uint32),
+        ("tcpi_rcv_mss", ctypes.c_uint32),
+        ("tcpi_unacked", ctypes.c_uint32),
+        ("tcpi_sacked", ctypes.c_uint32),
+        ("tcpi_lost", ctypes.c_uint32),
+        ("tcpi_retrans", ctypes.c_uint32),
+        ("tcpi_fackets", ctypes.c_uint32),
+        ("tcpi_last_data_sent", ctypes.c_uint32),
+        ("tcpi_last_ack_sent", ctypes.c_uint32),
+        ("tcpi_last_data_recv", ctypes.c_uint32),
+        ("tcpi_last_ack_recv", ctypes.c_uint32),
+        ("tcpi_pmtu", ctypes.c_uint32),
+        ("tcpi_rcv_ssthresh", ctypes.c_uint32),
+        ("tcpi_rtt", ctypes.c_uint32),
+        ("tcpi_rttvar", ctypes.c_uint32),
+        ("tcpi_snd_ssthresh", ctypes.c_uint32),
+        ("tcpi_snd_cwnd", ctypes.c_uint32),
+        ("tcpi_advmss", ctypes.c_uint32),
+        ("tcpi_reordering", ctypes.c_uint32),
+        ("tcpi_rcv_rtt", ctypes.c_uint32),
+        ("tcpi_rcv_space", ctypes.c_uint32),
+        ("tcpi_total_retrans", ctypes.c_uint32),
+        ("tcpi_pacing_rate", ctypes.c_uint64),
+        ("tcpi_max_pacing_rate", ctypes.c_uint64),
+        ("tcpi_bytes_acked", ctypes.c_uint64),
+        ("tcpi_bytes_received", ctypes.c_uint64),
+        ("tcpi_segs_out", ctypes.c_uint32),
+        ("tcpi_segs_in", ctypes.c_uint32),
+        ("tcpi_notsent_bytes", ctypes.c_uint32),
+        ("tcpi_min_rtt", ctypes.c_uint32),
+        ("tcpi_data_segs_in", ctypes.c_uint32),
+        ("tcpi_data_segs_out", ctypes.c_uint32),
+        ("tcpi_delivery_rate", ctypes.c_uint64),
+        ("tcpi_busy_time", ctypes.c_uint64),
+        ("tcpi_rwnd_limited", ctypes.c_uint64),
+        ("tcpi_sndbuf_limited", ctypes.c_uint64),
+        ("tcpi_delivered", ctypes.c_uint32),
+        ("tcpi_delivered_ce", ctypes.c_uint32),
+        ("tcpi_bytes_sent", ctypes.c_uint64),
+        ("tcpi_bytes_retrans", ctypes.c_uint64),
+        ("tcpi_dsack_dups", ctypes.c_uint32),
+        ("tcpi_reord_seen", ctypes.c_uint32),
+        ("tcpi_rcv_ooopack", ctypes.c_uint32),
+        ("tcpi_snd_wnd", ctypes.c_uint32),
+    ]
+
+
+def _linux_tcp_telemetry(sock: socket.socket) -> dict[str, int | float] | None:
+    if not hasattr(socket, "TCP_INFO"):
+        return None
+    try:
+        size = ctypes.sizeof(_LinuxTcpInfo)
+        raw = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, size)
+        if len(raw) < size:
+            return None
+        ti = _LinuxTcpInfo.from_buffer_copy(raw[:size])
+        return {
+            "rtt_ms": ti.tcpi_rtt / 1000.0,
+            "min_rtt_ms": ti.tcpi_min_rtt / 1000.0,
+            "rttvar_ms": ti.tcpi_rttvar / 1000.0,
+            "snd_cwnd": int(ti.tcpi_snd_cwnd),
+            "snd_mss": int(ti.tcpi_snd_mss),
+            "unacked": int(ti.tcpi_unacked),
+            "notsent_bytes": int(ti.tcpi_notsent_bytes),
+            "total_retrans": int(ti.tcpi_total_retrans),
+            "bytes_sent": int(ti.tcpi_bytes_sent),
+            "bytes_acked": int(ti.tcpi_bytes_acked),
+            "bytes_retrans": int(ti.tcpi_bytes_retrans),
+            "delivery_rate_mbps": ti.tcpi_delivery_rate * 8.0 / 1e6,
+        }
+    except OSError:
+        return None
+
 from .asset import VideoAsset, VideoAssetLadder, load_vod_asset
-from .backends.contracts import DecodeResult, EncodedUnit
+from .backends.contracts import DecodeResult, EncodedUnit, FrameBatch
 from .backends.registry import build_backend
 from .buffer import DecodeJob, ProgressiveReceiver
 from .config import Config
@@ -155,7 +243,7 @@ class ReceiverRuntime:
                     lead = default_lazy_render_lead_s(self.hello.capabilities, self.hello.mode, self.hello.delay_ms)
                     atomic_policy = (
                         self.cfg.streaming.policy
-                        if self.cfg.streaming.policy in ("qp_only", "full_only") else None
+                        if self.cfg.streaming.policy in ("qp_only", "full_only", "atomic_stage") else None
                     )
                     playback = Playback(self.hello, self.receiver, async_sink.write,
                                         lazy_render_lead_s=lead, atomic_policy=atomic_policy)
@@ -227,6 +315,52 @@ class ReceiverRuntime:
         self.ledger.reverse(len(wire))
 
 
+def _warmup_live_cuda_codec(cfg: Config, backend, *, encoder=None, decoder=None,
+                             height: int = 1080, width: int = 1920) -> None:
+    """Warm PyTorch/CUDA kernels in-memory before starting live protocol clocks."""
+    if (
+        cfg.streaming.mode != "live"
+        or "cuda" not in str(cfg.codec.device).lower()
+        or backend.identity.backend not in ("pht_ld", "pht_hts", "native_ld", "native_hts")
+    ):
+        return
+    caps = backend.capabilities
+    qp = caps.default_qp
+    n_i = caps.intra_frames_per_unit
+    n_p = caps.frames_per_unit
+    b0 = FrameBatch(
+        np.zeros((n_i, 3, height, width), dtype=np.uint8),
+        tuple(range(n_i)),
+        tuple(i * 33_333 for i in range(n_i)),
+    )
+    b1 = FrameBatch(
+        np.zeros((n_p, 3, height, width), dtype=np.uint8),
+        tuple(range(n_i, n_i + n_p)),
+        tuple((n_i + i) * 33_333 for i in range(n_p)),
+    )
+    if encoder is not None:
+        encoder.encode(b0, qp=qp, force_intra=True)
+        encoder.encode(b1, qp=qp, force_intra=False)
+        encoder.reset()
+    if decoder is not None:
+        tmp_enc = backend.create_encoder()
+        try:
+            u0 = tmp_enc.encode(b0, qp=qp, force_intra=True)
+            u1 = tmp_enc.encode(b1, qp=qp, force_intra=False)
+        finally:
+            tmp_enc.close()
+            del tmp_enc
+        decoder.decode_fragment(u0.descriptor, 0, u0.prefix(u0.descriptor.full_stage),
+                                u0.descriptor.full_stage, render=True)
+        decoder.retire(u0.descriptor.unit_id)
+        decoder.decode_fragment(u1.descriptor, 0, u1.prefix(u1.descriptor.full_stage),
+                                u1.descriptor.full_stage, render=True)
+        decoder.retire(u1.descriptor.unit_id)
+        decoder.reset()
+        if hasattr(backend, "torch"):
+            backend.torch.cuda.empty_cache()
+
+
 def run_receiver(cfg: Config, args) -> dict:
     from .cli import _seed
 
@@ -235,6 +369,7 @@ def run_receiver(cfg: Config, args) -> dict:
     begin = time.monotonic()
     backend = build_backend(cfg.codec)
     decoder = backend.create_decoder()
+    _warmup_live_cuda_codec(cfg, backend, decoder=decoder)
     load_ms = (time.monotonic() - begin) * 1000
     try:
         with socket.create_server((args.host, args.port)) as listener:
@@ -274,6 +409,9 @@ def _wait_hello(channel: Channel, timeout: float) -> tuple[bytes, bytes, int]:
 
 
 class SenderRuntime:
+    KERNEL_QUEUE_LIMIT_BYTES = 24_576
+    KERNEL_NOTSENT_LOWAT = 16_384
+
     def __init__(self, cfg: Config, channel: Channel, tx: StreamSender, *,
                  asset: VideoAsset | None, video, encoder, timeout: float, output: Path,
                  asset_ladder: VideoAssetLadder | None = None):
@@ -287,13 +425,35 @@ class SenderRuntime:
         self.encoder = encoder
         self.assembly = None if video is None or asset is not None or asset_ladder is not None else FrameAssembler(
             video, tx.hello.capabilities, tx.hello.capabilities.effective_gop(cfg.streaming.gop_frames))
-        self.pace = TraceLink(configured_trace(cfg), cfg.network.rtt_ms, cfg.network.jitter_ms, cfg.seed)
+        self.kernel_pacing = cfg.network.pacing == "kernel"
+        if self.kernel_pacing:
+            lowat_opt = getattr(socket, "TCP_NOTSENT_LOWAT", 25)
+            try:
+                self.channel.connection.setsockopt(socket.IPPROTO_TCP, lowat_opt, self.KERNEL_NOTSENT_LOWAT)
+            except OSError:
+                pass
+        self.pace = None if self.kernel_pacing else TraceLink(
+            configured_trace(cfg), cfg.network.rtt_ms, cfg.network.jitter_ms, cfg.seed
+        )
         self.start = time.monotonic()
         self.eos_received = False
         self.writes: deque[tuple[float, bytes]] = deque()
         self.encode: Future[EncodedUnit] | None = None
         self.captured = 0
         self.media_times = tuple((pts - tx.hello.pts_us[0]) / 1e6 for pts in tx.hello.pts_us)
+
+    def _kernel_available(self, now: float) -> float:
+        ti = _linux_tcp_telemetry(self.channel.connection)
+        if ti is None:
+            return now
+        self.tx.observe_kernel_telemetry(ti, now)
+        return now + float(ti["notsent_bytes"]) / max(1e4, self.tx.goodput.estimate)
+
+    def _available_at(self, now: float) -> float:
+        if self.kernel_pacing:
+            return self._kernel_available(now)
+        assert self.pace is not None
+        return self.pace.available_at
 
     def run(self) -> dict:
         # Send handshake independently of the measured data phase.
@@ -305,12 +465,23 @@ class SenderRuntime:
         self.start = time.monotonic()
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-tx") as pool:
             self._loop(pool)
+        tcp_final = _linux_tcp_telemetry(self.channel.connection)
         if self.encoder is not None:
             self.encoder.close()
-        report = {**self.tx.ledger.report(), "events": self.tx.events, "effective_config": self.cfg.to_dict(),
-                  "scheduler": self.tx.scheduler_metrics(),
-                  "elapsed_seconds": time.monotonic() - self.start,
-                  "pacing": "application-layer trace service over a persistent TCP connection"}
+        report = {
+            **self.tx.ledger.report(),
+            "events": self.tx.events,
+            "effective_config": self.cfg.to_dict(),
+            "scheduler": self.tx.scheduler_metrics(),
+            "elapsed_seconds": time.monotonic() - self.start,
+            "pacing": (
+                "kernel-tcp (TCP_NOTSENT_LOWAT+TCP_INFO)"
+                if self.kernel_pacing
+                else "application-layer trace service over a persistent TCP connection"
+            ),
+        }
+        if tcp_final is not None:
+            report["tcp_info_final"] = tcp_final
         write_json(self.output / "sender.json", report)
         return report
 
@@ -324,6 +495,24 @@ class SenderRuntime:
             self._read_feedback(now)
 
     def _pace_messages(self, now: float) -> None:
+        if self.kernel_pacing:
+            for _ in range(8):
+                ti = _linux_tcp_telemetry(self.channel.connection)
+                notsent = int(ti["notsent_bytes"]) if ti is not None else 0
+                if ti is not None:
+                    self.tx.observe_kernel_telemetry(ti, now)
+                if notsent > self.KERNEL_QUEUE_LIMIT_BYTES:
+                    break
+                avail = now + notsent / max(1e4, self.tx.goodput.estimate)
+                wire = self.tx.message(now, avail)
+                if wire is None:
+                    break
+                self.channel.send(wire)
+                self.tx.sent(wire)
+                if wire[4:5] == DATA:
+                    break
+            return
+        assert self.pace is not None
         if self.pace.available_at <= now and (wire := self.tx.message(now, self.pace.available_at)):
             transfer = self.pace.send(len(wire), now)
             self.writes.append((transfer.delivery, wire))
@@ -345,13 +534,13 @@ class SenderRuntime:
         delays = [0.002]
         if self.writes:
             delays.append(self.writes[0][0] - now)
-        if self.pace.available_at > now:
+        if self.pace is not None and self.pace.available_at > now:
             delays.append(self.pace.available_at - now)
         return min(delays)
 
     def _offer(self, pool: ThreadPoolExecutor, now: float) -> None:
         if self.asset_ladder is not None:
-            self.tx.offer_vod_ladder(self.asset_ladder, now, self.pace.available_at, require_status=False)
+            self.tx.offer_vod_ladder(self.asset_ladder, now, self._available_at(now), require_status=False)
         elif self.asset is not None:
             self._offer_vod()
         elif self.assembly is not None:
@@ -367,6 +556,8 @@ class SenderRuntime:
                 self.tx.offer(unit)
 
     def _offer_live(self, pool: ThreadPoolExecutor, now: float) -> None:
+        if self.tx.eos:
+            return
         assert self.assembly is not None and self.encoder is not None
         self.captured = bisect.bisect_right(self.media_times, now, lo=self.captured)
         if self.encode is not None:
@@ -381,11 +572,24 @@ class SenderRuntime:
         if self.tx.may_offer and (ready := self.assembly.take(self.captured)):
             frames, intra = ready
             frame = frames.frame_ids[0]
-            qp = self.tx.choose_qp(frame, len(frames.frame_ids), intra=intra,
-                                   now=now, available=self.pace.available_at)
-            self.tx.events.append({"kind": "ENCODE_START", "time": now, "unit": frame, "qp": qp,
-                                   "capture_wait_ms": (frames.pts_us[-1] - frames.pts_us[0]) / 1000})
-            self.encode = pool.submit(self.encoder.encode, frames, qp=qp, force_intra=intra)
+            dyn_ref = bool(
+                getattr(self.encoder, "supports_dynamic_reference", False)
+                and self.tx.scheduler.policy.stage_stepping
+            )
+            qp, ref_stage = self.tx.choose_encoding_plan(
+                frame, len(frames.frame_ids), intra=intra, now=now,
+                available=self._available_at(now), allow_dynamic_ref=dyn_ref,
+            )
+            self.tx.events.append({
+                "kind": "ENCODE_START", "time": now, "unit": frame, "qp": qp,
+                "t_capture": self.media_times[frame],
+                "capture_wait_ms": (frames.pts_us[-1] - frames.pts_us[0]) / 1000,
+            })
+            if dyn_ref:
+                self.encode = pool.submit(self.encoder.encode, frames, qp=qp, force_intra=intra,
+                                          reference_stage=ref_stage)
+            else:
+                self.encode = pool.submit(self.encoder.encode, frames, qp=qp, force_intra=intra)
 
 
 def run_sender(cfg: Config, args) -> dict:
@@ -402,6 +606,7 @@ def run_sender(cfg: Config, args) -> dict:
         backend = build_backend(cfg.codec)
         hello = make_hello(cfg, backend, asset, video, asset_ladder=asset_ladder)
         encoder = backend.create_encoder()
+        _warmup_live_cuda_codec(cfg, backend, encoder=encoder, height=hello.height, width=hello.width)
     asset_key = (
         asset.metadata["cache_key"] if asset is not None
         else (asset_ladder.cache_key if asset_ladder is not None else None)

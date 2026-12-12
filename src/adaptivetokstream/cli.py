@@ -86,6 +86,7 @@ def _stream_arguments(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--bandwidth-mbps", type=float)
     cmd.add_argument("--rtt-ms", type=float)
     cmd.add_argument("--initial-estimate-mbps", type=float)
+    cmd.add_argument("--pacing", choices=("trace", "kernel"))
     cmd.add_argument("--delay-ms", type=int)
     cmd.add_argument("--fixed-stage", type=int)
     cmd.add_argument("--gop-frames", type=int)
@@ -101,7 +102,7 @@ def configuration(args):
     codec = _overrides(args, "backend", "variant", "layers", "reference_stage", "checkpoint", "device")
     if getattr(args, "checkpoint", None) is not None:
         codec["checkpoint"] = args.checkpoint.resolve()
-    network = _overrides(args, "bandwidth_mbps", "rtt_ms", "initial_estimate_mbps")
+    network = _overrides(args, "bandwidth_mbps", "rtt_ms", "initial_estimate_mbps", "pacing")
     if getattr(args, "trace", None) is not None:
         network["trace_path"] = args.trace.resolve()
     stream = _overrides(

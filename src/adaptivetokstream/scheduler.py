@@ -72,6 +72,7 @@ class SendState:
     offered_credit: int = 0
     observed_decode_ms: float = 0
     harmonic_goodput: float = 0.0
+    complexity_scale: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,18 +105,53 @@ class AdaptiveScheduler:
 
     def choose_qp(self, caps: CodecCapabilities, fixed: int | None, *, intra: bool, count: int,
                   state: SendState, deadline: float, duration: float) -> int | None:
+        return self.choose_encoding_plan(
+            caps, fixed, intra=intra, count=count, state=state, deadline=deadline, duration=duration,
+            allow_dynamic_ref=False,
+        )[0]
+
+    def choose_encoding_plan(
+        self,
+        caps: CodecCapabilities,
+        fixed: int | None,
+        *,
+        intra: bool,
+        count: int,
+        state: SendState,
+        deadline: float,
+        duration: float,
+        allow_dynamic_ref: bool = False,
+    ) -> tuple[int | None, int]:
         if not caps.supports_qp:
             caps.check_qp(fixed)
-            return None
+            return None, (1 if intra else caps.reference_stage)
         if self.vod or not self.policy.dynamic_qp:
-            return caps.default_qp if fixed is None else fixed
+            return (caps.default_qp if fixed is None else fixed), (1 if intra else caps.reference_stage)
         unit_intra = intra or not caps.stateful_reference
-        slack = deadline - max(state.available, state.now) - state.one_way
-        budget = max(0.0, min(duration, slack) * state.goodput - state.unconfirmed_bytes)
-        return self.prior.choose_qp(intra=unit_intra, count=count, budget_bytes=budget,
-                                    candidates=caps.qp_candidates,
-                                    reference_stage=caps.reference_stage,
-                                    full=self.policy in (Policy.QP_ONLY, Policy.FULL_ONLY))
+        eff_gp = (
+            0.65 * state.goodput + 0.35 * state.harmonic_goodput
+            if state.harmonic_goodput > 0 else state.goodput
+        )
+        dec_s = state.observed_decode_ms / 1000.0 if state.observed_decode_ms > 0 else 0.0
+        slack = deadline - max(state.available, state.now) - state.one_way - dec_s
+        eff_dur = (
+            min(max(duration, 0.28 * slack), 3.5 * duration)
+            if (intra and caps.stateful_reference and slack > duration)
+            else min(duration, slack)
+        )
+        budget = max(0.0, eff_dur * eff_gp - state.unconfirmed_bytes)
+        sustained_budget = max(0.0, duration * eff_gp)
+        return self.prior.choose_encoding_plan(
+            intra=unit_intra,
+            count=count,
+            budget_bytes=budget,
+            sustained_budget_bytes=sustained_budget,
+            candidates=caps.qp_candidates,
+            reference_stage=caps.reference_stage,
+            full=self.policy in (Policy.QP_ONLY, Policy.FULL_ONLY),
+            allow_dynamic_ref=allow_dynamic_ref and not unit_intra,
+            complexity_scale=state.complexity_scale,
+        )
 
     def _tier(self, view: UnitView) -> tuple[int, int]:
         d = view.descriptor
@@ -155,6 +191,11 @@ class AdaptiveScheduler:
         )
         lower = max(existing + 1, floor if (mandatory or self.policy is Policy.ATOMIC_STAGE) else 1)
         choices = tuple(self._cost(view, k, link, gpu, state) for k in range(lower, ceiling + 1))
+        if not mandatory and existing >= floor and existing > 0:
+            cur_util = self.quality.estimate(d, existing, content=self.policy.content).utility
+            choices = tuple(opt for opt in choices if opt.utility > cur_util)
+            if not choices:
+                return ()
         if self.policy is Policy.NO_DEADLINE or mandatory:
             return choices
         return self._fit_deadline(choices, view.deadline, existing, floor)
@@ -439,13 +480,23 @@ class AdaptiveScheduler:
 
     def _extend(self, beam, view, state):
         expanded = []
+        d = view.descriptor
+        existing = d.stage_for_bytes(view.queued_offset)
+        floor, _ = self._tier(view)
+        can_skip = (not self.vod) and existing >= max(1, floor)
+        cur_util = (
+            self.quality.estimate(d, existing, content=self.policy.content).utility
+            if can_skip else 0.0
+        )
         for score, link, gpu, first in beam:
             options = self._options(view, state, link, gpu)
-            if not options:
+            if can_skip:
+                expanded.append((score + cur_util * d.valid_frames, link, gpu, first))
+            elif not options:
                 expanded.append((score, link, gpu, first))
             for opt in options:
                 size = data_wire_bytes(opt.stop - opt.offset)
                 end = self.oracle_service(size, link) if self.oracle_service else link + size / state.goodput
                 quality = opt.utility if opt.finish <= view.deadline else -1.0
-                expanded.append((score + quality * view.descriptor.valid_frames, end, opt.finish, first or opt))
+                expanded.append((score + quality * d.valid_frames, end, opt.finish, first or opt))
         return expanded

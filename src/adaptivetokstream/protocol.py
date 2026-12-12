@@ -28,6 +28,7 @@ _PACKET = struct.Struct(">4sBIIIIBI")
 DATA_HEADER_BYTES = _PACKET.size
 _UNIT = struct.Struct(">IIBBBBII")
 _PREFIX = struct.Struct(">II")
+_COMPACT_PREFIX = struct.Struct(">HB")
 _TIME = struct.Struct(">q")
 _U32 = struct.Struct(">I")
 _NONE = 2**32 - 1
@@ -110,26 +111,53 @@ def read_hello(raw: bytes) -> Hello:
 
 
 def write_unit(d: UnitDescriptor) -> bytes:
-    header = _UNIT.pack(d.unit_id, d.frame_ids[0], d.valid_frames, d.full_stage,
+    prev = 0
+    deltas: list[tuple[int, int]] = []
+    compact = len(d.prefixes) > 1
+    for r in d.prefixes:
+        delta = r.end_offset - prev
+        if not (1 <= delta <= 65535 and 0 <= r.container_bytes <= 255):
+            compact = False
+            break
+        deltas.append((delta, r.container_bytes))
+        prev = r.end_offset
+    stages_field = (d.full_stage | 0x80) if compact else d.full_stage
+    header = _UNIT.pack(d.unit_id, d.frame_ids[0], d.valid_frames, stages_field,
                         255 if d.qp is None else d.qp, d.reference_stage,
                         _NONE if d.reference_version is None else d.reference_version,
                         _NONE if d.dependency is None else d.dependency.unit_id)
-    return frame_message(UNIT, header + b"".join(
-        _PREFIX.pack(r.end_offset, r.container_bytes) for r in d.prefixes
-    ))
+    body = (
+        b"".join(_COMPACT_PREFIX.pack(delta, overhead) for delta, overhead in deltas)
+        if compact
+        else b"".join(_PREFIX.pack(r.end_offset, r.container_bytes) for r in d.prefixes)
+    )
+    return frame_message(UNIT, header + body)
 
 
 def read_unit(raw: bytes, hello: Hello) -> UnitDescriptor:
     if len(raw) < _UNIT.size:
         raise ValueError("truncated UNIT")
-    unit_id, first, count, stages, qp, reference_stage, version, parent = _UNIT.unpack_from(raw)
+    unit_id, first, count, stages_raw, qp, reference_stage, version, parent = _UNIT.unpack_from(raw)
+    compact = bool(stages_raw & 0x80)
+    stages = stages_raw & 0x7F
     require_int(count, 1, MAX_FRAMES, "unit frames")
     require_int(stages, 1, MAX_STAGE, "unit prefixes")
-    if first + count > len(hello.pts_us) or len(raw) != _UNIT.size + stages * _PREFIX.size:
+    entry_size = _COMPACT_PREFIX.size if compact else _PREFIX.size
+    if first + count > len(hello.pts_us) or len(raw) != _UNIT.size + stages * entry_size:
         raise ValueError("invalid UNIT frame count or prefix table length")
     dependency = None if parent == _NONE else ReferenceDependency(parent, version)
-    points = tuple(PrefixPoint(stage, end, overhead) for stage, (end, overhead) in
-                   enumerate(_PREFIX.iter_unpack(raw[_UNIT.size:]), 1))
+    if compact:
+        points_list: list[PrefixPoint] = []
+        end = 0
+        for stage, (delta, overhead) in enumerate(_COMPACT_PREFIX.iter_unpack(raw[_UNIT.size:]), 1):
+            if delta == 0:
+                raise ValueError("invalid zero compact prefix delta")
+            end += delta
+            points_list.append(PrefixPoint(stage, end, overhead))
+        points = tuple(points_list)
+    else:
+        points = tuple(PrefixPoint(stage, end, overhead) for stage, (end, overhead) in
+                       enumerate(_PREFIX.iter_unpack(raw[_UNIT.size:]), 1))
     d = UnitDescriptor(unit_id, tuple(range(first, first + count)), hello.pts_us[first:first + count],
                        hello.width, hello.height, hello.codec, points, None if qp == 255 else qp,
                        None if version == _NONE else version, reference_stage, parent == _NONE,

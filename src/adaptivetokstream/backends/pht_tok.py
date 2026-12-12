@@ -111,6 +111,8 @@ class PHTTokBackend(PredictiveRuntime):
 
 
 class PHTEncoder:
+    supports_dynamic_reference = True
+
     def __init__(self, backend: PHTTokBackend):
         self.backend = backend
         self.lane = CudaLane(backend.torch, backend.device)
@@ -118,11 +120,15 @@ class PHTEncoder:
         self.timeline = PredictiveTimeline(backend.capabilities, backend.reset_interval)
 
     def encode(self, frames: FrameBatch, *, qp: int | None = None,
-               force_intra: bool = False) -> EncodedUnit:
+               force_intra: bool = False, reference_stage: int | None = None) -> EncodedUnit:
         intra, reset, version, parent = self.timeline.plan(frames, qp, force_intra)
         b = self.backend
         start = frames.frame_ids[0]
-        reference = 1 if intra else b.capabilities.reference_stage
+        default_ref = b.capabilities.reference_stage
+        chosen_ref = default_ref if reference_stage is None else int(reference_stage)
+        if not 1 <= chosen_ref <= default_ref:
+            raise ValueError("per-unit reference_stage must lie in [1, capabilities.reference_stage]")
+        reference = 1 if intra else chosen_ref
         with self.lane.activate():
             yuv = b.to_yuv(b.torch.from_numpy(frames.frames), len(frames.frame_ids), b.device)
             chunk = (self.peer.encode_intra(yuv, qp, start) if intra else

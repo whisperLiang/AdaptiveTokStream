@@ -128,7 +128,12 @@ class CodecCapabilities:
         reference = min(self.reference_stage, layers) if intra else self.reference_stage
         if descriptor.valid_frames > limit:
             raise ValueError("unit exceeds the native frame count")
-        if descriptor.full_stage != layers or descriptor.reference_stage != reference:
+        valid_ref = (
+            1 <= descriptor.reference_stage <= reference
+            if (self.incremental_entropy_decode and not intra and reference > 1)
+            else descriptor.reference_stage == reference
+        )
+        if descriptor.full_stage != layers or not valid_ref:
             raise ValueError("unit layers or reference stage differ from the negotiated codec")
         self.check_qp(descriptor.qp)
 

@@ -297,14 +297,23 @@ class Simulation:
             self.play.log("UNIT_READY", (frames.pts_us[-1] - self.hello.pts_us[0]) / 1e6,
                           unit=frame, frames=len(frames.frame_ids),
                           capture_wait_ms=(frames.pts_us[-1] - frames.pts_us[0]) / 1000)
-            qp = self.tx.choose_qp(frame, len(frames.frame_ids), intra=intra,
-                                   now=self.now, available=self.forward.available_at)
+            dyn_ref = bool(
+                getattr(self.encoder, "supports_dynamic_reference", False)
+                and self.tx.scheduler.policy.stage_stepping
+            )
+            qp, ref_stage = self.tx.choose_encoding_plan(
+                frame, len(frames.frame_ids), intra=intra, now=self.now,
+                available=self.forward.available_at, allow_dynamic_ref=dyn_ref,
+            )
             last_capture = (frames.pts_us[-1] - self.hello.pts_us[0]) / 1e6
             self.play.log("ENCODE_START", self.now, unit=frame, qp=qp,
                           encode_queue_ms=max(0, self.now - last_capture) * 1000)
             began = time.perf_counter()
             assert self.encoder is not None
-            packet = self.encoder.encode(frames, qp=qp, force_intra=intra)
+            if dyn_ref:
+                packet = self.encoder.encode(frames, qp=qp, force_intra=intra, reference_stage=ref_stage)
+            else:
+                packet = self.encoder.encode(frames, qp=qp, force_intra=intra)
             elapsed = time.perf_counter() - began
             self.encode_busy = True
             serialized_ms = getattr(self.encoder, "last_serialize_ms", None)

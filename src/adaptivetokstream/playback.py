@@ -43,7 +43,7 @@ def _display_status(stage: int, displayed_from: int | None, state: UnitState | N
 def default_lazy_render_lead_s(caps, mode: str, delay_ms: int) -> float | None:
     """Compute receiver lazy-render lead time from codec capabilities and playout delay."""
     if caps.incremental_entropy_decode:
-        return 0.06
+        return None if mode == "live" else 0.06
     if caps.layers > 1:
         return min(1.25, max(0.25, 0.60 * delay_ms / 1000)) if mode == "vod" else 0.25
     return None
@@ -76,6 +76,7 @@ class Playback:
         self.rows: list[Display] = []
         self.events: list[dict] = []
         self.codec_bytes = self.container_bytes = self.duplicate_bytes = self.late_bytes = 0
+        self.used_playback_bytes_by_unit: dict[int, int] = {}
         self.eos = False
 
     def nominal(self, frame: int) -> float:
@@ -158,6 +159,8 @@ class Playback:
         return records
 
     def _min_decodable_stage(self, state: UnitState) -> int:
+        if state.display_frozen and state.descriptor.reference_stage > 0 and not state.reference_committed:
+            return state.descriptor.reference_stage
         if self.atomic_policy in ("qp_only", "full_only"):
             return state.descriptor.full_stage
         if self.atomic_policy == "atomic_stage" and self.locked_stages is not None:
@@ -223,6 +226,10 @@ class Playback:
         self._ack(unit)
         if unit.reference_committed and not before:
             self.urgent_ack = True
+            ref_end = unit.descriptor.end_offset(unit.descriptor.reference_stage)
+            uid = result.unit_id
+            if ref_end > self.used_playback_bytes_by_unit.get(uid, 0):
+                self.used_playback_bytes_by_unit[uid] = ref_end
             self.log("REFERENCE_COMMITTED", now, unit=result.unit_id,
                      stage=unit.descriptor.reference_stage, version=unit.descriptor.reference_version)
         self.log("DECODE_DONE", now, unit=result.unit_id, stage=result.stage,
@@ -289,6 +296,11 @@ class Playback:
             return 0
         stage = state.decoded_stage
         state.displayed_stage = stage
+        uid = state.descriptor.unit_id
+        if stage > 0:
+            used_end = state.descriptor.end_offset(stage)
+            if used_end > self.used_playback_bytes_by_unit.get(uid, 0):
+                self.used_playback_bytes_by_unit[uid] = used_end
         self.last_frame = index
         if self.sink is not None:
             self.last_pixels = to_uint8(state.frames[index - state.descriptor.frame_ids[0]])
@@ -351,6 +363,7 @@ class Playback:
             "deadline_misses": sum(row.missed for row in self.rows),
             "frame_drops": sum(row.stage == 0 for row in self.rows), "frames": len(rows),
             "playback": rows, "events": self.events, "unique_payload_bytes": self.codec_bytes,
+            "used_for_playback_bytes": sum(self.used_playback_bytes_by_unit.values()),
             "codec_container_bytes_at_received_boundaries": self.container_bytes,
             "duplicate_payload_bytes": self.duplicate_bytes, "late_enhancement_bytes": self.late_bytes,
         }
