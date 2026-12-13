@@ -227,3 +227,56 @@ def test_native_dcvc_bytes_and_frames(inputs, name, tmp_path):
         rx.close()
         tx.close()
     archive(name, input_digest, records, b.identity)
+
+
+def test_compact_ld_native_roundtrip_and_references(inputs):
+    """Repack real PHT2 records, including all incremental decode boundaries."""
+    from fractions import Fraction
+
+    from adaptivetokstream.backends.ld_wire import compact_unit, native_fragment
+    from adaptivetokstream.protocol import Hello, data_wire_bytes, read_unit, write_unit
+
+    if os.environ.get("ATS_TEST_FAMILY") != "pht_tok":
+        pytest.skip("PHT-Tok GPU runtime required")
+    torch, rgb, pts, input_digest = inputs
+    weights = Path(os.environ["ATS_PREDICTIVE_WEIGHTS"])
+    b = build_backend(BackendConfig("pht_ld", "drec", 8, checkpoint=weights))
+    tx = b.create_encoder()
+    rx = ProgressiveReceiver(b.create_decoder(), b.identity, b.capabilities)
+    control = ProgressiveReceiver(b.create_decoder(), b.identity, b.capabilities)
+    hello = Hello(1, b.identity, b.capabilities, rgb.shape[-1], rgb.shape[-2],
+                  Fraction(30), pts, "live", 400)
+    records = []
+    for n, (batch, intra) in enumerate(batches(rgb, pts, 1)):
+        qp = (16, 32, 48, 63)[n % 4]
+        ref = (5, 1, 2)[n % 3]
+        u = tx.encode(batch, qp=qp, force_intra=intra, reference_stage=ref)
+        wire = u if intra else compact_unit(u)
+        d = read_unit(write_unit(wire.descriptor)[5:], hello)
+        assert d == wire.descriptor
+        rx.begin_unit(d)
+        control.begin_unit(u.descriptor)
+        for stage in range(1, d.full_stage + 1):
+            start = d.end_offset(stage - 1)
+            stop = d.end_offset(stage)
+            delta = wire.payload[start:stop]
+            old = u.descriptor.end_offset(stage - 1)
+            native_bytes = u.payload[old:u.descriptor.end_offset(stage)]
+            if not intra:
+                assert native_fragment(d, start, delta, stage) == (u.descriptor, old, native_bytes)
+            rx.append_bytes(n, start, delta)
+            control.append_bytes(n, old, native_bytes)
+            got = rx.decode(n, stage)
+            expected = control.decode(n, stage)
+            assert torch.equal(got.frames, expected.frames)
+            if stage >= d.reference_stage:
+                assert rx.decoder.reference_digest() == tx.reference_digest()
+            records.append({
+                "unit": n, "qp": qp, "stage": stage, "reference_stage": d.reference_stage,
+                "native_wire_B": len(write_unit(u.descriptor)) + data_wire_bytes(u.descriptor.end_offset(stage)),
+                "compact_wire_B": len(write_unit(d)) + data_wire_bytes(stop),
+                "identical_pixels": True,
+            })
+        rx.retire(n)
+        control.retire(n)
+    archive("compact-ld", input_digest, records, b.identity)

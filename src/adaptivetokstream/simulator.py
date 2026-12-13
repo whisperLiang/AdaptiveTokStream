@@ -104,7 +104,7 @@ class Simulation:
                 isolated=hello.mode == "live" and backend.capabilities.isolate_native_peers)
         else:
             decoder.reset()
-        max_units = cfg.streaming.effective_max_units(float(hello.fps), backend.capabilities.frames_per_unit)
+        max_units = self.tx.max_units
         receiver = ProgressiveReceiver(decoder, backend.identity, backend.capabilities,
                                        cfg.streaming.max_bytes, max_units)
         lead = default_lazy_render_lead_s(backend.capabilities, hello.mode, hello.delay_ms)
@@ -123,7 +123,8 @@ class Simulation:
         self.hello_arrived = False
         self.eos_acked = False
         self.eos_reply_sent = False
-        self.feedback = FeedbackState(cfg.streaming.feedback_ms / 1000, measured_link=True)
+        self.feedback = FeedbackState(cfg.streaming.feedback_ms / 1000, measured_link=True,
+                                      immediate_retire=hello.mode == "live" and cfg.streaming.immediate_retire)
         self.queue: list[tuple[float, int, Event]] = []
         self.sequence = itertools.count()
         self.wake_at: float | None = None
@@ -287,11 +288,11 @@ class Simulation:
                       "FRAME_CAPTURED")
 
     def _encode_ready(self) -> None:
-        if self.assembly is None or self.encode_busy or not self.tx.may_offer:
+        if self.assembly is None or self.encode_busy:
             return
         if self.config.streaming.shared_gpu and self.play.receiver.in_flight:
             return
-        if ready := self.assembly.take(self.captured):
+        if ready := self.tx.take_live(self.assembly, self.captured, self.now, self.forward.available_at):
             frames, intra = ready
             frame = frames.frame_ids[0]
             self.play.log("UNIT_READY", (frames.pts_us[-1] - self.hello.pts_us[0]) / 1e6,
@@ -325,7 +326,7 @@ class Simulation:
         d = encoded.descriptor
         self.play.log("ENCODE_DONE", self.now, unit=d.unit_id, encode_ms=1000 * elapsed,
                       qp=d.qp, serialize_ms=serialized_ms, full_stage=d.full_stage)
-        self.tx.offer(encoded)
+        self.tx.offer(encoded, now=self.now)
         assert self.assembly is not None
         self.tx.exhausted = self.assembly.plan() is None
 

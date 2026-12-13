@@ -1,0 +1,25 @@
+# Both endpoints must support the compact LD UNIT index.
+codec:
+  backend: pht_ld
+  checkpoint: ../artifacts/weights/PHT-Tok
+  variant: drec
+  layers: 8
+  reference_stage: 5
+  device: cuda:0
+network:
+  pacing: kernel
+  initial_estimate_mbps: 3.0
+  rtt_ms: 35.0
+  jitter_ms: 5.0
+streaming:
+  mode: live
+  policy: deadline_mpc
+  delay_ms: 400
+  gop_frames: 129
+  feedback_ms: 100
+  max_units: null
+  immediate_retire: true
+  live_catch_up: true
+  joint_reference: true
+  compact_ld: true
+seed: 272026

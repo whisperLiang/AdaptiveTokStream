@@ -53,12 +53,14 @@ class Playback:
     def __init__(self, hello: Hello, receiver: ProgressiveReceiver,
                  sink: Callable[[Any, int], None] | None = None, *,
                  lazy_render_lead_s: float | None = None,
+                 partial_prefix_lead_s: float | None = None,
                  atomic_policy: str | None = None,
                  locked_stages: dict[int, int] | None = None):
         self.hello = hello
         self.receiver = receiver
         self.sink = sink
         self.lazy_render_lead_s = lazy_render_lead_s
+        self.partial_prefix_lead_s = partial_prefix_lead_s
         self.atomic_policy = atomic_policy
         self.locked_stages = locked_stages
         self.decode_finish: dict[int, float] = {}
@@ -69,6 +71,7 @@ class Playback:
         self.mapping: dict[int, int] = {}
         self.pending_acks: dict[int, Ack] = {}
         self.urgent_ack = False
+        self.urgent_credit = False
         self.recovery: int | None = None
         self.last_recover: int | None = None
         self.last_frame: int | None = None
@@ -90,7 +93,8 @@ class Playback:
         return min(wakeup, self._reference_expiry(state))
 
     def _lazy_render_wakeup(self) -> float:
-        if self.lazy_render_lead_s is None or self.receiver.in_flight is not None:
+        lead = self.lazy_render_lead_s if self.lazy_render_lead_s is not None else self.partial_prefix_lead_s
+        if lead is None or self.receiver.in_flight is not None:
             return inf
         wakeup = inf
         for state in self.receiver.states.values():
@@ -99,9 +103,13 @@ class Playback:
             target = state.received_stage
             if target < self._min_decodable_stage(state):
                 continue
+            if self.lazy_render_lead_s is None and (
+                state.descriptor.reference_stage <= 0 or target >= state.descriptor.reference_stage
+            ):
+                continue
             if target > state.decoded_stage or state.frames is None:
                 due = self.nominal(state.descriptor.frame_ids[0]) + self.stall_seconds
-                wakeup = min(wakeup, due - self.lazy_render_lead_s)
+                wakeup = min(wakeup, due - lead)
         return wakeup
 
     def _display_wakeup(self) -> float:
@@ -119,7 +127,11 @@ class Playback:
 
     def begin_unit(self, d: UnitDescriptor) -> None:
         self.hello.check_unit(d)
+        previous = self.receiver.last_announced
         self.receiver.begin_unit(d)
+        if d.is_intra and previous is not None and d.frame_ids[0] > previous.frame_ids[-1] + 1:
+            # Send the next actual release promptly after a live timeline jump.
+            self.urgent_credit = True
         self.mapping.update({i: d.unit_id for i in d.frame_ids if i >= self.next_frame})
         if d.frame_ids[-1] < self.next_frame:
             self.receiver.freeze(d.unit_id, 0)
@@ -163,6 +175,8 @@ class Playback:
             return state.descriptor.reference_stage
         if self.atomic_policy in ("qp_only", "full_only"):
             return state.descriptor.full_stage
+        if self.atomic_policy == "stage5_only":
+            return 1 if state.descriptor.is_intra else 5
         if self.atomic_policy == "atomic_stage" and self.locked_stages is not None:
             return self.locked_stages.get(state.descriptor.unit_id, state.descriptor.full_stage)
         return 1
@@ -214,6 +228,21 @@ class Playback:
         if state.display_frozen:
             return False if target > state.decoded_stage else None
         if self.lazy_render_lead_s is None:
+            if (
+                self.partial_prefix_lead_s is not None
+                and state.descriptor.reference_stage > 0
+                and 0 < target < state.descriptor.reference_stage
+            ):
+                due = self.nominal(state.descriptor.frame_ids[0]) + self.stall_seconds
+                next_unit_started = (
+                    self.receiver.capabilities.max_active_decode_sessions == 1
+                    and any(
+                        uid > state.descriptor.unit_id and other.received_offset > 0
+                        for uid, other in self.receiver.states.items()
+                    )
+                )
+                if not next_unit_started and (due - now) > self.partial_prefix_lead_s + 1e-9:
+                    return None
             return True if target > state.decoded_stage else None
         return self._lazy_render(state, target, now)
 
@@ -257,9 +286,7 @@ class Playback:
             self.log("PLAYBACK_STALL", due, frame=index)
         # True VOD playout waits until data arrives (no black/dropped frames),
         # only releasing if EOS has already arrived and no decode is in flight.
-        if self.eos and self.receiver.in_flight is None:
-            return False
-        return True
+        return not (self.eos and self.receiver.in_flight is None)
 
     def _display(self, index: int, state: UnitState | None, due: float, now: float) -> None:
         stalled = self.stall is not None
@@ -337,6 +364,11 @@ class Playback:
             state = rx.states[unit_id]
             if not self._releasable(state, now):
                 break
+            # Check before removal so that a batch of retirements cannot hide
+            # pressure on either of the receiver's two capacity limits.
+            if (rx.max_units - len(rx.states) <= 4
+                    or rx.max_bytes - rx.reserved < state.descriptor.full_size):
+                self.urgent_credit = True
             self._ack(state)
             rx.retire(unit_id)
 

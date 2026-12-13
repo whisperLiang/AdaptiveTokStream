@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from .backends.contracts import CodecCapabilities, UnitDescriptor
+from .backends.ld_wire import LD_OVERHEAD, native_overhead
 from .estimator import QualityEstimator, StagePriorEstimator
 from .protocol import data_wire_bytes
 
@@ -15,6 +16,7 @@ class Policy(str, Enum):
     FIXED = "fixed"
     QP_ONLY = "qp_only"
     FULL_ONLY = "full_only"
+    STAGE5_ONLY = "stage5_only"
     ATOMIC_STAGE = "atomic_stage"
     PREFIX_ONLY = "prefix_only"
     NO_DEADLINE = "no_deadline"
@@ -27,7 +29,7 @@ class Policy(str, Enum):
     @property
     def dynamic_qp(self) -> bool:
         return self in (
-            self.QP_ONLY, self.FULL_ONLY, self.ATOMIC_STAGE,
+            self.QP_ONLY, self.FULL_ONLY, self.STAGE5_ONLY, self.ATOMIC_STAGE,
             self.NO_DEADLINE, self.JOINT, self.CONTENT, self.MPC,
         )
 
@@ -37,7 +39,7 @@ class Policy(str, Enum):
 
     @property
     def atomic_delivery(self) -> bool:
-        return self in (self.QP_ONLY, self.FULL_ONLY, self.ATOMIC_STAGE)
+        return self in (self.QP_ONLY, self.FULL_ONLY, self.STAGE5_ONLY, self.ATOMIC_STAGE)
 
     @property
     def stage_stepping(self) -> bool:
@@ -76,6 +78,15 @@ class SendState:
 
 
 @dataclass(frozen=True, slots=True)
+class EncodingBudget:
+    effective_bytes_s: float
+    slack_s: float
+    allocation_s: float
+    budget_bytes: float
+    sustained_budget_bytes: float
+
+
+@dataclass(frozen=True, slots=True)
 class Decision:
     unit_id: int
     stage: int
@@ -83,6 +94,15 @@ class Decision:
     stop: int
     finish: float
     utility: float
+
+
+@dataclass(frozen=True, slots=True)
+class ReferencePrediction:
+    reference: int
+    display: int
+    finish: float
+    utility: float
+    wire_bytes: float
 
 
 class AdaptiveScheduler:
@@ -110,6 +130,23 @@ class AdaptiveScheduler:
             allow_dynamic_ref=False,
         )[0]
 
+    @staticmethod
+    def encoding_budget(state: SendState, deadline: float, duration: float, *,
+                        intra_boost: bool) -> EncodingBudget:
+        eff_gp = (
+            0.65 * state.goodput + 0.35 * state.harmonic_goodput
+            if state.harmonic_goodput > 0 else state.goodput
+        )
+        dec_s = max(0.0, state.observed_decode_ms) / 1000.0
+        slack = deadline - max(state.available, state.now) - state.one_way - dec_s
+        eff_dur = (
+            min(max(duration, 0.28 * slack), 3.5 * duration)
+            if intra_boost and slack > duration else min(duration, slack)
+        )
+        return EncodingBudget(eff_gp, slack, eff_dur,
+                              max(0.0, eff_dur * eff_gp - state.unconfirmed_bytes),
+                              max(0.0, duration * eff_gp))
+
     def choose_encoding_plan(
         self,
         caps: CodecCapabilities,
@@ -121,6 +158,7 @@ class AdaptiveScheduler:
         deadline: float,
         duration: float,
         allow_dynamic_ref: bool = False,
+        allocation: EncodingBudget | None = None,
     ) -> tuple[int | None, int]:
         if not caps.supports_qp:
             caps.check_qp(fixed)
@@ -128,33 +166,62 @@ class AdaptiveScheduler:
         if self.vod or not self.policy.dynamic_qp:
             return (caps.default_qp if fixed is None else fixed), (1 if intra else caps.reference_stage)
         unit_intra = intra or not caps.stateful_reference
-        eff_gp = (
-            0.65 * state.goodput + 0.35 * state.harmonic_goodput
-            if state.harmonic_goodput > 0 else state.goodput
+        allocation = allocation or self.encoding_budget(
+            state, deadline, duration, intra_boost=intra and caps.stateful_reference,
         )
-        dec_s = state.observed_decode_ms / 1000.0 if state.observed_decode_ms > 0 else 0.0
-        slack = deadline - max(state.available, state.now) - state.one_way - dec_s
-        eff_dur = (
-            min(max(duration, 0.28 * slack), 3.5 * duration)
-            if (intra and caps.stateful_reference and slack > duration)
-            else min(duration, slack)
-        )
-        budget = max(0.0, eff_dur * eff_gp - state.unconfirmed_bytes)
-        sustained_budget = max(0.0, duration * eff_gp)
         return self.prior.choose_encoding_plan(
             intra=unit_intra,
             count=count,
-            budget_bytes=budget,
-            sustained_budget_bytes=sustained_budget,
+            budget_bytes=allocation.budget_bytes,
+            sustained_budget_bytes=allocation.sustained_budget_bytes,
             candidates=caps.qp_candidates,
             reference_stage=caps.reference_stage,
             full=self.policy in (Policy.QP_ONLY, Policy.FULL_ONLY),
-            allow_dynamic_ref=allow_dynamic_ref and not unit_intra,
+            allow_dynamic_ref=allow_dynamic_ref and not unit_intra and self.policy is not Policy.STAGE5_ONLY,
             complexity_scale=state.complexity_scale,
         )
 
+    def predict_reference(
+        self, qp: int, low: int, full: int, state: SendState, *, deadline: float,
+        encode_s: float, compact: bool,
+    ) -> ReferencePrediction | None:
+        """Compare same-QP LD references at their best timely display prefix.
+
+        QP stays rate-limited. A temporary dip in the per-frame budget need
+        not weaken the reference if the deadline can still accommodate it.
+        The service clock already includes the outstanding send queue.
+        """
+        start = max(state.available, state.now + encode_s)
+        best: ReferencePrediction | None = None
+        for row in self.prior.ref_tier_rows:
+            if row["intra"] or row["qp"] != qp:
+                continue
+            ref, stage = int(row["reference_stage"]), int(row["stage"])
+            if ref not in (low, full) or stage < ref:
+                continue
+            estimate = self.prior.ref_tier_priors[False, qp, ref, stage]
+            size = float(row["wire_bytes_per_frame"]) * max(0.25, state.complexity_scale)
+            if compact:
+                # Conservative saving for the envelope only. Do not count
+                # the additional variable saving from the UNIT delta table.
+                size = max(1.0, size - (native_overhead(stage) - LD_OVERHEAD))
+            arrival = start + size / state.goodput + state.one_way
+            finish = max(arrival, state.decoder_available) + max(
+                estimate.decode_ms, state.observed_decode_ms
+            ) / 1000
+            if finish > deadline:
+                continue
+            if best is None or (estimate.utility, ref, -size) > (
+                best.utility, best.reference, -best.wire_bytes
+            ):
+                best = ReferencePrediction(ref, stage, finish, estimate.utility, size)
+        return best
+
     def _tier(self, view: UnitView) -> tuple[int, int]:
         d = view.descriptor
+        if self.policy is Policy.STAGE5_ONLY:
+            target = 1 if d.is_intra else 5
+            return target, target
         if self.policy is Policy.FIXED:
             fixed = min(self.fixed_stage or d.full_stage, d.full_stage)
             return fixed, fixed
@@ -186,7 +253,7 @@ class AdaptiveScheduler:
         if existing >= ceiling:
             return ()
         mandatory = (
-            self.policy in (Policy.FIXED, Policy.QP_ONLY, Policy.FULL_ONLY)
+            self.policy in (Policy.FIXED, Policy.QP_ONLY, Policy.FULL_ONLY, Policy.STAGE5_ONLY)
             or (self.policy is Policy.ATOMIC_STAGE and d.unit_id in self.locked_stages)
         )
         lower = max(existing + 1, floor if (mandatory or self.policy is Policy.ATOMIC_STAGE) else 1)

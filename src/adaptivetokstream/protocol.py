@@ -18,6 +18,7 @@ from .backends.contracts import (
     UnitDescriptor,
     require_int,
 )
+from .backends.ld_wire import LD_OVERHEAD
 from .transport import frame_message
 
 HELLO, UNIT, DATA, ACK, STATUS, RECOVER, EOS = (b"H", b"U", b"D", b"A", b"S", b"R", b"E")
@@ -29,6 +30,8 @@ DATA_HEADER_BYTES = _PACKET.size
 _UNIT = struct.Struct(">IIBBBBII")
 _PREFIX = struct.Struct(">II")
 _COMPACT_PREFIX = struct.Struct(">HB")
+_LD_DELTA = struct.Struct(">H")
+_LD_FLAG = 0x40  # outside the legal stage count (1..32)
 _TIME = struct.Struct(">q")
 _U32 = struct.Struct(">I")
 _NONE = 2**32 - 1
@@ -121,11 +124,18 @@ def write_unit(d: UnitDescriptor) -> bytes:
             break
         deltas.append((delta, r.container_bytes))
         prev = r.end_offset
-    stages_field = (d.full_stage | 0x80) if compact else d.full_stage
+    stages_field = d.full_stage | (0x80 if compact else 0) | (_LD_FLAG if d.compact_ld else 0)
     header = _UNIT.pack(d.unit_id, d.frame_ids[0], d.valid_frames, stages_field,
                         255 if d.qp is None else d.qp, d.reference_stage,
                         _NONE if d.reference_version is None else d.reference_version,
                         _NONE if d.dependency is None else d.dependency.unit_id)
+    if d.compact_ld:
+        if any(p.container_bytes != LD_OVERHEAD for p in d.prefixes):
+            raise ValueError("invalid compact LD index")
+        table = _LD_DELTA if compact else _U32
+        return frame_message(UNIT, header + b"".join(
+            table.pack(p.end_offset - d.end_offset(p.stage - 1)) for p in d.prefixes
+        ))
     body = (
         b"".join(_COMPACT_PREFIX.pack(delta, overhead) for delta, overhead in deltas)
         if compact
@@ -139,14 +149,29 @@ def read_unit(raw: bytes, hello: Hello) -> UnitDescriptor:
         raise ValueError("truncated UNIT")
     unit_id, first, count, stages_raw, qp, reference_stage, version, parent = _UNIT.unpack_from(raw)
     compact = bool(stages_raw & 0x80)
-    stages = stages_raw & 0x7F
+    compact_ld = bool(stages_raw & _LD_FLAG)
+    stages = stages_raw & 0x3F
     require_int(count, 1, MAX_FRAMES, "unit frames")
     require_int(stages, 1, MAX_STAGE, "unit prefixes")
     entry_size = _COMPACT_PREFIX.size if compact else _PREFIX.size
+    if compact_ld:
+        if hello.mode != "live" or hello.codec.backend != "pht_ld" or stages != 8:
+            raise ValueError("unexpected compact LD unit")
+        entry_size = _LD_DELTA.size if compact else _U32.size
     if first + count > len(hello.pts_us) or len(raw) != _UNIT.size + stages * entry_size:
         raise ValueError("invalid UNIT frame count or prefix table length")
     dependency = None if parent == _NONE else ReferenceDependency(parent, version)
-    if compact:
+    if compact_ld:
+        table = _LD_DELTA if compact else _U32
+        end = 0
+        entries = []
+        for index, (delta,) in enumerate(table.iter_unpack(raw[_UNIT.size:]), 1):
+            if delta < (LD_OVERHEAD + 8 if index == 1 else 4):
+                raise ValueError("invalid compact LD entropy record")
+            end += delta
+            entries.append(PrefixPoint(index, end, LD_OVERHEAD))
+        points = tuple(entries)
+    elif compact:
         points_list: list[PrefixPoint] = []
         end = 0
         for stage, (delta, overhead) in enumerate(_COMPACT_PREFIX.iter_unpack(raw[_UNIT.size:]), 1):
@@ -161,7 +186,7 @@ def read_unit(raw: bytes, hello: Hello) -> UnitDescriptor:
     d = UnitDescriptor(unit_id, tuple(range(first, first + count)), hello.pts_us[first:first + count],
                        hello.width, hello.height, hello.codec, points, None if qp == 255 else qp,
                        None if version == _NONE else version, reference_stage, parent == _NONE,
-                       dependency)
+                       dependency, compact_ld=compact_ld)
     hello.check_unit(d)
     return d
 

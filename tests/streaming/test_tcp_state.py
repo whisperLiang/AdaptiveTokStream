@@ -19,8 +19,36 @@ from adaptivetokstream.socket_runtime import Channel, ReceiverRuntime, SenderRun
 from adaptivetokstream.streaming import StreamSender
 
 
-@pytest.mark.parametrize("mode", ["vod", "live"])
-def test_event_protocol_matches_real_tcp_state_and_byte_accounting(tmp_path, fake_backend, prepared, mode):
+class ShortWritingSocket:
+    """Exercise both a short TCP write and EAGAIN in the middle of a message."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.retries = 0
+        self.split = set()
+        self.retry = False
+
+    def __getattr__(self, key):
+        return getattr(self.connection, key)
+
+    def send(self, data):
+        assert not self.connection.getblocking()
+        if self.retry:
+            self.retry = False
+            self.retries += 1
+            raise BlockingIOError
+        kind = bytes(data[4:5])
+        if kind in (b"U", b"D", b"E") and kind not in self.split:
+            self.split.add(kind)
+            self.retry = True
+            return self.connection.send(data[:3])
+        return self.connection.send(data)
+
+
+@pytest.mark.parametrize("mode,pacing", [("vod", "trace"), ("live", "trace"), ("live", "kernel")])
+def test_event_protocol_matches_real_tcp_state_and_byte_accounting(
+    tmp_path, fake_backend, prepared, mode, pacing
+):
     codec = fake_backend(8)
     asset = None
     if mode == "vod":
@@ -28,7 +56,7 @@ def test_event_protocol_matches_real_tcp_state_and_byte_accounting(tmp_path, fak
     delay = 100 if asset else 500
     hello = Hello(1, codec.identity, codec.capabilities, 16, 12, Fraction(30),
                   prepared.pts_us, mode, delay)
-    cfg = Config(network=NetworkConfig(bandwidth_mbps=100, rtt_ms=0),
+    cfg = Config(network=NetworkConfig(bandwidth_mbps=100, rtt_ms=0, pacing=pacing),
                  streaming=StreamingConfig(mode=mode, policy="fixed", delay_ms=delay, max_units=2))
     prior = StagePriorEstimator()
     schedule = AdaptiveScheduler(Policy.FIXED, prior, prior)
@@ -49,10 +77,14 @@ def test_event_protocol_matches_real_tcp_state_and_byte_accounting(tmp_path, fak
             tx = StreamSender(hello, cfg, schedule)
             video = None if asset else prepared
             encoder = None if asset else codec.create_encoder()
-            result = SenderRuntime(cfg, Channel(sender_conn, 5), tx, asset=asset,
+            conn = ShortWritingSocket(sender_conn) if pacing == "kernel" else sender_conn
+            result = SenderRuntime(cfg, Channel(conn, 5), tx, asset=asset,
                                    video=video, encoder=encoder, timeout=5,
                                    output=tmp_path / "sender").run()
             decoded = task.result(timeout=5)
+            if pacing == "kernel":
+                assert conn.retries == 3
+                assert result["forward_messages"] == decoded["forward_messages"]
     assert decoded["frame_drops"] == 0
     assert decoded["frames"] == len(prepared.pts_us)
     assert decoded["forward_application_bytes"] == result["forward_application_bytes"]

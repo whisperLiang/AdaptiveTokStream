@@ -97,8 +97,12 @@ class DecodeJob:
     render: bool
 
     def run(self, decoder: UnitDecoder) -> DecodeResult:
-        return decoder.decode_fragment(self.descriptor, self.offset, self.payload, self.stage,
-                                       render=self.render)
+        descriptor, offset, payload = self.descriptor, self.offset, self.payload
+        if descriptor.compact_ld:
+            from .backends.ld_wire import native_fragment
+
+            descriptor, offset, payload = native_fragment(descriptor, offset, payload, self.stage)
+        return decoder.decode_fragment(descriptor, offset, payload, self.stage, render=self.render)
 
 
 class ProgressiveReceiver:

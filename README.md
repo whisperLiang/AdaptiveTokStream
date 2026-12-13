@@ -88,6 +88,8 @@ python -m adaptivetokstream socket-demo --asset artifacts/ld --backend pht_ld \
 ## 复现与评测
 
 - [API、参考依赖与协议](docs/DOMAIN.md)
+- [LD 直播窗口、独立刷新与 Stage-5-Only 复测](docs/LD_P0.md)
+- [PHT-LD 参考档与显示档联合决策、紧凑封装及断连实验](docs/LD_P1.md)
 - [上游审计](docs/UPSTREAM_AUDIT.md)
 - [历史归档说明](results/README.md)
 - 统一实验入口：`python -m benchmarks <suite>`（涵盖 `cohort`、`matrix`、`replay`、`online-tcp`、`cross-host-tcp`、`portable-gates`、`statistics` 等）

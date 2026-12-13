@@ -176,17 +176,26 @@ class FrameAssembler:
         self.last_intra = 0
         self.recover = False
 
-    def plan(self) -> tuple[int, int, bool] | None:
+    def is_deferrable_periodic(self, max_defer_frames: int) -> bool:
+        start = self.next_frame
+        if (start <= 0 or start >= len(self.video.pts_us) or self.recover
+                or not self.gop_frames or not self.capabilities.stateful_reference
+                or max_defer_frames <= 0):
+            return False
+        age = start - self.last_intra
+        return self.gop_frames <= age < self.gop_frames + max_defer_frames
+
+    def plan(self, *, defer_periodic: bool = False) -> tuple[int, int, bool] | None:
         start = self.next_frame
         if start == len(self.video.pts_us):
             return None
-        periodic = self.gop_frames and start - self.last_intra >= self.gop_frames
+        periodic = self.gop_frames and start - self.last_intra >= self.gop_frames and not defer_periodic
         intra = self.capabilities.stateful_reference and (start == 0 or self.recover or bool(periodic))
         count = self.capabilities.intra_frames_per_unit if intra else self.capabilities.frames_per_unit
         return start, min(start + count, len(self.video.pts_us)), intra
 
-    def take(self, captured_frames: int) -> tuple[FrameBatch, bool] | None:
-        plan = self.plan()
+    def take(self, captured_frames: int, *, defer_periodic: bool = False) -> tuple[FrameBatch, bool] | None:
+        plan = self.plan(defer_periodic=defer_periodic)
         if plan is None or plan[1] > captured_frames:
             return None
         first, stop, intra = plan

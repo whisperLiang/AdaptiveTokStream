@@ -15,7 +15,11 @@ streaming:
   delay_ms: 1000
   gop_frames: 129
   feedback_ms: 100
-  max_units: 8
+  max_units: null  # automatic for live, 8 for VOD
+  immediate_retire: true
+  live_catch_up: true
+  joint_reference: false  # PHT-LD L8 live deadline_mpc only
+  compact_ld: false  # requires compatible receiver
   max_bytes: 33554432
   horizon_ms: 500
   shared_gpu: true

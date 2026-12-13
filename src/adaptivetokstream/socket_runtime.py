@@ -95,6 +95,8 @@ def _linux_tcp_telemetry(sock: socket.socket) -> dict[str, int | float] | None:
             "min_rtt_ms": ti.tcpi_min_rtt / 1000.0,
             "rttvar_ms": ti.tcpi_rttvar / 1000.0,
             "snd_cwnd": int(ti.tcpi_snd_cwnd),
+            "rto_ms": ti.tcpi_rto / 1000.0,
+            "backoff": int(ti.tcpi_backoff),
             "snd_mss": int(ti.tcpi_snd_mss),
             "unacked": int(ti.tcpi_unacked),
             "notsent_bytes": int(ti.tcpi_notsent_bytes),
@@ -103,6 +105,7 @@ def _linux_tcp_telemetry(sock: socket.socket) -> dict[str, int | float] | None:
             "bytes_acked": int(ti.tcpi_bytes_acked),
             "bytes_retrans": int(ti.tcpi_bytes_retrans),
             "delivery_rate_mbps": ti.tcpi_delivery_rate * 8.0 / 1e6,
+            "delivery_rate_app_limited": bool(ti.tcpi_flags & 1),
         }
     except OSError:
         return None
@@ -148,7 +151,10 @@ class Channel:
         readable, _, _ = select.select([self.connection], [], [], max(0.0, wait))
         if not readable:
             return []
-        data = self.connection.recv(128 * 1024)
+        try:
+            data = self.connection.recv(128 * 1024)
+        except BlockingIOError:
+            return []
         if not data:
             self.closed = True
             self.reader.finish()
@@ -225,7 +231,8 @@ class ReceiverRuntime:
         self.audit = audit
         self.ledger = ByteLedger()
         self.start = time.monotonic()
-        self.feedback = FeedbackState(cfg.streaming.feedback_ms / 1000, measured_link=False)
+        self.feedback = FeedbackState(cfg.streaming.feedback_ms / 1000, measured_link=False,
+                                      immediate_retire=hello.mode == "live" and cfg.streaming.immediate_retire)
         self.peak_reserved = 0
         self.future: Future[tuple[DecodeResult, float]] | None = None
 
@@ -241,12 +248,20 @@ class ReceiverRuntime:
                 async_sink = _AsyncFrameSink(writer)
                 try:
                     lead = default_lazy_render_lead_s(self.hello.capabilities, self.hello.mode, self.hello.delay_ms)
+                    partial_lead = (
+                        0.035
+                        if lead is None
+                        and self.hello.mode == "live"
+                        and self.hello.capabilities.incremental_entropy_decode
+                        else None
+                    )
                     atomic_policy = (
                         self.cfg.streaming.policy
-                        if self.cfg.streaming.policy in ("qp_only", "full_only", "atomic_stage") else None
+                        if self.cfg.streaming.policy in ("qp_only", "full_only", "stage5_only", "atomic_stage") else None
                     )
                     playback = Playback(self.hello, self.receiver, async_sink.write,
-                                        lazy_render_lead_s=lead, atomic_policy=atomic_policy)
+                                        lazy_render_lead_s=lead, partial_prefix_lead_s=partial_lead,
+                                        atomic_policy=atomic_policy)
                     self._loop(playback, pool)
                 finally:
                     async_sink.close()
@@ -257,7 +272,7 @@ class ReceiverRuntime:
         result = {**playback.report(), **self.ledger.report(), "model_load_ms": self.model_load_ms,
                   "clock": "receiver monotonic since negotiated HELLO", "elapsed_seconds": self.now(),
                   "reconstruction_format": "NUT/rgb24",
-                  "peak_receive_reserved_bytes": self.peak_reserved}
+                  "peak_receive_reserved_bytes": self.peak_reserved, "max_units": self.receiver.max_units}
         if self.audit is not None:
             result.update(self.audit.report())
         write_json(self.output / "receiver.json", result)
@@ -372,6 +387,27 @@ def run_receiver(cfg: Config, args) -> dict:
     _warmup_live_cuda_codec(cfg, backend, decoder=decoder)
     load_ms = (time.monotonic() - begin) * 1000
     try:
+        if cfg.network.transport == "udp":
+            from .udp_runtime import UdpReceiverRuntime, wait_udp_hello
+
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.bind((args.host, args.port))
+                if args.ready_file is not None:
+                    write_json(args.ready_file, {"port": sock.getsockname()[1], "transport": "udp"})
+                body, size, peer = wait_udp_hello(sock, args.timeout)
+                hello = read_hello(body)
+                if hello.codec != backend.identity or hello.capabilities != backend.capabilities:
+                    raise ValueError("remote codec/weights or capabilities differ from the local decoder")
+                max_units = cfg.streaming.effective_max_units(
+                    float(hello.fps), backend.capabilities.frames_per_unit, cfg.network.rtt_ms,
+                )
+                receiver = ProgressiveReceiver(
+                    decoder, backend.identity, backend.capabilities,
+                    cfg.streaming.max_bytes, max_units,
+                )
+                return UdpReceiverRuntime(
+                    cfg, sock, peer, receiver, args.output, hello, args.timeout, load_ms, audit=audit
+                ).run(size)
         with socket.create_server((args.host, args.port)) as listener:
             listener.settimeout(args.timeout)
             if args.ready_file is not None:
@@ -384,7 +420,7 @@ def run_receiver(cfg: Config, args) -> dict:
                 if hello.codec != backend.identity or hello.capabilities != backend.capabilities:
                     raise ValueError("remote codec/weights or capabilities differ from the local decoder")
                 max_units = cfg.streaming.effective_max_units(
-                    float(hello.fps), backend.capabilities.frames_per_unit,
+                    float(hello.fps), backend.capabilities.frames_per_unit, cfg.network.rtt_ms,
                 )
                 receiver = ProgressiveReceiver(
                     decoder, backend.identity, backend.capabilities,
@@ -410,7 +446,7 @@ def _wait_hello(channel: Channel, timeout: float) -> tuple[bytes, bytes, int]:
 
 class SenderRuntime:
     KERNEL_QUEUE_LIMIT_BYTES = 24_576
-    KERNEL_NOTSENT_LOWAT = 16_384
+    KERNEL_NOTSENT_LOWAT = KERNEL_QUEUE_LIMIT_BYTES
 
     def __init__(self, cfg: Config, channel: Channel, tx: StreamSender, *,
                  asset: VideoAsset | None, video, encoder, timeout: float, output: Path,
@@ -426,6 +462,10 @@ class SenderRuntime:
         self.assembly = None if video is None or asset is not None or asset_ladder is not None else FrameAssembler(
             video, tx.hello.capabilities, tx.hello.capabilities.effective_gop(cfg.streaming.gop_frames))
         self.kernel_pacing = cfg.network.pacing == "kernel"
+        self._nonblocking = self.kernel_pacing and tx.hello.mode == "live"
+        self._partial_wire: bytes | None = None
+        self._write_offset = 0
+        self._not_writable_since: float | None = None
         if self.kernel_pacing:
             lowat_opt = getattr(socket, "TCP_NOTSENT_LOWAT", 25)
             try:
@@ -462,6 +502,10 @@ class SenderRuntime:
         assert hello is not None
         self.channel.send(hello)
         self.tx.sent(hello)
+        if self._nonblocking:
+            # A positive Python socket timeout can wait for POLLOUT inside
+            # send(). From here on the live loop owns the timeout and retries.
+            self.channel.connection.setblocking(False)
         self.start = time.monotonic()
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-tx") as pool:
             self._loop(pool)
@@ -472,6 +516,7 @@ class SenderRuntime:
             **self.tx.ledger.report(),
             "events": self.tx.events,
             "effective_config": self.cfg.to_dict(),
+            "max_units": self.tx.max_units,
             "scheduler": self.tx.scheduler_metrics(),
             "elapsed_seconds": time.monotonic() - self.start,
             "pacing": (
@@ -494,6 +539,34 @@ class SenderRuntime:
             self._pace_messages(now)
             self._read_feedback(now)
 
+    def _writable(self, now: float) -> bool:
+        if not select.select([], [self.channel.connection], [], 0)[1]:
+            if self._not_writable_since is None:
+                self._not_writable_since = now
+            return False
+        if self._not_writable_since is not None:
+            self.tx.events.append({"kind": "TCP_WRITABLE", "time": now,
+                                   "wait_ms": (now - self._not_writable_since) * 1000})
+            self._not_writable_since = None
+        return True
+
+    def _try_write(self, wire: bytes) -> bool:
+        """Retain at most one framed message. Never interleave or resend its prefix."""
+        try:
+            n = self.channel.connection.send(memoryview(wire)[self._write_offset:])
+        except BlockingIOError:
+            self._partial_wire = wire
+            return False
+        if not n:
+            raise ConnectionError("receiver disconnected during a TCP write")
+        self._write_offset += n
+        if self._write_offset < len(wire):
+            self._partial_wire = wire
+            return False
+        self._partial_wire = None
+        self._write_offset = 0
+        return True
+
     def _pace_messages(self, now: float) -> None:
         if self.kernel_pacing:
             for _ in range(8):
@@ -501,13 +574,19 @@ class SenderRuntime:
                 notsent = int(ti["notsent_bytes"]) if ti is not None else 0
                 if ti is not None:
                     self.tx.observe_kernel_telemetry(ti, now)
+                if self._nonblocking and not self._writable(now):
+                    break
                 if notsent > self.KERNEL_QUEUE_LIMIT_BYTES:
                     break
                 avail = now + notsent / max(1e4, self.tx.goodput.estimate)
-                wire = self.tx.message(now, avail)
+                wire = self._partial_wire or self.tx.message(now, avail)
                 if wire is None:
                     break
-                self.channel.send(wire)
+                if self._nonblocking:
+                    if not self._try_write(wire):
+                        break
+                else:
+                    self.channel.send(wire)
                 self.tx.sent(wire)
                 if wire[4:5] == DATA:
                     break
@@ -564,12 +643,17 @@ class SenderRuntime:
             if not self.encode.done():
                 return
             unit = self.encode.result()
-            self.tx.offer(unit)
+            self.tx.offer(unit, now=now)
             self.tx.events.append({"kind": "ENCODE_DONE", "time": now,
                                    "unit": unit.descriptor.unit_id, "qp": unit.descriptor.qp})
             self.encode = None
             self.tx.exhausted = self.assembly.plan() is None
-        if self.tx.may_offer and (ready := self.assembly.take(self.captured)):
+        # A started message must finish even if its reference chain expires.
+        # Feedback and TCP_INFO remain active while it drains.
+        if self._partial_wire is not None or self.captured <= self.assembly.next_frame:
+            return
+        available = self._available_at(now)
+        if ready := self.tx.take_live(self.assembly, self.captured, now, available):
             frames, intra = ready
             frame = frames.frame_ids[0]
             dyn_ref = bool(
@@ -578,7 +662,7 @@ class SenderRuntime:
             )
             qp, ref_stage = self.tx.choose_encoding_plan(
                 frame, len(frames.frame_ids), intra=intra, now=now,
-                available=self._available_at(now), allow_dynamic_ref=dyn_ref,
+                available=available, allow_dynamic_ref=dyn_ref,
             )
             self.tx.events.append({
                 "kind": "ENCODE_START", "time": now, "unit": frame, "qp": qp,
@@ -612,6 +696,15 @@ def run_sender(cfg: Config, args) -> dict:
         else (asset_ladder.cache_key if asset_ladder is not None else None)
     )
     policy = scheduler_for(cfg, args.prior, args.rd, hello=hello, asset_key=asset_key)
+    if cfg.network.transport == "udp":
+        from .udp_runtime import UdpSenderRuntime
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as conn:
+            conn.connect((args.host, args.port))
+            tx = StreamSender(hello, cfg, policy)
+            return UdpSenderRuntime(
+                cfg, conn, tx, video=video, encoder=encoder, timeout=args.timeout, output=args.output
+            ).run()
     with socket.create_connection((args.host, args.port), timeout=args.timeout) as conn:
         tx = StreamSender(hello, cfg, policy)
         return SenderRuntime(cfg, Channel(conn, args.timeout), tx, asset=asset, video=video,
@@ -650,9 +743,10 @@ def socket_demo(cfg: Config, args) -> dict:
                 receiver.wait(timeout=10)
     sender = json.loads((output / "sender" / "sender.json").read_bytes())
     receiver_result = json.loads((output / "receiver" / "receiver.json").read_bytes())
-    for key in ("forward_application_bytes", "reverse_application_bytes"):
-        if sender[key] != receiver_result[key]:
-            raise RuntimeError(f"independent application byte accounting disagrees: {key}")
+    if cfg.network.transport == "tcp":
+        for key in ("forward_application_bytes", "reverse_application_bytes"):
+            if sender[key] != receiver_result[key]:
+                raise RuntimeError(f"independent application byte accounting disagrees: {key}")
     result = {"sender": sender, "receiver": receiver_result, "byte_difference": 0, "independent_processes": True}
     write_json(output / "socket.json", result)
     return result

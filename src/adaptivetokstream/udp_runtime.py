@@ -1,0 +1,663 @@
+"""Real Linux kernel UDP non-HOL-blocking live sender and receiver runtimes."""
+
+from __future__ import annotations
+
+import bisect
+import select
+import socket
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+
+from .backends.contracts import DecodeResult, EncodedUnit
+from .buffer import DecodeJob, ProgressiveReceiver
+from .config import Config
+from .media import FrameAssembler, VideoWriter, write_json
+from .playback import Playback, default_lazy_render_lead_s
+from .protocol import (
+    ACK,
+    DATA,
+    EOS,
+    HELLO,
+    UNIT,
+    Ack,
+    ProgressivePacket,
+    frame_message,
+    read_unit,
+    write_ack,
+)
+from .socket_runtime import ReceiverReadAudit, _AsyncFrameSink
+from .streaming import ByteLedger, FeedbackState, StreamSender
+from .udp_transport import (
+    MAX_CHUNK_BYTES,
+    PKT_EOS,
+    PKT_FEEDBACK,
+    PKT_HELLO,
+    PKT_HELLO_ACK,
+    TIER_BASE,
+    TIER_ENH,
+    FeedbackPayload,
+    UdpCongestionControl,
+    UdpPacket,
+    UdpReceiverReassembler,
+    UdpSendScheduler,
+    encode_ts_us,
+)
+
+
+def _configure_udp_socket(sock: socket.socket) -> None:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
+    sock.setblocking(False)
+
+
+def wait_udp_hello(sock: socket.socket, timeout: float) -> tuple[bytes, int, tuple[str, int]]:
+    """Receive fragmented UDP HELLO and acknowledge it reliably."""
+    _configure_udp_socket(sock)
+    reasm = UdpReceiverReassembler()
+    stop = time.monotonic() + timeout
+    peer: tuple[str, int] | None = None
+    while time.monotonic() < stop:
+        ready, _, _ = select.select([sock], [], [], 0.01)
+        if not ready:
+            continue
+        while True:
+            try:
+                raw, addr = sock.recvfrom(4096)
+            except BlockingIOError:
+                break
+            peer = addr
+            try:
+                pkt = UdpPacket.unpack(raw)
+            except ValueError:
+                continue
+            hello_body, _, _, _ = reasm.observe_packet(pkt, len(raw), time.monotonic())
+            if hello_body is not None:
+                ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, pkt.ts_us, b"").pack()
+                for _ in range(2):
+                    try:
+                        sock.sendto(ack, peer)
+                    except OSError:
+                        pass
+                return hello_body, len(hello_body) + 5, peer
+    raise TimeoutError("UDP sender failed to negotiate HELLO")
+
+
+class UdpReceiverRuntime:
+    """Non-HOL UDP receiver sharing Playback, ProgressiveReceiver, and ReceiverReadAudit."""
+
+    def __init__(
+        self,
+        cfg: Config,
+        sock: socket.socket,
+        peer: tuple[str, int],
+        receiver: ProgressiveReceiver,
+        output: Path,
+        hello,
+        timeout: float,
+        model_load_ms: float,
+        audit: ReceiverReadAudit | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self.sock = sock
+        self.peer = peer
+        self.receiver = receiver
+        self.output = output
+        self.hello = hello
+        self.timeout = timeout
+        self.model_load_ms = model_load_ms
+        self.audit = audit
+        self.ledger = ByteLedger()
+        self.reasm = UdpReceiverReassembler()
+        self.start = time.monotonic()
+        self.feedback = FeedbackState(
+            cfg.streaming.feedback_ms / 1000,
+            measured_link=False,
+            immediate_retire=hello.mode == "live" and cfg.streaming.immediate_retire,
+        )
+        self.peak_reserved = 0
+        self.future: Future[tuple[DecodeResult, float]] | None = None
+        self._last_fb_at = 0.0
+        self._last_ack_snapshot_at = 0.0
+        self._fb_seq = 0
+        self._pending_reverse: list[bytes] = []
+
+    def now(self) -> float:
+        return time.monotonic() - self.start
+
+    def run(self, hello_bytes: int) -> dict:
+        _configure_udp_socket(self.sock)
+        self.ledger.forward(HELLO, b"", hello_bytes)
+        try:
+            with (
+                VideoWriter(
+                    self.output / "reconstruction.nut",
+                    self.hello.width,
+                    self.hello.height,
+                    self.hello.fps,
+                    uncompressed=True,
+                ) as writer,
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-rx") as pool,
+            ):
+                async_sink = _AsyncFrameSink(writer)
+                try:
+                    lead = default_lazy_render_lead_s(
+                        self.hello.capabilities, self.hello.mode, self.hello.delay_ms
+                    )
+                    partial_lead = (
+                        0.035
+                        if lead is None
+                        and self.hello.mode == "live"
+                        and self.hello.capabilities.incremental_entropy_decode
+                        else None
+                    )
+                    atomic_policy = (
+                        self.cfg.streaming.policy
+                        if self.cfg.streaming.policy in ("qp_only", "full_only", "stage5_only", "atomic_stage")
+                        else None
+                    )
+                    playback = Playback(
+                        self.hello,
+                        self.receiver,
+                        async_sink.write,
+                        lazy_render_lead_s=lead,
+                        partial_prefix_lead_s=partial_lead,
+                        atomic_policy=atomic_policy,
+                    )
+                    self._loop(playback, pool)
+                finally:
+                    async_sink.close()
+        finally:
+            if self.receiver.in_flight is not None:
+                self.receiver.fail_decode(self.receiver.in_flight)
+            self.receiver.close()
+        result = {
+            **playback.report(),
+            **self.ledger.report(),
+            "transport": "udp",
+            "udp_wire_bytes_received": self.reasm.rx_wire_bytes,
+            "udp_fec_parity_received": self.reasm.fec_parity_received,
+            "udp_fec_recovered_packets": self.reasm.fec_recovered_packets,
+            "model_load_ms": self.model_load_ms,
+            "clock": "receiver monotonic since negotiated UDP HELLO",
+            "elapsed_seconds": self.now(),
+            "reconstruction_format": "NUT/rgb24",
+            "peak_receive_reserved_bytes": self.peak_reserved,
+            "max_units": self.receiver.max_units,
+        }
+        if self.audit is not None:
+            result.update(self.audit.report())
+        write_json(self.output / "receiver.json", result)
+        return result
+
+    def _loop(self, playback: Playback, pool: ThreadPoolExecutor) -> None:
+        while self.now() < self.timeout:
+            now = self.now()
+            if self.reasm.pending_units:
+                self._try_announce_units(playback, now)
+            self._process_decoder(playback, pool, now)
+            finished = playback.eos and playback.done and self.future is None
+            rev = self.feedback.messages(playback, now, final=finished)
+            if finished:
+                rev.append(frame_message(EOS, b""))
+                self._send_feedback(now, rev)
+                # Repeat final EOS feedback robustly so reverse loss never stalls sender exit.
+                end_drain = time.monotonic() + 0.12
+                repeats = 0
+                while time.monotonic() < end_drain:
+                    ready, _, _ = select.select([self.sock], [], [], 0.015)
+                    if ready:
+                        while True:
+                            try:
+                                raw, _ = self.sock.recvfrom(4096)
+                            except BlockingIOError:
+                                break
+                            try:
+                                pkt = UdpPacket.unpack(raw)
+                            except ValueError:
+                                continue
+                            if pkt.kind == PKT_EOS:
+                                self._send_feedback(self.now(), [frame_message(EOS, b"")])
+                    if repeats < 3:
+                        self._send_feedback(self.now(), [frame_message(EOS, b"")])
+                        repeats += 1
+                return
+            if rev or self.reasm.should_send_nack(now) or (now - self._last_fb_at >= 0.025 and self.reasm.highest_seq > 0):
+                has_ack = any(len(m) >= 5 and m[4:5] == ACK for m in rev)
+                if not has_ack and now - self._last_ack_snapshot_at >= 0.05 and self.receiver.states:
+                    snap = tuple(
+                        Ack(uid, st.received_offset, st.decoded_stage, st.reference_committed)
+                        for uid, st in self.receiver.states.items()
+                        if st.received_offset > 0
+                    )
+                    if snap:
+                        rev.append(write_ack(snap))
+                        self._last_ack_snapshot_at = now
+                self._send_feedback(now, rev)
+            self.reasm.prune_unit(self.receiver.retired_through)
+            wait = max(0.0, min(0.003, playback.next_wakeup() - now))
+            ready, _, _ = select.select([self.sock], [], [], wait)
+            if ready:
+                self._drain_udp(playback)
+        raise TimeoutError("UDP receiver deadline elapsed before playback drained")
+
+    def _drain_udp(self, playback: Playback) -> None:
+        for _ in range(64):
+            try:
+                raw, addr = self.sock.recvfrom(4096)
+            except BlockingIOError:
+                break
+            self.peer = addr
+            try:
+                pkt = UdpPacket.unpack(raw)
+            except ValueError:
+                continue
+            now = self.now()
+            if pkt.kind == PKT_HELLO:
+                # Duplicate HELLO from sender handshake retry — re-ACK immediately
+                ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, pkt.ts_us, b"").pack()
+                try:
+                    self.sock.sendto(ack, self.peer)
+                except OSError:
+                    pass
+                continue
+            _, ready_units, ready_data, eos_now = self.reasm.observe_packet(pkt, len(raw), now)
+            if ready_units:
+                self._try_announce_units(playback, now)
+            for uid, offset, chunk in ready_data:
+                if uid in self.reasm.announced_units:
+                    self._deliver_data(playback, uid, offset, chunk, now)
+                elif uid > self.receiver.retired_through:
+                    self.reasm.buffered_data.setdefault(uid, []).append((offset, chunk))
+            if eos_now:
+                playback.eos = True
+
+    def _try_announce_units(self, playback: Playback, now: float) -> None:
+        """Announce ready UNIT descriptors cleanly, allowing independent I-frames to jump gaps."""
+        while self.reasm.pending_units:
+            prior = self.receiver.last_announced
+            progressed = False
+            for uid in sorted(self.reasm.pending_units):
+                if uid <= self.receiver.retired_through or uid in self.reasm.announced_units:
+                    self.reasm.pending_units.pop(uid, None)
+                    continue
+                body = self.reasm.pending_units[uid]
+                d = read_unit(body, self.hello)
+                expected_frame = 0 if prior is None else prior.frame_ids[-1] + 1
+                has_gap = d.frame_ids[0] > expected_frame
+                gap_expired = (
+                    expected_frame < playback.next_frame
+                    or (
+                        expected_frame < len(self.hello.pts_us)
+                        and now >= playback.nominal(expected_frame) - 0.025
+                    )
+                )
+                can_announce = False
+                if prior is None:
+                    can_announce = d.dependency is None and (not has_gap or gap_expired)
+                elif d.is_intra and d.unit_id > prior.unit_id:
+                    version_ok = (
+                        d.reference_version is None
+                        or prior.reference_version is None
+                        or d.reference_version > prior.reference_version
+                    )
+                    can_announce = version_ok and (not has_gap or gap_expired)
+                elif d.dependency == prior.key and not has_gap:
+                    can_announce = True
+                if not can_announce:
+                    continue
+                if len(self.receiver.states) >= self.receiver.max_units or (
+                    self.receiver.reserved + d.full_size > self.receiver.max_bytes
+                ):
+                    break
+                self.reasm.pending_units.pop(uid)
+                # If an independent I-frame jumped a gap, discard obsolete older buffered units/data.
+                if d.is_intra:
+                    for old in [u for u in self.reasm.pending_units if u < uid]:
+                        del self.reasm.pending_units[old]
+                    for old in [u for u in self.reasm.buffered_data if u < uid]:
+                        del self.reasm.buffered_data[old]
+                playback.begin_unit(d)
+                self.ledger.forward(UNIT, body, len(body) + 5)
+                self.peak_reserved = max(self.peak_reserved, self.receiver.reserved)
+                self.reasm.announced_units.add(uid)
+                self.reasm.highest_announced_unit = max(self.reasm.highest_announced_unit, uid)
+                for offset, chunk in self.reasm.buffered_data.pop(uid, []):
+                    self._deliver_data(playback, uid, offset, chunk, now)
+                progressed = True
+                break
+            if not progressed:
+                break
+
+    def _deliver_data(self, playback: Playback, uid: int, offset: int, chunk: bytes, now: float) -> None:
+        if uid <= self.receiver.retired_through:
+            return
+        pkt = ProgressivePacket(self.hello.stream_id, uid, offset, chunk)
+        body = pkt.serialize()
+        self.ledger.forward(DATA, body, len(body) + 5)
+        playback.receive(pkt, now)
+        self.feedback.observe(len(chunk))
+
+    def _send_feedback(self, now: float, rev: list[bytes]) -> None:
+        self._last_fb_at = now
+        self._fb_seq += 1
+        fb = self.reasm.build_feedback(now, rev)
+        raw = UdpPacket(
+            PKT_FEEDBACK, TIER_BASE, self._fb_seq, 0, 0, 1, 0, 0, 0, encode_ts_us(now), fb.pack()
+        ).pack()
+        try:
+            self.sock.sendto(raw, self.peer)
+            self.ledger.reverse(len(raw))
+        except OSError:
+            pass
+
+    def _process_decoder(self, playback: Playback, pool: ThreadPoolExecutor, now: float) -> None:
+        if self.future is not None and self.future.done():
+            self._decoded(playback, *self.future.result())
+            self.future = None
+        playback.advance(now)
+        if self.future is None and (job := playback.decode_ready(now)) is not None:
+            self.future = pool.submit(self._execute_decode, job)
+
+    def _execute_decode(self, job: DecodeJob) -> tuple[DecodeResult, float]:
+        result = job.run(self.receiver.decoder)
+        return result, self.now()
+
+    def _decoded(self, playback: Playback, result: DecodeResult, now: float) -> None:
+        job = self.receiver.in_flight
+        assert job is not None
+        self.feedback.decode_ms = result.cost.elapsed_ms
+        playback.decoded(job, result, now)
+
+
+class UdpSenderRuntime:
+    """Non-HOL UDP sender with paced CC, Stage-1 Tier-0 priority, instant stale purge, and optional UEP/FEC."""
+
+    QUEUE_LIMIT_BYTES = 24_576
+
+    def __init__(
+        self,
+        cfg: Config,
+        sock: socket.socket,
+        tx: StreamSender,
+        *,
+        video,
+        encoder,
+        timeout: float,
+        output: Path,
+    ) -> None:
+        self.cfg = cfg
+        self.sock = sock
+        self.tx = tx
+        self.encoder = encoder
+        self.timeout = timeout
+        self.output = output
+        self.assembly = FrameAssembler(
+            video, tx.hello.capabilities, tx.hello.capabilities.effective_gop(cfg.streaming.gop_frames)
+        )
+        self.cc = UdpCongestionControl(cfg.network.initial_estimate_mbps, cfg.network.rtt_ms)
+        self.udp = UdpSendScheduler(enable_fec=cfg.network.udp_fec)
+        self.start = time.monotonic()
+        self.eos_received = False
+        self.encode: Future[EncodedUnit] | None = None
+        self.captured = 0
+        self.media_times = tuple((pts - tx.hello.pts_us[0]) / 1e6 for pts in tx.hello.pts_us)
+        self._abandoned_synced: set[int] = set()
+        self._abandoned_purged_bytes = 0
+        self._last_pto_check = 0.0
+        self._last_telemetry_at = -1.0
+        self._last_fb_seq = 0
+
+    def _negotiate_hello(self) -> None:
+        _configure_udp_socket(self.sock)
+        hello_wire = self.tx.message(0.0, 0.0)
+        assert hello_wire is not None and hello_wire[4:5] == HELLO
+        hello_body = hello_wire[5:]
+        chunks = [hello_body[i : i + MAX_CHUNK_BYTES] for i in range(0, len(hello_body), MAX_CHUNK_BYTES)]
+        stop = time.monotonic() + min(15.0, self.timeout)
+        last_tx = 0.0
+        while time.monotonic() < stop:
+            now_m = time.monotonic()
+            if now_m - last_tx >= 0.04:
+                for idx, chunk in enumerate(chunks):
+                    pkt = UdpPacket(
+                        PKT_HELLO, TIER_BASE, 0, 0, idx, len(chunks), 0, 0, idx * MAX_CHUNK_BYTES,
+                        encode_ts_us(now_m - self.start), chunk,
+                    ).pack()
+                    try:
+                        self.sock.send(pkt)
+                    except OSError:
+                        pass
+                last_tx = now_m
+            ready, _, _ = select.select([self.sock], [], [], 0.01)
+            if not ready:
+                continue
+            while True:
+                try:
+                    raw = self.sock.recv(4096)
+                except BlockingIOError:
+                    break
+                try:
+                    pkt = UdpPacket.unpack(raw)
+                except ValueError:
+                    continue
+                if pkt.kind == PKT_HELLO_ACK:
+                    self.tx.sent(hello_wire)
+                    return
+        raise TimeoutError("UDP sender timed out waiting for HELLO_ACK")
+
+    def run(self) -> dict:
+        self._negotiate_hello()
+        self.start = time.monotonic()
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-tx") as pool:
+            self._loop(pool)
+        if self.encoder is not None:
+            self.encoder.close()
+        final_ti = self.cc.telemetry_dict(self.udp.queued_bytes(), len(self.udp.unacked))
+        report = {
+            **self.tx.ledger.report(),
+            "transport": "udp",
+            "udp_fec": self.cfg.network.udp_fec,
+            "udp_wire_bytes_sent": self.udp.wire_bytes_sent,
+            "udp_retrans_packets": self.cc.retrans_packets,
+            "udp_retrans_bytes": self.cc.retrans_bytes,
+            "udp_fec_packets_sent": self.udp.fec_packets_sent,
+            "udp_fec_bytes_sent": self.udp.fec_bytes_sent,
+            "udp_abandoned_purged_bytes": self._abandoned_purged_bytes,
+            "events": self.tx.events,
+            "effective_config": self.cfg.to_dict(),
+            "max_units": self.tx.max_units,
+            "scheduler": self.tx.scheduler_metrics(),
+            "elapsed_seconds": time.monotonic() - self.start,
+            "pacing": "kernel-udp-non-hol (delay-loss-cc+selective-nack"
+            + ("+adaptive-uep-fec)" if self.cfg.network.udp_fec else ")"),
+            "tcp_info_final": final_ti,
+        }
+        write_json(self.output / "sender.json", report)
+        return report
+
+    def _sync_telemetry(self, now: float) -> float:
+        queued = self.udp.queued_bytes()
+        if now - self._last_telemetry_at >= 0.008 or self._last_telemetry_at < 0:
+            ti = self.cc.telemetry_dict(queued, len(self.udp.unacked))
+            self.tx.observe_kernel_telemetry(ti, now)
+            self._last_telemetry_at = now
+        return now + queued / max(1e4, self.cc.pacing_bps)
+
+    def _sync_abandoned_and_retired(self) -> None:
+        self.udp.retire_through(self.tx.retired_through)
+        for uid, p in self.tx.pending.items():
+            if p.abandoned and uid not in self._abandoned_synced:
+                self._abandoned_synced.add(uid)
+                self._abandoned_purged_bytes += self.udp.abandon_unit(uid)
+
+    def _loop(self, pool: ThreadPoolExecutor) -> None:
+        while not self.eos_received:
+            now = time.monotonic() - self.start
+            if now > self.timeout:
+                raise TimeoutError("UDP sender timed out waiting for receiver drain")
+            self._offer_live(pool, now)
+            self._sync_abandoned_and_retired()
+            self._enqueue_stream_messages(now)
+            self._pace_udp(now)
+            self._read_feedback(now)
+
+    def _enqueue_stream_messages(self, now: float) -> None:
+        avail = self._sync_telemetry(now)
+        loss_active = self.cc.loss_ewma >= 0.025
+        progressive = self.cfg.streaming.selective_prefix_split
+        for _ in range(8):
+            if self.udp.queued_bytes() > self.QUEUE_LIMIT_BYTES:
+                break
+            wire = self.tx.message(now, avail)
+            if wire is None:
+                break
+            kind, body = wire[4:5], wire[5:]
+            self.tx.sent(wire)
+            if kind == UNIT:
+                d = read_unit(body, self.tx.hello)
+                self.udp.enqueue_unit_control(d.unit_id, body, duplicate=loss_active)
+            elif kind == DATA:
+                pkt = ProgressivePacket.deserialize(body)
+                pending = self.tx.pending.get(pkt.unit_id)
+                d = pending.unit.descriptor if pending is not None else None
+                self._enqueue_data_packet(pkt, d, progressive=progressive, loss_active=loss_active)
+            elif kind == EOS:
+                self.udp.enqueue_eos()
+                break
+
+    def _enqueue_data_packet(self, pkt: ProgressivePacket, d, *, progressive: bool, loss_active: bool) -> None:
+        start = pkt.byte_offset
+        end = start + len(pkt.payload)
+        if progressive and d is not None and not d.is_intra and d.reference_stage > 1:
+            s1_end = d.end_offset(1)
+            # Only split a single DATA message into separate Stage-1 vs Stage-2..5 UDP packets when
+            # the span already exceeds 1 MTU (zero header bloat on tiny 500-900 B P-frames!).
+            if start < s1_end < end and len(pkt.payload) > MAX_CHUNK_BYTES:
+                cut = s1_end - start
+                self.udp.enqueue_data_span(
+                    pkt.unit_id, start, pkt.payload[:cut], tier=TIER_BASE,
+                    protect_fec=(loss_active and cut >= 2 * MAX_CHUNK_BYTES + 1),
+                    fec_block_k=4,
+                )
+                self.udp.enqueue_data_span(
+                    pkt.unit_id, s1_end, pkt.payload[cut:], tier=TIER_ENH,
+                    protect_fec=False,
+                )
+                return
+            tier = TIER_BASE if end <= s1_end else TIER_ENH
+            # Only FEC-protect multi-chunk spans (>= 3 chunks -> <= 25% overhead) under real loss!
+            self.udp.enqueue_data_span(
+                pkt.unit_id, start, pkt.payload, tier=tier,
+                protect_fec=(tier == TIER_BASE and loss_active and len(pkt.payload) >= 2 * MAX_CHUNK_BYTES + 1),
+                fec_block_k=4,
+            )
+            return
+        # Atomic frame (Native DCVC-LD, Stage-5-Only, or I-frame): fair whole-frame XOR-FEC for >= 3 chunks
+        self.udp.enqueue_data_span(
+            pkt.unit_id, start, pkt.payload, tier=TIER_BASE,
+            protect_fec=(loss_active and len(pkt.payload) >= 2 * MAX_CHUNK_BYTES + 1),
+            fec_block_k=6,
+        )
+
+    def _pace_udp(self, now: float) -> None:
+        if now - self._last_pto_check >= 0.010:
+            self.udp.schedule_timeouts(now, self.cc.srtt_ms, self.cc.rttvar_ms)
+            self._last_pto_check = now
+        for _ in range(16):
+            if not self.udp._heap:
+                break
+            top_item = self.udp._heap[0][-1]
+            top_prio = top_item.priority
+            bypass_cc = top_prio == self.udp.PRIO_CTRL
+            bypass_cwnd = top_prio == self.udp.PRIO_RETX
+            if not self.cc.can_send(
+                now, self.udp.inflight_bytes(), bypass_cc=bypass_cc, bypass_cwnd=bypass_cwnd
+            ):
+                break
+            item = self.udp.pop_next(now)
+            if item is None:
+                break
+            try:
+                self.sock.send(item.wire_bytes)
+            except OSError:
+                break
+            self.cc.on_sent(len(item.wire_bytes), now, is_retrans=item.is_retrans)
+            now = time.monotonic() - self.start
+
+    def _read_feedback(self, now: float) -> None:
+        ready, _, _ = select.select([self.sock], [], [], 0.0015)
+        if not ready:
+            return
+        for _ in range(32):
+            try:
+                raw = self.sock.recv(4096)
+            except BlockingIOError:
+                break
+            try:
+                pkt = UdpPacket.unpack(raw)
+            except ValueError:
+                continue
+            if pkt.kind != PKT_FEEDBACK:
+                continue
+            if pkt.seq and pkt.seq <= self._last_fb_seq:
+                continue
+            if pkt.seq:
+                self._last_fb_seq = pkt.seq
+            now = time.monotonic() - self.start
+            fb = FeedbackPayload.unpack(pkt.payload)
+            self.cc.on_feedback(fb, now, inflight_bytes=self.udp.inflight_bytes())
+            self.udp.on_feedback(fb, now, self.cc.srtt_ms)
+            self.tx.ledger.reverse(len(raw))
+            for frame in fb.reverse_frames:
+                if len(frame) < 5:
+                    continue
+                kind, body = frame[4:5], frame[5:]
+                recovered = self.tx.feedback(kind, body, 0, now)
+                if recovered is not None:
+                    self.assembly.recover = True
+                if kind == EOS:
+                    self.eos_received = True
+            self._sync_abandoned_and_retired()
+            self._sync_telemetry(now)
+
+    def _offer_live(self, pool: ThreadPoolExecutor, now: float) -> None:
+        if self.tx.eos:
+            return
+        self.captured = bisect.bisect_right(self.media_times, now, lo=self.captured)
+        if self.encode is not None:
+            if not self.encode.done():
+                return
+            unit = self.encode.result()
+            self.tx.offer(unit, now=now)
+            self.tx.events.append({
+                "kind": "ENCODE_DONE", "time": now,
+                "unit": unit.descriptor.unit_id, "qp": unit.descriptor.qp,
+            })
+            self.encode = None
+            self.tx.exhausted = self.assembly.plan() is None
+        if self.captured <= self.assembly.next_frame:
+            return
+        available = self._sync_telemetry(now)
+        if ready := self.tx.take_live(self.assembly, self.captured, now, available):
+            frames, intra = ready
+            frame = frames.frame_ids[0]
+            dyn_ref = bool(
+                getattr(self.encoder, "supports_dynamic_reference", False)
+                and self.tx.scheduler.policy.stage_stepping
+            )
+            qp, ref_stage = self.tx.choose_encoding_plan(
+                frame, len(frames.frame_ids), intra=intra, now=now,
+                available=available, allow_dynamic_ref=dyn_ref,
+            )
+            self.tx.events.append({
+                "kind": "ENCODE_START", "time": now, "unit": frame, "qp": qp,
+                "t_capture": self.media_times[frame],
+                "capture_wait_ms": (frames.pts_us[-1] - frames.pts_us[0]) / 1000,
+            })
+            if dyn_ref:
+                self.encode = pool.submit(
+                    self.encoder.encode, frames, qp=qp, force_intra=intra, reference_stage=ref_stage
+                )
+            else:
+                self.encode = pool.submit(self.encoder.encode, frames, qp=qp, force_intra=intra)

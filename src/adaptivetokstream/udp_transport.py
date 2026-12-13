@@ -1,0 +1,875 @@
+"""Non-HOL-blocking UDP datagram framing, XOR-FEC/UEP, receiver reassembly, and paced CC.
+
+Designed for real Linux kernel UDP sockets across tc/netem namespaces:
+- MTU-safe (<= 1200 B payload) datagrams with zero IP fragmentation.
+- Independent per-unit, per-tier delivery: a lost enhancement fragment never blocks
+  Stage-1 base prefix delivery or subsequent units.
+- Fair adaptive XOR-FEC: protects Stage-1 base blocks (UEP) for progressive streams
+  and whole-frame blocks for atomic streams under the exact same causal loss gate.
+- Causal delay-and-loss-aware paced congestion control bridging directly into
+  StreamSender.observe_kernel_telemetry().
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+from collections import deque
+from dataclasses import dataclass, field
+from struct import Struct
+
+UDP_MAGIC = b"AU"
+UDP_HDR = Struct(">2sBBIIHHBBII")
+UDP_HDR_SIZE = UDP_HDR.size  # 26 bytes
+MAX_CHUNK_BYTES = 1140  # 26 + 1140 = 1166 B UDP payload (< 1200 B safe MTU)
+
+PKT_HELLO = 1
+PKT_UNIT = 2
+PKT_DATA = 3
+PKT_FEC = 4
+PKT_EOS = 5
+PKT_FEEDBACK = 6
+PKT_HELLO_ACK = 7
+
+TIER_BASE = 0  # Control, I-frame, Stage-1 base prefix, or atomic frame
+TIER_ENH = 1  # Stage 2..k_ref reference completion
+TIER_OPT = 2  # Optional post-reference enhancement
+
+_FB_HDR = Struct(">IIIQQIHHH")  # echo_ts_us, cum_ack_seq, highest_seq, sack_mask, rx_acked_bytes, rx_rate_bps, loss_permille, n_nacks, n_frames
+_U32 = Struct(">I")
+_U16 = Struct(">H")
+_TS_MOD = 1 << 32
+
+
+def encode_ts_us(now_s: float) -> int:
+    return round(now_s * 1_000_000.0) & 0xFFFFFFFF
+
+
+def decode_rtt_ms(now_s: float, echo_ts_us: int) -> float | None:
+    if echo_ts_us == 0:
+        return None
+    now_us = encode_ts_us(now_s)
+    diff = (now_us - echo_ts_us) & 0xFFFFFFFF
+    if diff > 10_000_000:  # > 10 s wrap/stale guard
+        return None
+    return diff / 1000.0
+
+
+@dataclass(frozen=True, slots=True)
+class UdpPacket:
+    kind: int
+    tier: int
+    seq: int
+    unit_id: int
+    frag_idx: int
+    frag_count: int
+    fec_group_id: int
+    fec_k: int
+    payload_offset: int
+    ts_us: int
+    payload: bytes
+
+    def pack(self) -> bytes:
+        return (
+            UDP_HDR.pack(
+                UDP_MAGIC,
+                self.kind,
+                self.tier,
+                self.seq & 0xFFFFFFFF,
+                self.unit_id & 0xFFFFFFFF,
+                self.frag_idx,
+                self.frag_count,
+                self.fec_group_id,
+                self.fec_k,
+                self.payload_offset & 0xFFFFFFFF,
+                self.ts_us & 0xFFFFFFFF,
+            )
+            + self.payload
+        )
+
+    @classmethod
+    def unpack(cls, raw: bytes) -> UdpPacket:
+        if len(raw) < UDP_HDR_SIZE:
+            raise ValueError("truncated UDP packet")
+        magic, kind, tier, seq, unit_id, frag_idx, frag_count, fec_gid, fec_k, offset, ts_us = (
+            UDP_HDR.unpack_from(raw)
+        )
+        if magic != UDP_MAGIC:
+            raise ValueError("invalid UDP magic")
+        return cls(
+            kind=kind,
+            tier=tier,
+            seq=seq,
+            unit_id=unit_id,
+            frag_idx=frag_idx,
+            frag_count=frag_count,
+            fec_group_id=fec_gid,
+            fec_k=fec_k,
+            payload_offset=offset,
+            ts_us=ts_us,
+            payload=raw[UDP_HDR_SIZE:],
+        )
+
+
+def encode_xor_parity(chunks: list[bytes]) -> bytes:
+    """Compute a single XOR parity payload recovering any 1 missing variable-length chunk."""
+    if not chunks:
+        raise ValueError("empty FEC group")
+    max_len = max(len(c) for c in chunks)
+    len_xor = 0
+    buf = bytearray(max_len)
+    for c in chunks:
+        len_xor ^= len(c)
+        for i, b in enumerate(c):
+            buf[i] ^= b
+    return _U16.pack(len_xor) + bytes(buf)
+
+
+def recover_xor_parity(present: list[bytes], parity: bytes) -> bytes:
+    """Recover the single missing chunk given (K-1) chunks and the XOR parity payload."""
+    if len(parity) < 2:
+        raise ValueError("truncated XOR parity payload")
+    len_xor = _U16.unpack_from(parity)[0]
+    buf = bytearray(parity[2:])
+    for c in present:
+        len_xor ^= len(c)
+        for i, b in enumerate(c):
+            buf[i] ^= b
+    if not 0 <= len_xor <= len(buf):
+        raise ValueError(f"corrupt XOR recovery length: {len_xor} vs {len(buf)}")
+    return bytes(buf[:len_xor])
+
+
+@dataclass(frozen=True, slots=True)
+class FeedbackPayload:
+    echo_ts_us: int
+    cum_ack_seq: int
+    highest_seq: int
+    sack_mask: int
+    rx_acked_bytes: int
+    rx_rate_bps: int
+    loss_permille: int
+    missing_seqs: tuple[int, ...]
+    reverse_frames: tuple[bytes, ...]
+
+    def pack(self) -> bytes:
+        nacks = self.missing_seqs[:40]
+        out = bytearray(
+            _FB_HDR.pack(
+                self.echo_ts_us & 0xFFFFFFFF,
+                self.cum_ack_seq & 0xFFFFFFFF,
+                self.highest_seq & 0xFFFFFFFF,
+                self.sack_mask & 0xFFFFFFFFFFFFFFFF,
+                self.rx_acked_bytes,
+                min(0xFFFFFFFF, max(0, self.rx_rate_bps)),
+                min(1000, max(0, self.loss_permille)),
+                len(nacks),
+                len(self.reverse_frames),
+            )
+        )
+        for s in nacks:
+            out.extend(_U32.pack(s & 0xFFFFFFFF))
+        for frame in self.reverse_frames:
+            out.extend(_U16.pack(len(frame)))
+            out.extend(frame)
+        return bytes(out)
+
+    @classmethod
+    def unpack(cls, raw: bytes) -> FeedbackPayload:
+        if len(raw) < _FB_HDR.size:
+            raise ValueError("truncated UDP feedback")
+        echo_ts, cum_ack, high_seq, sack_mask, acked_b, rate_bps, loss_pm, n_nacks, n_frames = (
+            _FB_HDR.unpack_from(raw)
+        )
+        cursor = _FB_HDR.size
+        nacks = []
+        for _ in range(n_nacks):
+            nacks.append(_U32.unpack_from(raw, cursor)[0])
+            cursor += 4
+        frames = []
+        for _ in range(n_frames):
+            flen = _U16.unpack_from(raw, cursor)[0]
+            cursor += 2
+            frames.append(raw[cursor : cursor + flen])
+            cursor += flen
+        return cls(
+            echo_ts_us=echo_ts,
+            cum_ack_seq=cum_ack,
+            highest_seq=high_seq,
+            sack_mask=sack_mask,
+            rx_acked_bytes=acked_b,
+            rx_rate_bps=rate_bps,
+            loss_permille=loss_pm,
+            missing_seqs=tuple(nacks),
+            reverse_frames=tuple(frames),
+        )
+
+
+@dataclass(slots=True)
+class _FecBlockState:
+    fec_k: int
+    base_frag_idx: int
+    base_offset: int
+    data_chunks: dict[int, tuple[int, bytes]] = field(default_factory=dict)  # rel_idx -> (offset, bytes)
+    parity: bytes | None = None
+    data_seqs: tuple[int, ...] = ()
+    recovered: bool = False
+
+
+class UdpReceiverReassembler:
+    """Non-HOL receiver reassembly with 0-RTT XOR-FEC recovery and NACK tracking."""
+
+    def __init__(self) -> None:
+        self.hello_frags: dict[int, bytes] = {}
+        self.hello_count: int | None = None
+        self.hello_body: bytes | None = None
+        self.eos_received = False
+
+        # Control descriptors wait in a map so out-of-order UNITs announce cleanly
+        # while DATA fragments are never HOL-blocked behind missing packets.
+        self.pending_units: dict[int, bytes] = {}
+        self.announced_units: set[int] = set()
+        self.highest_announced_unit: int = -1
+        self.buffered_data: dict[int, list[tuple[int, bytes]]] = {}
+
+        # FEC recovery per (unit_id, tier, fec_group_id)
+        self.fec_blocks: dict[tuple[int, int, int], _FecBlockState] = {}
+        self.fec_recovered_packets = 0
+        self.fec_parity_received = 0
+
+        # Sequence / loss / rate telemetry
+        self.cum_ack_seq = 0
+        self.highest_seq = 0
+        self.received_seqs: set[int] = set()
+        self.missing_seqs: dict[int, float] = {}  # seq -> first_missing_time
+        self.confirmed_lost_seqs: set[int] = set()
+        self.rx_data_bytes = 0
+        self.rx_wire_bytes = 0
+        self.last_echo_ts_us = 0
+        self.last_echo_rx_time = 0.0
+        self._rate_window: deque[tuple[float, int]] = deque()
+        self._seq_window: deque[int] = deque(maxlen=120)
+        self._nack_dirty = False
+        self._last_nack_sent = -1.0
+
+    def _advance_cum_ack(self) -> None:
+        while (self.cum_ack_seq + 1) in self.received_seqs:
+            self.cum_ack_seq += 1
+            self.missing_seqs.pop(self.cum_ack_seq, None)
+
+    def observe_packet(
+        self, pkt: UdpPacket, wire_len: int, now: float
+    ) -> tuple[bytes | None, list[tuple[int, bytes]], list[tuple[int, int, bytes]], bool]:
+        """Process one UDP packet.
+
+        Returns (hello_ready, ready_units, ready_data_chunks, eos_now).
+        """
+        self.rx_wire_bytes += wire_len
+        if pkt.ts_us:
+            self.last_echo_ts_us = pkt.ts_us
+            self.last_echo_rx_time = now
+
+        if pkt.seq > 0:
+            if pkt.seq > self.highest_seq:
+                for gap in range(self.highest_seq + 1, pkt.seq):
+                    if gap not in self.received_seqs and gap not in self.missing_seqs:
+                        self.missing_seqs[gap] = now
+                        self._nack_dirty = True
+                        self._seq_window.append(gap)
+                self.highest_seq = pkt.seq
+                self.received_seqs.add(pkt.seq)
+                self._seq_window.append(pkt.seq)
+            elif pkt.seq not in self.received_seqs:
+                self.received_seqs.add(pkt.seq)
+                first_miss = self.missing_seqs.pop(pkt.seq, None)
+                # Only count as genuine channel loss if delayed >= 20 ms (past normal jitter reordering!)
+                if first_miss is not None and now - first_miss >= 0.020:
+                    self.confirmed_lost_seqs.add(pkt.seq)
+            self._advance_cum_ack()
+            # Mark any gap still missing after >= 20 ms as genuinely lost (for causal FEC activation)
+            for s, t in list(self.missing_seqs.items()):
+                if now - t >= 0.020:
+                    self.confirmed_lost_seqs.add(s)
+            # Prune expired missing wire_seqs (> 64 behind or > 0.08s old: retransmissions get fresh wire_seqs!)
+            cutoff = self.highest_seq - 64
+            pruned = False
+            for old in [s for s, t in self.missing_seqs.items() if s < cutoff or now - t > 0.12]:
+                del self.missing_seqs[old]
+                pruned = True
+            if pruned:
+                self._advance_cum_ack()
+            if len(self.confirmed_lost_seqs) > 512:
+                self.confirmed_lost_seqs = {s for s in self.confirmed_lost_seqs if s >= cutoff}
+
+        self._rate_window.append((now, wire_len))
+        while self._rate_window and now - self._rate_window[0][0] > 0.25:
+            self._rate_window.popleft()
+
+        hello_ready: bytes | None = None
+        ready_units: list[tuple[int, bytes]] = []
+        ready_data: list[tuple[int, int, bytes]] = []
+        eos_now = False
+
+        if pkt.kind == PKT_HELLO:
+            if self.hello_body is None:
+                self.hello_count = pkt.frag_count
+                self.hello_frags[pkt.frag_idx] = pkt.payload
+                if len(self.hello_frags) == self.hello_count:
+                    self.hello_body = b"".join(self.hello_frags[i] for i in range(self.hello_count))
+                    hello_ready = self.hello_body
+        elif pkt.kind == PKT_UNIT:
+            if pkt.unit_id not in self.announced_units and pkt.unit_id not in self.pending_units:
+                self.pending_units[pkt.unit_id] = pkt.payload
+                ready_units.append((pkt.unit_id, pkt.payload))
+        elif pkt.kind == PKT_DATA:
+            self.rx_data_bytes += len(pkt.payload)
+            ready_data.append((pkt.unit_id, pkt.payload_offset, pkt.payload))
+            if pkt.fec_k > 0:
+                recovered = self._record_fec_data(pkt)
+                if recovered is not None:
+                    ready_data.append(recovered)
+        elif pkt.kind == PKT_FEC:
+            self.fec_parity_received += 1
+            if pkt.fec_k > 0:
+                recovered = self._record_fec_parity(pkt)
+                if recovered is not None:
+                    ready_data.append(recovered)
+        elif pkt.kind == PKT_EOS and not self.eos_received:
+            self.eos_received = True
+            eos_now = True
+
+        return hello_ready, ready_units, ready_data, eos_now
+
+    def _record_fec_data(self, pkt: UdpPacket) -> tuple[int, int, bytes] | None:
+        key = (pkt.unit_id, pkt.tier, pkt.fec_group_id)
+        rel = pkt.frag_idx
+        base_offset = pkt.payload_offset - rel * MAX_CHUNK_BYTES
+        block = self.fec_blocks.get(key)
+        if block is None:
+            block = _FecBlockState(pkt.fec_k, 0, base_offset)
+            self.fec_blocks[key] = block
+        if 0 <= rel < block.fec_k and rel not in block.data_chunks:
+            block.data_chunks[rel] = (pkt.payload_offset, pkt.payload)
+        return self._try_recover(key, block)
+
+    def _record_fec_parity(self, pkt: UdpPacket) -> tuple[int, int, bytes] | None:
+        hdr_len = 4 * pkt.fec_k
+        if pkt.fec_k <= 0 or len(pkt.payload) < hdr_len + 2:
+            return None
+        data_seqs = tuple(_U32.unpack_from(pkt.payload, 4 * i)[0] for i in range(pkt.fec_k))
+        parity_body = pkt.payload[hdr_len:]
+        key = (pkt.unit_id, pkt.tier, pkt.fec_group_id)
+        block = self.fec_blocks.get(key)
+        if block is None:
+            block = _FecBlockState(pkt.fec_k, 0, pkt.payload_offset)
+            self.fec_blocks[key] = block
+        else:
+            block.base_offset = pkt.payload_offset
+        block.parity = parity_body
+        block.data_seqs = data_seqs
+        return self._try_recover(key, block)
+
+    def _try_recover(
+        self, key: tuple[int, int, int], block: _FecBlockState
+    ) -> tuple[int, int, bytes] | None:
+        if block.recovered or block.parity is None or len(block.data_chunks) != block.fec_k - 1:
+            return None
+        missing_rel = next(i for i in range(block.fec_k) if i not in block.data_chunks)
+        present = [chunk for _, chunk in block.data_chunks.values()]
+        recovered_bytes = recover_xor_parity(present, block.parity)
+        # Reconstruct exact byte offset: every non-last chunk in a group is MAX_CHUNK_BYTES.
+        offset = block.base_offset + missing_rel * MAX_CHUNK_BYTES
+        block.data_chunks[missing_rel] = (offset, recovered_bytes)
+        block.recovered = True
+        self.fec_recovered_packets += 1
+        self.rx_data_bytes += len(recovered_bytes)
+        # Suppress redundant NACK/retransmission for the already-recovered data packet in 0 RTT,
+        # while recording the true underlying packet loss so causal FEC stays informed!
+        if missing_rel < len(block.data_seqs) and block.data_seqs[missing_rel] > 0:
+            rec_seq = block.data_seqs[missing_rel]
+            self.missing_seqs.pop(rec_seq, None)
+            self.received_seqs.add(rec_seq)
+            self.confirmed_lost_seqs.add(rec_seq)
+            self._advance_cum_ack()
+        return (key[0], offset, recovered_bytes)
+
+    def prune_unit(self, retired_through: int) -> None:
+        for uid in [u for u in self.pending_units if u <= retired_through]:
+            del self.pending_units[uid]
+        for uid in [u for u in self.buffered_data if u <= retired_through]:
+            del self.buffered_data[uid]
+        for key in [k for k in self.fec_blocks if k[0] <= retired_through]:
+            del self.fec_blocks[key]
+
+    def rx_rate_bps(self, now: float) -> int:
+        if len(self._rate_window) < 2:
+            return 0
+        span = max(0.02, now - self._rate_window[0][0])
+        total = sum(b for _, b in self._rate_window)
+        return round(total / span)
+
+    def loss_permille(self) -> int:
+        if not self._seq_window:
+            return 0
+        recent = set(self._seq_window)
+        lost = sum(1 for s in recent if s in self.confirmed_lost_seqs)
+        return round(1000.0 * lost / len(recent))
+
+    def _nack_eligible(self, seq: int, first_miss: float, now: float) -> bool:
+        age = now - first_miss
+        # Jitter-immune threshold: wait >= 16 ms OR (>= 3 packets ahead AND >= 6 ms)
+        return age >= 0.016 or (self.highest_seq - seq >= 3 and age >= 0.006)
+
+    def should_send_nack(self, now: float) -> bool:
+        if not self.missing_seqs:
+            return False
+        if not any(self._nack_eligible(s, t, now) for s, t in self.missing_seqs.items()):
+            return False
+        if self._nack_dirty and now - self._last_nack_sent >= 0.008:
+            return True
+        return now - self._last_nack_sent >= 0.022
+
+    def build_feedback(self, now: float, reverse_frames: list[bytes]) -> FeedbackPayload:
+        # Advance confirmed losses for gaps still missing >= 20 ms
+        for s, t in self.missing_seqs.items():
+            if now - t >= 0.020:
+                self.confirmed_lost_seqs.add(s)
+        nacks = tuple(sorted(s for s, t in self.missing_seqs.items() if self._nack_eligible(s, t, now))[:40])
+        self._nack_dirty = any(not self._nack_eligible(s, t, now) for s, t in self.missing_seqs.items())
+        if nacks:
+            self._last_nack_sent = now
+        # Echo timestamp AT MOST ONCE and subtract receiver hold time (RFC 9002 ack_delay)
+        # so periodic feedbacks during idle/outage periods NEVER corrupt sender RTT!
+        echo_ts = 0
+        if self.last_echo_ts_us:
+            hold_s = max(0.0, now - self.last_echo_rx_time)
+            if hold_s < 0.25:
+                echo_ts = (self.last_echo_ts_us + round(hold_s * 1_000_000.0)) & 0xFFFFFFFF
+            self.last_echo_ts_us = 0
+        # Build QUIC-style 64-bit SACK bitmap anchored backward from highest_seq:
+        # bit i == 1 iff (highest_seq - i) was received or 0-RTT FEC recovered!
+        # Never stalls when a dropped wire_seq is retransmitted under a fresh monotonic wire_seq.
+        sack_mask = 0
+        for bit in range(64):
+            seq = self.highest_seq - bit
+            if seq <= 0:
+                break
+            if seq in self.received_seqs:
+                sack_mask |= 1 << bit
+        return FeedbackPayload(
+            echo_ts_us=echo_ts,
+            cum_ack_seq=self.cum_ack_seq,
+            highest_seq=self.highest_seq,
+            sack_mask=sack_mask,
+            rx_acked_bytes=self.rx_wire_bytes,
+            rx_rate_bps=self.rx_rate_bps(now),
+            loss_permille=self.loss_permille(),
+            missing_seqs=nacks,
+            reverse_frames=tuple(reverse_frames),
+        )
+
+
+@dataclass(slots=True)
+class _QueuedUdp:
+    priority: int
+    unit_id: int
+    seq: int
+    pkt: UdpPacket
+    wire_bytes: bytes
+    send_count: int = 0
+    last_sent: float = -1.0
+    acked: bool = False
+    is_retrans: bool = False
+
+
+class UdpCongestionControl:
+    """Causal delay-and-loss-aware paced congestion controller for real kernel UDP."""
+
+    MIN_RATE_BPS = 40_000.0  # 320 kbps floor
+    MAX_RATE_BPS = 4_000_000.0  # 32 Mbps ceiling
+
+    def __init__(self, initial_mbps: float, rtt_ms: float) -> None:
+        self.pacing_bps = max(self.MIN_RATE_BPS, min(self.MAX_RATE_BPS, min(initial_mbps, 2.0) * 125_000.0))
+        self.srtt_ms = max(5.0, float(rtt_ms))
+        self.min_rtt_ms = self.srtt_ms
+        self.rttvar_ms = 2.0
+        self.delivery_bps = self.pacing_bps
+        self._delivery_hist: deque[tuple[float, float]] = deque()
+        self.max_delivery_bps = self.pacing_bps
+        self.loss_ewma = 0.0
+        self.bytes_acked = 0
+        self.retrans_packets = 0
+        self.retrans_bytes = 0
+        self._next_send_at = 0.0
+        self._last_decrease_at = -1.0
+        self._last_increase_at = -1.0
+        self._last_fb_at = -1.0
+        self._last_fb_acked = 0
+        self._min_rtt_updated_at = 0.0
+
+    def _record_delivery(self, rate_bps: float, now: float) -> None:
+        if rate_bps <= 0.0:
+            return
+        self._delivery_hist.append((now, rate_bps))
+        while self._delivery_hist and now - self._delivery_hist[0][0] > 2.0:
+            self._delivery_hist.popleft()
+        self.max_delivery_bps = max(r for _, r in self._delivery_hist)
+
+    def on_feedback(self, fb: FeedbackPayload, now: float, *, inflight_bytes: int) -> None:
+        rtt = decode_rtt_ms(now, fb.echo_ts_us)
+        if rtt is not None and 0.5 < rtt < 1500.0:
+            diff = abs(rtt - self.srtt_ms)
+            self.rttvar_ms = 0.75 * self.rttvar_ms + 0.25 * diff
+            self.srtt_ms = 0.875 * self.srtt_ms + 0.125 * rtt
+            if rtt < self.min_rtt_ms or (now - self._min_rtt_updated_at > 6.0 and rtt < 1.15 * self.min_rtt_ms):
+                self.min_rtt_ms = rtt
+                self._min_rtt_updated_at = now
+
+        jitter_guard = min(self.rttvar_ms, 8.0)
+        q_ms = max(0.0, self.srtt_ms - (self.min_rtt_ms + 1.8 * jitter_guard))
+        pipe_loaded = inflight_bytes >= 4 * MAX_CHUNK_BYTES or q_ms > 10.0
+
+        if fb.rx_acked_bytes > self.bytes_acked:
+            if self._last_fb_at >= 0 and now - self._last_fb_at >= 0.020:
+                inst = (fb.rx_acked_bytes - self._last_fb_acked) / (now - self._last_fb_at)
+                if inst > 0 and (pipe_loaded or inst > self.delivery_bps):
+                    alpha = 0.40 if inst < self.delivery_bps else 0.25
+                    self.delivery_bps = (1.0 - alpha) * self.delivery_bps + alpha * inst
+                    self._record_delivery(inst, now)
+            self._last_fb_at = now
+            self._last_fb_acked = fb.rx_acked_bytes
+            self.bytes_acked = fb.rx_acked_bytes
+        if fb.rx_rate_bps > 0:
+            r = float(fb.rx_rate_bps)
+            if pipe_loaded or r > self.delivery_bps:
+                if r < self.delivery_bps:
+                    self.delivery_bps = 0.6 * self.delivery_bps + 0.4 * r
+                else:
+                    self.delivery_bps = 0.8 * self.delivery_bps + 0.2 * r
+                self._record_delivery(r, now)
+
+        loss_now = fb.loss_permille / 1000.0
+        self.loss_ewma = 0.70 * self.loss_ewma + 0.30 * loss_now
+
+        rtt_s = max(0.025, self.srtt_ms / 1000.0)
+        if q_ms > 16.0 and now - self._last_decrease_at >= rtt_s:
+            # Delay-based queue drain (tracks bandwidth cliffs without over-reacting to 5ms normal jitter!)
+            target = min(self.pacing_bps * 0.84, max(self.MIN_RATE_BPS, 0.94 * self.delivery_bps))
+            self.pacing_bps = max(self.MIN_RATE_BPS, target)
+            self._last_decrease_at = now
+        elif loss_now > 0.04 and q_ms > 10.0 and now - self._last_decrease_at >= rtt_s:
+            # Congestive queue-tail drop backoff (preserves rate on random 5-10% wireless loss with empty queue!)
+            target = min(self.pacing_bps * 0.85, max(self.MIN_RATE_BPS, 0.94 * self.delivery_bps))
+            self.pacing_bps = max(self.MIN_RATE_BPS, target)
+            self._last_decrease_at = now
+        elif (
+            q_ms < 8.0
+            and now - self._last_increase_at >= rtt_s
+            and (inflight_bytes >= 0.40 * self.max_inflight_bytes() or self.delivery_bps >= 0.82 * self.pacing_bps)
+        ):
+            # Probe upward cleanly when queue is shallow and pipe is utilized
+            self.pacing_bps = min(self.MAX_RATE_BPS, self.pacing_bps * 1.15 + 15_000.0)
+            self._last_increase_at = now
+        elif (
+            q_ms < 6.0
+            and inflight_bytes >= 2 * MAX_CHUNK_BYTES
+            and self.pacing_bps < 750_000.0
+            and now - self._last_increase_at >= 2.0 * rtt_s
+        ):
+            # Gentle post-cliff recovery probe when queue is empty so encoder can climb back from 1 Mbps cliffs
+            self.pacing_bps = min(750_000.0, self.pacing_bps * 1.12 + 12_000.0)
+            self._last_increase_at = now
+
+    def max_inflight_bytes(self) -> float:
+        if self.bytes_acked == 0:
+            # TCP-like IW10 initial flight limit so first I-frame never overflows shallow 80ms queues
+            return 10.0 * MAX_CHUNK_BYTES
+        bdp = self.pacing_bps * max(self.srtt_ms, 20.0) / 1000.0
+        return max(8.0 * MAX_CHUNK_BYTES, 1.50 * bdp)
+
+    def can_send(
+        self, now: float, inflight_bytes: int, *, bypass_cc: bool = False, bypass_cwnd: bool = False
+    ) -> bool:
+        if bypass_cc:
+            return True
+        if now < self._next_send_at:
+            return False
+        if bypass_cwnd:
+            return True
+        return inflight_bytes <= self.max_inflight_bytes()
+
+    def on_sent(self, wire_bytes: int, now: float, *, is_retrans: bool = False) -> None:
+        if is_retrans:
+            self.retrans_packets += 1
+            self.retrans_bytes += wire_bytes
+        # Smooth token-bucket pacing (capped burst allowance of 2 ms)
+        start = max(now - 0.002, self._next_send_at)
+        self._next_send_at = start + wire_bytes / max(self.MIN_RATE_BPS, self.pacing_bps)
+
+    def telemetry_dict(self, queued_bytes: int, inflight_packets: int) -> dict[str, int | float | bool]:
+        """Bridge into StreamSender.observe_kernel_telemetry()."""
+        cwnd_pkts = max(2, round(self.max_inflight_bytes() / MAX_CHUNK_BYTES))
+        rto_ms = max(60.0, self.srtt_ms + 4.0 * max(5.0, self.rttvar_ms))
+        jitter_guard = min(self.rttvar_ms, 8.33)
+        q_ms = max(0.0, self.srtt_ms - (self.min_rtt_ms + 2.0 * jitter_guard))
+        reported_bps = self.pacing_bps
+        if self.bytes_acked > 40_000 and q_ms > 10.0:
+            reported_bps = min(self.pacing_bps, max(self.delivery_bps * 1.05, self.MIN_RATE_BPS))
+        return {
+            "rtt_ms": self.srtt_ms,
+            "min_rtt_ms": self.min_rtt_ms,
+            "rttvar_ms": self.rttvar_ms,
+            "snd_cwnd": cwnd_pkts,
+            "snd_mss": MAX_CHUNK_BYTES,
+            "unacked": inflight_packets,
+            "notsent_bytes": queued_bytes,
+            "total_retrans": self.retrans_packets,
+            "bytes_retrans": self.retrans_bytes,
+            "bytes_acked": self.bytes_acked,
+            "delivery_rate_mbps": reported_bps / 125_000.0,
+            "delivery_rate_app_limited": inflight_packets < 2 and q_ms < 10.0,
+            "rto_ms": rto_ms,
+            "backoff": 0,
+        }
+
+
+class UdpSendScheduler:
+    """Priority-ordered non-HOL UDP packetizer with selective NACK/PTO and optional XOR-FEC."""
+
+    # Lower number = higher priority
+    PRIO_CTRL = 0
+    PRIO_RETX = 1
+    PRIO_BASE = 2
+    PRIO_ENH = 3
+
+    def __init__(self, *, enable_fec: bool = False) -> None:
+        self.enable_fec = enable_fec
+        self._seq = 0
+        self._order = 0
+        self._heap: list[tuple[int, int, int, int, int, _QueuedUdp]] = []
+        self.unacked: dict[int, _QueuedUdp] = {}
+        self.abandoned_units: set[int] = set()
+        self.retired_through = -1
+        self._next_fec_gid: dict[tuple[int, int], int] = {}
+        self._fec_sent_seqs: dict[tuple[int, int, int], dict[int, int]] = {}
+        self.fec_packets_sent = 0
+        self.fec_bytes_sent = 0
+        self.wire_bytes_sent = 0
+        self.data_bytes_queued = 0
+
+    def _next_seq(self) -> int:
+        self._seq += 1
+        return self._seq
+
+    def _push(self, item: _QueuedUdp) -> None:
+        self._order += 1
+        # Control & retransmissions (band 0) preempt all new data (band 1).
+        # Within new data, send unit-by-unit with TIER_BASE (Stage 1) first and TIER_ENH (Stage 2..5)
+        # right behind so Stage 1 delivers non-HOL while never starving unit u's reference behind u+1..u+12!
+        band = 0 if item.priority <= self.PRIO_RETX else 1
+        if band == 0:
+            heapq.heappush(self._heap, (band, item.priority, item.unit_id, item.seq, self._order, item))
+        else:
+            heapq.heappush(self._heap, (band, item.unit_id, item.priority, item.seq, self._order, item))
+
+    def enqueue_unit_control(self, unit_id: int, unit_body: bytes, *, duplicate: bool = False) -> int:
+        # Wire sequence numbers are assigned at transmission time in pop_next() (QUIC RFC 9000)
+        # so priority preemption NEVER creates phantom sequence gaps!
+        pkt = UdpPacket(PKT_UNIT, TIER_BASE, 0, unit_id, 0, 1, 0, 0, 0, 0, unit_body)
+        self._push(_QueuedUdp(self.PRIO_CTRL, unit_id, 0, pkt, b""))
+        if duplicate:
+            # Tiny 41-byte control protection under active loss (symmetric for all codecs)
+            pkt2 = UdpPacket(PKT_UNIT, TIER_BASE, 0, unit_id, 0, 1, 0, 0, 0, 0, unit_body)
+            self._push(_QueuedUdp(self.PRIO_CTRL, unit_id, 0, pkt2, b""))
+        return self._order
+
+    def enqueue_data_span(
+        self,
+        unit_id: int,
+        base_offset: int,
+        payload: bytes,
+        *,
+        tier: int,
+        protect_fec: bool = False,
+        fec_block_k: int = 4,
+    ) -> list[int]:
+        """Packetize one tier span into MTU-safe chunks with optional XOR-FEC parity blocks."""
+        if not payload:
+            return []
+        chunks: list[tuple[int, bytes]] = []
+        for off in range(0, len(payload), MAX_CHUNK_BYTES):
+            chunks.append((base_offset + off, payload[off : off + MAX_CHUNK_BYTES]))
+        n = len(chunks)
+        prio = self.PRIO_BASE if tier == TIER_BASE else self.PRIO_ENH
+        orders: list[int] = []
+        # Require n >= 2 so tiny 1-packet frames never suffer +100% duplication overhead
+        use_fec = self.enable_fec and protect_fec and n >= 2
+        k_size = max(2, min(fec_block_k, n)) if use_fec else 0
+
+        if use_fec:
+            gid_key = (unit_id, tier)
+            base_gid = self._next_fec_gid.get(gid_key, 0)
+            n_blocks = math.ceil(n / k_size)
+            self._next_fec_gid[gid_key] = (base_gid + n_blocks) & 0xFF
+            for b_idx in range(n_blocks):
+                gid = (base_gid + b_idx) & 0xFF
+                start_idx = b_idx * k_size
+                group_chunks = chunks[start_idx : start_idx + k_size]
+                group_k = len(group_chunks)
+                for rel_idx, (abs_off, chunk) in enumerate(group_chunks):
+                    pkt = UdpPacket(PKT_DATA, tier, 0, unit_id, rel_idx, n, gid, group_k, abs_off, 0, chunk)
+                    self._push(_QueuedUdp(prio, unit_id, 0, pkt, b""))
+                    orders.append(self._order)
+                    self.data_bytes_queued += len(chunk)
+                parity = encode_xor_parity([c for _, c in group_chunks])
+                # Unnumbered (seq=0); exact wire seqs of its group_k data packets are prepended in pop_next()!
+                ppkt = UdpPacket(
+                    PKT_FEC, tier, 0, unit_id, 0, n, gid, group_k, group_chunks[0][0], 0, parity
+                )
+                self._push(_QueuedUdp(prio, unit_id, 0, ppkt, b""))
+        else:
+            for idx, (abs_off, chunk) in enumerate(chunks):
+                pkt = UdpPacket(PKT_DATA, tier, 0, unit_id, idx, n, 0, 0, abs_off, 0, chunk)
+                self._push(_QueuedUdp(prio, unit_id, 0, pkt, b""))
+                orders.append(self._order)
+                self.data_bytes_queued += len(chunk)
+        return orders
+
+    def enqueue_eos(self) -> int:
+        pkt = UdpPacket(PKT_EOS, TIER_BASE, 0, 0xFFFFFFFF, 0, 1, 0, 0, 0, 0, b"")
+        self._push(_QueuedUdp(self.PRIO_CTRL, 0xFFFFFFFF, 0, pkt, b""))
+        return self._order
+
+    def abandon_unit(self, unit_id: int) -> int:
+        """Immediately purge unsent and unacked packets of an expired/abandoned unit."""
+        self.abandoned_units.add(unit_id)
+        purged = 0
+        for s in [k for k, v in self.unacked.items() if v.unit_id == unit_id and v.pkt.kind in (PKT_DATA, PKT_FEC)]:
+            purged += len(self.unacked[s].pkt.payload)
+            del self.unacked[s]
+        return purged
+
+    def retire_through(self, retired_through: int) -> None:
+        if retired_through <= self.retired_through:
+            return
+        self.retired_through = retired_through
+        for s in [k for k, v in self.unacked.items() if v.unit_id <= retired_through and v.pkt.kind != PKT_EOS]:
+            del self.unacked[s]
+        for key in [k for k in self._fec_sent_seqs if k[0] <= retired_through]:
+            del self._fec_sent_seqs[key]
+
+    def on_feedback(self, fb: FeedbackPayload, now: float, srtt_ms: float) -> None:
+        # Remove contiguously ACKed packets (<= cum_ack_seq) AND individually SACKed packets
+        # in the 64-packet backward window [highest_seq - 63 .. highest_seq] (QUIC RFC 9000 style)!
+        # Never falsely deletes a dropped packet (its bit is 0 in sack_mask).
+        for s in list(self.unacked):
+            if s <= fb.cum_ack_seq:
+                self.unacked[s].acked = True
+                del self.unacked[s]
+            else:
+                bit = fb.highest_seq - s
+                if 0 <= bit < 64 and ((fb.sack_mask >> bit) & 1):
+                    self.unacked[s].acked = True
+                    del self.unacked[s]
+        # Clean out any older transmit-seq aliases of items that were already ACKed on a retransmission
+        for s in [k for k, v in self.unacked.items() if v.acked]:
+            del self.unacked[s]
+        # Selective NACK fast retransmission (only for latest wire_seq of still-live non-abandoned units)
+        retx_guard = max(0.015, 0.75 * srtt_ms / 1000.0)
+        for s in fb.missing_seqs:
+            item = self.unacked.get(s)
+            if item is None or item.acked or item.pkt.kind == PKT_FEC or item.seq != s:
+                continue
+            if item.unit_id in self.abandoned_units or item.unit_id <= self.retired_through:
+                del self.unacked[s]
+                continue
+            if now - item.last_sent >= retx_guard:
+                item.priority = self.PRIO_CTRL if item.pkt.kind in (PKT_UNIT, PKT_EOS) else self.PRIO_RETX
+                item.is_retrans = True
+                item.last_sent = now
+                self._push(item)
+
+    def schedule_timeouts(self, now: float, srtt_ms: float, rttvar_ms: float) -> None:
+        """RFC-9002-style tail-loss probe (PTO) avoiding false bursts during transient queue cliffs."""
+        pto = min(0.300, max(0.085, (1.75 * srtt_ms + 4.0 * min(35.0, max(8.0, rttvar_ms)) + 25.0) / 1000.0))
+        probed = 0
+        seen_items: set[int] = set()
+        for s, item in list(self.unacked.items()):
+            if item.acked:
+                del self.unacked[s]
+                continue
+            if item.unit_id in self.abandoned_units or item.unit_id <= self.retired_through:
+                del self.unacked[s]
+                continue
+            if id(item) in seen_items or item.seq != s:
+                continue
+            seen_items.add(id(item))
+            if now - item.last_sent >= pto and item.send_count < 12:
+                item.priority = self.PRIO_CTRL if item.pkt.kind in (PKT_UNIT, PKT_EOS) else self.PRIO_RETX
+                item.is_retrans = True
+                item.last_sent = now
+                self._push(item)
+                probed += 1
+                if probed >= 4:
+                    break
+
+    def pop_next(self, now: float) -> _QueuedUdp | None:
+        while self._heap:
+            _, _, _, _, _, item = heapq.heappop(self._heap)
+            if item.acked:
+                continue
+            if item.pkt.kind in (PKT_DATA, PKT_FEC) and (
+                item.unit_id in self.abandoned_units or item.unit_id <= self.retired_through
+            ):
+                self.unacked.pop(item.seq, None)
+                continue
+            if item.pkt.kind == PKT_FEC:
+                # Unnumbered (seq=0) parity packet carrying exact wire seqs of its group_k data packets
+                seq_map = self._fec_sent_seqs.pop((item.unit_id, item.pkt.tier, item.pkt.fec_group_id), {})
+                hdr = b"".join(_U32.pack(seq_map.get(i, 0) & 0xFFFFFFFF) for i in range(item.pkt.fec_k))
+                payload = hdr + item.pkt.payload
+                wire_seq = 0
+            else:
+                # QUIC RFC 9000 monotonic transmit-time packet number -> ZERO priority-inversion phantom gaps!
+                wire_seq = self._next_seq()
+                payload = item.pkt.payload
+                if item.pkt.kind == PKT_DATA and item.pkt.fec_k > 0 and item.send_count == 0:
+                    self._fec_sent_seqs.setdefault((item.unit_id, item.pkt.tier, item.pkt.fec_group_id), {})[
+                        item.pkt.frag_idx
+                    ] = wire_seq
+            stamped = UdpPacket(
+                item.pkt.kind,
+                item.pkt.tier,
+                wire_seq,
+                item.pkt.unit_id,
+                item.pkt.frag_idx,
+                item.pkt.frag_count,
+                item.pkt.fec_group_id,
+                item.pkt.fec_k,
+                item.pkt.payload_offset,
+                encode_ts_us(now),
+                payload,
+            )
+            item.seq = wire_seq
+            item.pkt = stamped
+            item.wire_bytes = stamped.pack()
+            item.send_count += 1
+            item.last_sent = now
+            self.wire_bytes_sent += len(item.wire_bytes)
+            if stamped.kind == PKT_FEC:
+                self.fec_packets_sent += 1
+                self.fec_bytes_sent += len(item.wire_bytes)
+            else:
+                self.unacked[wire_seq] = item
+            return item
+        return None
+
+    def queued_bytes(self) -> int:
+        return sum(
+            len(item.pkt.payload) + UDP_HDR_SIZE
+            for _, _, _, _, _, item in self._heap
+            if not item.acked and item.unit_id not in self.abandoned_units
+        )
+
+    def inflight_bytes(self) -> int:
+        return sum(len(item.wire_bytes) for s, item in self.unacked.items() if item.seq == s)

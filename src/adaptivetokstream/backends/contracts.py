@@ -198,6 +198,7 @@ class UnitDescriptor:
     reference_stage: int = 0
     is_intra: bool = True
     dependency: ReferenceDependency | None = None
+    compact_ld: bool = False
     _offsets: tuple[int, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -209,6 +210,11 @@ class UnitDescriptor:
             raise ValueError("unit requires a codec identity and an explicit intra flag")
         self._validate_prefixes()
         self._validate_reference()
+        if type(self.compact_ld) is not bool or self.compact_ld and (
+            self.codec.backend != "pht_ld" or self.valid_frames != 1 or self.is_intra
+            or self.full_stage != 8 or self.qp is None or not self.reference_stage
+        ):
+            raise ValueError("compact LD requires a predicted PHT-LD L8 unit")
 
     def _validate_prefixes(self) -> None:
         if not isinstance(self.prefixes, tuple) or not 1 <= len(self.prefixes) <= MAX_STAGE:

@@ -95,6 +95,7 @@ def run_in_emulated_netns(
     burst_loss: tuple[float, float] | None = None,
     queue_ms: float = 80.0,
     outage_window: tuple[float, float] | None = None,
+    bidirectional_outage: bool = False,
     competing_iperf3: dict[str, Any] | None = None,
     receiver_cmd: list[str],
     sender_cmd_template: list[str],
@@ -105,6 +106,8 @@ def run_in_emulated_netns(
     timeout_s: float = 240.0,
 ) -> dict[str, Any]:
     """Run Receiver (ns_rx 10.200.1.2) and Sender (ns_tx 10.200.1.1) across dynamic tc/netem veth link."""
+    if bidirectional_outage and outage_window is None:
+        raise ValueError("a bidirectional outage requires an outage window")
     ready_file.parent.mkdir(parents=True, exist_ok=True)
     ready_file.unlink(missing_ok=True)
     ledger_out.parent.mkdir(parents=True, exist_ok=True)
@@ -118,6 +121,7 @@ def run_in_emulated_netns(
         "burst_loss": list(burst_loss) if burst_loss is not None else None,
         "queue_ms": queue_ms,
         "outage_window": list(outage_window) if outage_window is not None else None,
+        "bidirectional_outage": bidirectional_outage,
         "competing_iperf3": competing_iperf3,
         "receiver_cmd": receiver_cmd,
         "sender_cmd_template": sender_cmd_template,
@@ -207,12 +211,15 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
     tx_proc = None
     try:
         port = None
+        transport = "tcp"
         deadline = time.monotonic() + float(spec["timeout_s"])
         while time.monotonic() < deadline:
             if rx_proc.poll() is not None:
                 raise RuntimeError(f"emulated receiver exited early with rc={rx_proc.returncode}")
             if ready_file.exists():
-                port = int(json.loads(ready_file.read_bytes())["port"])
+                ready_info = json.loads(ready_file.read_bytes())
+                port = int(ready_info["port"])
+                transport = str(ready_info.get("transport", "tcp"))
                 break
             time.sleep(0.05)
         if port is None:
@@ -224,14 +231,15 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
         tx_proc = subprocess.Popen(tx_cmd, env=tx_env)
 
         target_hex = f"{port:04X}"
+        proc_net = Path("/proc/net/udp" if transport == "udp" else "/proc/net/tcp")
         connect_deadline = time.monotonic() + min(60.0, float(spec["timeout_s"]))
         while tx_proc.poll() is None and time.monotonic() < connect_deadline:
-            tcp_rows = Path("/proc/net/tcp").read_text().splitlines()[1:]
+            rows = proc_net.read_text().splitlines()[1:]
             if any(
                 len(cols := row.split()) >= 4
                 and cols[2].endswith(f":{target_hex}")
                 and cols[3] == "01"
-                for row in tcp_rows
+                for row in rows
             ):
                 break
             time.sleep(0.01)
@@ -247,6 +255,8 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
             iperf_cli = subprocess.Popen(iperf_cmd, stdout=iperf_log, stderr=subprocess.DEVNULL)
 
         last_cfg = None
+        reverse_down = False
+        changes = []
         while tx_proc.poll() is None:
             elapsed = time.monotonic() - t_start
             if elapsed > float(spec["timeout_s"]):
@@ -264,6 +274,19 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
                     ),
                     check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
+                if spec.get("bidirectional_outage") and reverse_down != in_outage:
+                    cmd = _netem_cmd(
+                        "change", "veth1", rate_mbps=100.0, one_way_ms=one_way,
+                        jitter_ms=0.0, loss_pct=100.0 if in_outage else 0.0, queue_ms=80.0,
+                    )
+                    subprocess.run(
+                        ["nsenter", f"--net=/proc/{rx_pid}/ns/net", *cmd], check=True,
+                    )
+                    reverse_down = in_outage
+                changes.append({
+                    "elapsed_s": time.monotonic() - t_start, "mbps": cur_rate,
+                    "loss_pct": cur_loss, "reverse_loss_pct": 100.0 if reverse_down else 0.0,
+                })
                 last_cfg = cfg_key
             time.sleep(0.1)
 
@@ -299,6 +322,7 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
                 comp_bytes = 0
 
     ledger = {
+        "link_changes": changes,
         "tx_rc": tx_rc,
         "rx_rc": rx_rc,
         "wall_seconds": round(time.monotonic() - t_start, 3),
