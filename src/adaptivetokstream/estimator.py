@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import asdict
 from pathlib import Path
 from typing import Protocol
@@ -101,6 +100,71 @@ class StagePriorEstimator:
             ))["qp"])
         return int(min(points.values(), key=lambda p: p["wire_bytes_per_frame"])["qp"])
 
+    def choose_progressive_qp(
+        self,
+        *,
+        intra: bool,
+        count: int,
+        budget_bytes: float,
+        sustained_budget_bytes: float,
+        candidates: tuple[int, ...],
+        reference_stage: int,
+        complexity_scale: float = 1.0,
+    ) -> int:
+        """Select QP for k_ref=1 where base meets instant slack and best prefix meets sustained rate."""
+        if intra or reference_stage > 1:
+            return self.choose_qp(
+                intra=intra, count=count, budget_bytes=budget_bytes,
+                candidates=candidates, reference_stage=reference_stage, full=False,
+                complexity_scale=complexity_scale,
+            )
+        scale = max(0.25, float(complexity_scale))
+        base_points = self._rate_points(False, candidates, 1, False)
+        if base_points.keys() != set(candidates):
+            raise ValueError("dynamic QP requires a complete measured Calibration rate model")
+        by_qp: dict[int, list[dict]] = {int(q): [] for q in candidates}
+        if self.ref_tier_rows:
+            for r in self.ref_tier_rows:
+                if not r["intra"] and r["qp"] in by_qp and int(r["reference_stage"]) == 1:
+                    by_qp[int(r["qp"])].append(r)
+        for q, rows in by_qp.items():
+            if not rows:
+                by_qp[q] = [r for r in self.rows if not r["intra"] and r["qp"] == q]
+
+        eff_budget = min(sustained_budget_bytes, max(0.0, budget_bytes))
+        sustained_feasible: list[tuple[float, float, int]] = []
+        base_feasible: list[tuple[float, float, int]] = []
+        for qp in candidates:
+            base_row = base_points[qp]
+            base_cost = float(base_row["wire_bytes_per_frame"]) * count * scale
+            if base_cost > budget_bytes:
+                continue
+            rows = by_qp.get(int(qp), [])
+            s5_exact = [r for r in rows if int(r["stage"]) == 5]
+            if s5_exact:
+                s5_row = s5_exact[0]
+            else:
+                le5 = [r for r in rows if int(r["stage"]) <= 5]
+                s5_row = max(le5, key=lambda r: int(r["stage"])) if le5 else base_row
+            s5_cost = float(s5_row["wire_bytes_per_frame"]) * count * scale
+            feasible_rows = [
+                r for r in rows
+                if float(r["wire_bytes_per_frame"]) * count * scale <= eff_budget
+            ]
+            if feasible_rows:
+                best_row = max(feasible_rows, key=lambda r: (_row_vmaf(r), -float(r["wire_bytes_per_frame"])))
+            else:
+                best_row = base_row
+            entry = (_row_vmaf(best_row), -base_cost, int(qp))
+            base_feasible.append(entry)
+            if s5_cost <= 1.05 * eff_budget:
+                sustained_feasible.append(entry)
+        if sustained_feasible:
+            return max(sustained_feasible)[2]
+        if base_feasible:
+            return max(base_feasible)[2]
+        return int(min(base_points.values(), key=lambda p: p["wire_bytes_per_frame"])["qp"])
+
     def choose_encoding_plan(
         self,
         *,
@@ -184,6 +248,117 @@ class StagePriorEstimator:
                 best_key = rank_key
                 best_plan = (qp, k_ref)
         return best_plan
+
+    def choose_adaptive_kref_plan(
+        self,
+        *,
+        count: int,
+        budget_bytes: float,
+        sustained_budget_bytes: float,
+        optimistic_budget_bytes: float,
+        candidates: tuple[int, ...],
+        full_reference_stage: int,
+        max_stage: int | None = None,
+        complexity_scale: float = 1.0,
+        volatile_or_stressed: bool = False,
+        severely_congested: bool = False,
+    ) -> tuple[int, int]:
+        """Select per-frame (qp, k_ref): k_ref=full on calm links, k_ref=1 on stressed/volatile links."""
+        if not self.ref_tier_rows or full_reference_stage <= 1:
+            qp = self.choose_qp(
+                intra=False,
+                count=count,
+                budget_bytes=budget_bytes,
+                candidates=candidates,
+                reference_stage=full_reference_stage,
+                full=False,
+                complexity_scale=complexity_scale,
+            )
+            return qp, full_reference_stage
+
+        grouped: dict[tuple[int, int], dict[int, dict]] = {}
+        for row in self.ref_tier_rows:
+            if row["intra"] or row["qp"] not in candidates:
+                continue
+            stg = int(row["stage"])
+            if max_stage is not None and stg > max_stage:
+                continue
+            grouped.setdefault((int(row["qp"]), int(row["reference_stage"])), {})[stg] = row
+
+        scale = max(0.25, float(complexity_scale))
+        eff_budget = min(sustained_budget_bytes, max(0.0, budget_bytes))
+
+        if not volatile_or_stressed:
+            calm_best: tuple[float, float, int] | None = None
+            calm_fallback: tuple[float, int] | None = None
+            calm_limit = max(0.0, budget_bytes)
+            for qp in candidates:
+                smap = grouped.get((int(qp), full_reference_stage))
+                if not smap or full_reference_stage not in smap:
+                    continue
+                ref_row = smap[full_reference_stage]
+                ref_cost = float(ref_row["wire_bytes_per_frame"]) * count * scale
+                fb_item = (ref_cost, int(qp))
+                if calm_fallback is None or fb_item < calm_fallback:
+                    calm_fallback = fb_item
+                if ref_cost <= calm_limit:
+                    score = (_row_vmaf(ref_row), -ref_cost, int(qp))
+                    if calm_best is None or score > calm_best:
+                        calm_best = score
+            if calm_best is not None:
+                return calm_best[2], full_reference_stage
+            if calm_fallback is not None and calm_fallback[0] <= max(0.0, sustained_budget_bytes):
+                return calm_fallback[1], full_reference_stage
+
+        # Volatile, stressed, or calm-budget-tight fallback -> switch to k_ref=1
+        _ = (optimistic_budget_bytes, severely_congested)
+        s_cap_limit = 1.05 * eff_budget
+        opt_budget = eff_budget
+        cap_feasible: list[tuple[float, float, int]] = []
+        base_feasible: list[tuple[float, float, int]] = []
+        fallback_costs: list[tuple[float, int]] = []
+
+        for qp in candidates:
+            smap = grouped.get((int(qp), 1))
+            if not smap or 1 not in smap:
+                continue
+            s1_row = smap[1]
+            s1_cost = float(s1_row["wire_bytes_per_frame"]) * count * scale
+            fallback_costs.append((s1_cost, int(qp)))
+            if s1_cost > max(0.0, budget_bytes):
+                continue
+            cap_stg = max(smap)
+            cap_row = smap[cap_stg]
+            cap_cost = float(cap_row["wire_bytes_per_frame"]) * count * scale
+            feasible_rows = [
+                r for r in smap.values() if float(r["wire_bytes_per_frame"]) * count * scale <= opt_budget
+            ]
+            best_row = (
+                max(feasible_rows, key=lambda r: (_row_vmaf(r), -float(r["wire_bytes_per_frame"])))
+                if feasible_rows
+                else s1_row
+            )
+            entry = (_row_vmaf(best_row), -s1_cost, int(qp))
+            base_feasible.append(entry)
+            if cap_cost <= s_cap_limit:
+                cap_feasible.append(entry)
+
+        if cap_feasible:
+            return max(cap_feasible)[2], 1
+        if base_feasible:
+            return max(base_feasible)[2], 1
+        if fallback_costs:
+            return min(fallback_costs)[1], 1
+        qp = self.choose_qp(
+            intra=False,
+            count=count,
+            budget_bytes=budget_bytes,
+            candidates=candidates,
+            reference_stage=1,
+            full=False,
+            complexity_scale=complexity_scale,
+        )
+        return qp, 1
 
 
     def _rate_points(self, intra, candidates, stage, full) -> dict[int, dict]:

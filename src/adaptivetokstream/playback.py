@@ -211,17 +211,26 @@ class Playback:
         next_unit_started = (
             self.receiver.capabilities.max_active_decode_sessions == 1
             and any(
-                uid > d.unit_id and other.received_offset > 0
+                uid > d.unit_id and other.received_stage >= 1
                 for uid, other in self.receiver.states.items()
             )
+        )
+        if state.frames is not None and (next_unit_started or (due - now) < 0.015):
+            return None
+        needs_ref = bool(d.reference_stage) and not state.reference_committed
+        fuse_commit_render = (
+            self.hello.mode == "live"
+            and needs_ref
+            and target >= d.reference_stage
+            and (d.reference_stage >= 5 or (due - now) <= 0.045)
         )
         if (
             (self.receiver.capabilities.incremental_entropy_decode and target >= d.full_stage)
             or next_unit_started
+            or fuse_commit_render
             or (due - now) <= (self.lazy_render_lead_s or 0.0) + 1e-9
         ):
             return True if (target > state.decoded_stage or state.frames is None) else None
-        needs_ref = bool(d.reference_stage) and not state.reference_committed
         return False if (needs_ref and target >= d.reference_stage) else None
 
     def _should_render(self, state: UnitState, target: int, now: float) -> bool | None:
@@ -399,3 +408,33 @@ class Playback:
             "codec_container_bytes_at_received_boundaries": self.container_bytes,
             "duplicate_payload_bytes": self.duplicate_bytes, "late_enhancement_bytes": self.late_bytes,
         }
+
+
+def summarize_e2e_latencies(playback_rows: list[dict], pts0_us: int) -> dict[str, float | None]:
+    """Compute capture-to-display E2E latency percentiles for on-time frames and displayed frame ages."""
+    on_time_e2e = [
+        (r["displayed_at"] - (r["pts_us"] - pts0_us) / 1e6) * 1000.0
+        for r in playback_rows
+        if r["stage"] > 0
+    ]
+    age_e2e = [
+        (r["displayed_at"] - (playback_rows[r["displayed_from"]]["pts_us"] - pts0_us) / 1e6) * 1000.0
+        for r in playback_rows
+        if r["displayed_from"] is not None
+    ]
+
+    def _pct(vals: list[float], p: float) -> float | None:
+        if not vals:
+            return None
+        s = sorted(vals)
+        idx = min(len(s) - 1, max(0, round((p / 100.0) * (len(s) - 1))))
+        return round(s[idx], 3)
+
+    return {
+        "l_e2e_on_time_p50_ms": _pct(on_time_e2e, 50.0),
+        "l_e2e_on_time_p95_ms": _pct(on_time_e2e, 95.0),
+        "l_e2e_on_time_p99_ms": _pct(on_time_e2e, 99.0),
+        "l_e2e_age_p50_ms": _pct(age_e2e, 50.0),
+        "l_e2e_age_p95_ms": _pct(age_e2e, 95.0),
+        "l_e2e_age_p99_ms": _pct(age_e2e, 99.0),
+    }

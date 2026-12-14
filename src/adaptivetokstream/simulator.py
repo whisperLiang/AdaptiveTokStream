@@ -60,6 +60,7 @@ def scheduler_for(cfg: Config, prior_path: Path | None, rd_path: Path | None,
                              horizon_ms=cfg.streaming.horizon_ms, vod=mode == "vod",
                              safe_buffer_s=cfg.streaming.vod_safe_buffer_s,
                              lazy_render_lead_s=lead,
+                             max_useful_stage=cfg.streaming.max_useful_stage,
                              oracle_service=future_service)
 
 

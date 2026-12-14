@@ -109,6 +109,7 @@ class AdaptiveScheduler:
     def __init__(self, policy: Policy, quality: QualityEstimator, prior: StagePriorEstimator,
                  *, fixed_stage: int | None = None, horizon_ms: int = 500, vod: bool = True,
                  safe_buffer_s: float = 4.0, lazy_render_lead_s: float = 0.25,
+                 max_useful_stage: int | None = None,
                  oracle_service: Callable[[int, float], float] | None = None):
         if (policy is Policy.ORACLE) != (oracle_service is not None):
             raise ValueError("only the restricted oracle receives a future service function")
@@ -120,6 +121,7 @@ class AdaptiveScheduler:
         self.vod = vod
         self.safe_buffer_s = safe_buffer_s
         self.lazy_render_lead_s = lazy_render_lead_s
+        self.max_useful_stage = max_useful_stage
         self.oracle_service = oracle_service
         self.locked_stages: dict[int, int] = {}
 
@@ -159,16 +161,36 @@ class AdaptiveScheduler:
         duration: float,
         allow_dynamic_ref: bool = False,
         allocation: EncodingBudget | None = None,
+        progressive_opt_qp: bool = False,
     ) -> tuple[int | None, int]:
         if not caps.supports_qp:
             caps.check_qp(fixed)
             return None, (1 if intra else caps.reference_stage)
+        if fixed is not None:
+            caps.check_qp(fixed)
+            return int(fixed), (1 if intra else caps.reference_stage)
         if self.vod or not self.policy.dynamic_qp:
-            return (caps.default_qp if fixed is None else fixed), (1 if intra else caps.reference_stage)
+            return caps.default_qp, (1 if intra else caps.reference_stage)
         unit_intra = intra or not caps.stateful_reference
         allocation = allocation or self.encoding_budget(
             state, deadline, duration, intra_boost=intra and caps.stateful_reference,
         )
+        if (
+            progressive_opt_qp
+            and not unit_intra
+            and caps.reference_stage == 1
+            and self.policy not in (Policy.QP_ONLY, Policy.FULL_ONLY, Policy.STAGE5_ONLY)
+        ):
+            qp = self.prior.choose_progressive_qp(
+                intra=False,
+                count=count,
+                budget_bytes=allocation.budget_bytes,
+                sustained_budget_bytes=allocation.sustained_budget_bytes,
+                candidates=caps.qp_candidates,
+                reference_stage=1,
+                complexity_scale=state.complexity_scale,
+            )
+            return qp, 1
         return self.prior.choose_encoding_plan(
             intra=unit_intra,
             count=count,
@@ -230,7 +252,10 @@ class AdaptiveScheduler:
         if self.policy is Policy.ATOMIC_STAGE and d.unit_id in self.locked_stages:
             locked = self.locked_stages[d.unit_id]
             return locked, locked
-        return d.reference_stage if view.reference_needed else 0, d.full_stage
+        ceiling = d.full_stage
+        if not self.vod and not d.is_intra and self.max_useful_stage is not None:
+            ceiling = max(d.reference_stage, min(d.full_stage, self.max_useful_stage))
+        return d.reference_stage if view.reference_needed else 0, ceiling
 
     def _cost(self, view: UnitView, stage: int, link: float, gpu: float,
               state: SendState) -> Decision:

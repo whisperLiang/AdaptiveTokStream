@@ -6,7 +6,6 @@ import argparse
 import json
 import os
 import shlex
-import socket
 import subprocess
 import sys
 import tempfile
@@ -66,9 +65,9 @@ def _netem_cmd(
     burst_loss: tuple[float, float] | None = None,
     queue_ms: float = 80.0,
 ) -> list[str]:
-    rate_kbit = max(20, int(round(rate_mbps * 1000.0)))
+    rate_kbit = max(20, round(rate_mbps * 1000.0))
     # Bandwidth-delay-aware packet limit (floor 20 pkts so slow links don't drop every burst before cwnd opens)
-    bdp_pkts = int(round((rate_mbps * 1e6 / 8.0) * (queue_ms / 1000.0) / 1500.0))
+    bdp_pkts = round((rate_mbps * 1e6 / 8.0) * (queue_ms / 1000.0) / 1500.0)
     limit_pkts = max(20, min(2000, bdp_pkts))
     cmd = ["tc", "qdisc", action, "dev", dev, "root", "netem"]
     if one_way_ms > 0:
@@ -97,6 +96,8 @@ def run_in_emulated_netns(
     outage_window: tuple[float, float] | None = None,
     bidirectional_outage: bool = False,
     competing_iperf3: dict[str, Any] | None = None,
+    phase_offset_s: float = 0.0,
+    burst_cross_traffic: list[dict[str, float]] | None = None,
     receiver_cmd: list[str],
     sender_cmd_template: list[str],
     ready_file: Path,
@@ -123,6 +124,8 @@ def run_in_emulated_netns(
         "outage_window": list(outage_window) if outage_window is not None else None,
         "bidirectional_outage": bidirectional_outage,
         "competing_iperf3": competing_iperf3,
+        "phase_offset_s": float(phase_offset_s),
+        "burst_cross_traffic": burst_cross_traffic,
         "receiver_cmd": receiver_cmd,
         "sender_cmd_template": sender_cmd_template,
         "ready_file": str(ready_file.resolve()),
@@ -146,6 +149,10 @@ trap "kill -9 $RX_PID 2>/dev/null || true" EXIT
 sleep 0.15
 ip link set veth1 netns "$RX_PID"
 nsenter --net=/proc/$RX_PID/ns/net bash -c 'ip addr add 10.200.1.2/24 dev veth1; ip link set veth1 up'
+read -r _ _ MAC0 _ < <(ip -br link show dev veth0)
+read -r _ _ MAC1 _ < <(nsenter --net=/proc/$RX_PID/ns/net ip -br link show dev veth1)
+ip neigh replace 10.200.1.2 lladdr "$MAC1" dev veth0 nud permanent
+nsenter --net=/proc/$RX_PID/ns/net ip neigh replace 10.200.1.1 lladdr "$MAC0" dev veth1 nud permanent
 ping -c 1 -W 2 10.200.1.2 >/dev/null 2>&1 || true
 {shlex.quote(sys.executable)} -m benchmarks.kernel_tcp_emulator --orchestrate {shlex.quote(str(spec_path))} --rx-pid "$RX_PID"
 """
@@ -153,6 +160,7 @@ ping -c 1 -W 2 10.200.1.2 >/dev/null 2>&1 || true
         env["PYTHONPATH"] = f"{ROOT}:{ROOT / 'src'}:{env.get('PYTHONPATH', '')}"
         proc = subprocess.run(
             ["unshare", "-Urn", "bash", "-c", ns_script],
+            check=False,
             cwd=str(ROOT),
             env=env,
             capture_output=True,
@@ -177,8 +185,10 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
     burst = tuple(spec["burst_loss"]) if spec["burst_loss"] is not None else None
     queue_ms = float(spec["queue_ms"])
     outage = tuple(spec["outage_window"]) if spec["outage_window"] is not None else None
+    phase_offset_s = max(0.0, float(spec.get("phase_offset_s", 0.0)))
+    bursts = spec.get("burst_cross_traffic") or []
 
-    init_rate = float(trace.rate_and_boundary(0.0)[0]) * 8.0 / 1e6
+    init_rate = float(trace.rate_and_boundary(phase_offset_s)[0]) * 8.0 / 1e6
     subprocess.run(
         _netem_cmd(
             "add", "veth0", rate_mbps=init_rate, one_way_ms=one_way,
@@ -199,10 +209,22 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
     iperf_srv = None
     iperf_cli = None
     iperf_log = None
+    burst_sink = None
+    burst_gen = None
+    burst_stats_path = Path(spec["ledger_out"]).with_suffix(".udp_bursts.json")
     comp = spec.get("competing_iperf3")
     if comp:
         iperf_srv = subprocess.Popen(
             ["nsenter", f"--net=/proc/{rx_pid}/ns/net", "iperf3", "-s", "-p", "5201"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    if bursts:
+        burst_sink = subprocess.Popen(
+            [
+                "nsenter", f"--net=/proc/{rx_pid}/ns/net", sys.executable, "-c",
+                ("import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(('10.200.1.2',5202));\n"
+                 "while True: s.recvfrom(4096)"),
+            ],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
@@ -254,18 +276,53 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
                 iperf_cmd.extend(["-b", f"{comp['bitrate_mbps']}M"])
             iperf_cli = subprocess.Popen(iperf_cmd, stdout=iperf_log, stderr=subprocess.DEVNULL)
 
-        last_cfg = None
+        if bursts:
+            burst_code = (
+                "import json, socket, sys, time\n"
+                "from pathlib import Path\n"
+                "bursts = sorted(json.loads(sys.argv[1]), key=lambda b: float(b['start_s']))\n"
+                "t0 = time.monotonic()\n"
+                "sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+                "pkt = b'X' * 1200\n"
+                "sent_bytes = 0\n"
+                "for b in bursts:\n"
+                "    st, dur, mbps = float(b['start_s']), float(b['duration_s']), float(b.get('rate_mbps', b.get('mbps', 0.0)))\n"
+                "    if dur <= 0 or mbps <= 0: continue\n"
+                "    now = time.monotonic() - t0\n"
+                "    if st > now: time.sleep(st - now)\n"
+                "    end_t = st + dur\n"
+                "    bps = mbps * 125_000.0\n"
+                "    next_send = time.monotonic() - t0\n"
+                "    while True:\n"
+                "        cur = time.monotonic() - t0\n"
+                "        if cur >= end_t: break\n"
+                "        if next_send > cur: time.sleep(min(0.002, next_send - cur)); continue\n"
+                "        sock.sendto(pkt, ('10.200.1.2', 5202))\n"
+                "        sent_bytes += len(pkt)\n"
+                "        next_send = max(cur - 0.002, next_send) + len(pkt) / bps\n"
+                "Path(sys.argv[2]).write_text(json.dumps({'bytes': sent_bytes}))\n"
+            )
+            burst_gen = subprocess.Popen(
+                [sys.executable, "-c", burst_code, json.dumps(bursts), str(burst_stats_path)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
+        last_rate = init_rate
+        last_loss = loss_pct
+        last_outage = False
         reverse_down = False
         changes = []
+        tick_s = 0.01
+        next_tick = t_start + tick_s
         while tx_proc.poll() is None:
             elapsed = time.monotonic() - t_start
             if elapsed > float(spec["timeout_s"]):
                 raise TimeoutError("emulated sender timed out")
             in_outage = outage is not None and outage[0] <= elapsed < outage[1]
-            cur_rate = 0.02 if in_outage else float(trace.rate_and_boundary(elapsed)[0]) * 8.0 / 1e6
+            cur_rate = 0.02 if in_outage else float(trace.rate_and_boundary(elapsed + phase_offset_s)[0]) * 8.0 / 1e6
             cur_loss = 100.0 if in_outage else loss_pct
-            cfg_key = (round(cur_rate, 3), round(cur_loss, 3), in_outage)
-            if cfg_key != last_cfg:
+            rate_changed = abs(cur_rate - last_rate) / max(0.02, last_rate) > 0.01
+            if rate_changed or round(cur_loss, 3) != round(last_loss, 3) or in_outage != last_outage:
                 subprocess.run(
                     _netem_cmd(
                         "change", "veth0", rate_mbps=cur_rate, one_way_ms=one_way,
@@ -287,8 +344,13 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
                     "elapsed_s": time.monotonic() - t_start, "mbps": cur_rate,
                     "loss_pct": cur_loss, "reverse_loss_pct": 100.0 if reverse_down else 0.0,
                 })
-                last_cfg = cfg_key
-            time.sleep(0.1)
+                last_rate, last_loss, last_outage = cur_rate, cur_loss, in_outage
+            now_mono = time.monotonic()
+            if next_tick > now_mono:
+                time.sleep(next_tick - now_mono)
+                next_tick += tick_s
+            else:
+                next_tick = now_mono + tick_s
 
         tx_rc = tx_proc.wait(timeout=15)
         rx_rc = rx_proc.wait(timeout=30)
@@ -310,6 +372,13 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
         if iperf_srv is not None:
             iperf_srv.terminate()
             iperf_srv.wait(timeout=5)
+        if burst_gen is not None:
+            if burst_gen.poll() is None:
+                burst_gen.terminate()
+            burst_gen.wait(timeout=5)
+        if burst_sink is not None:
+            burst_sink.terminate()
+            burst_sink.wait(timeout=5)
 
     comp_bytes = 0
     if comp:
@@ -318,8 +387,14 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
             try:
                 ipj = json.loads(iperf_json_path.read_text())
                 comp_bytes = int(ipj.get("end", {}).get("sum_sent", {}).get("bytes", 0))
-            except Exception:
+            except (OSError, json.JSONDecodeError, ValueError):
                 comp_bytes = 0
+    burst_bytes = 0
+    if bursts and burst_stats_path.is_file():
+        try:
+            burst_bytes = int(json.loads(burst_stats_path.read_text()).get("bytes", 0))
+        except (OSError, json.JSONDecodeError, ValueError):
+            burst_bytes = 0
 
     ledger = {
         "link_changes": changes,
@@ -333,6 +408,7 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
         "tc_dropped_packets": tc_after["dropped"] - tc_before["dropped"],
         "tc_overlimits_packets": tc_after["overlimits"] - tc_before["overlimits"],
         "competing_iperf3_bytes": comp_bytes,
+        "competing_udp_burst_bytes": burst_bytes,
     }
     write_json(Path(spec["ledger_out"]), ledger)
     if tx_rc != 0 or rx_rc != 0:
@@ -402,7 +478,7 @@ Path(sys.argv[3]).write_text(json.dumps({"tx_bytes": sent, "tcp_info": ti, "unlo
         rtt_measured = float(tx1["tcp_info"]["rtt_ms"])
 
         # 2. Loss check (2% random loss -> tcpi_bytes_retrans > 0)
-        ledger2 = run_in_emulated_netns(
+        run_in_emulated_netns(
             constant_mbps=4.0, rtt_ms=40.0, loss_pct=2.0, queue_ms=80.0,
             receiver_cmd=[sys.executable, str(sdir / "rx.py"), str(sdir / "ready2.json"), str(sdir / "rx2.json")],
             sender_cmd_template=[sys.executable, str(sdir / "tx.py"), "{HOST}", "{PORT}", str(sdir / "tx2.json")],

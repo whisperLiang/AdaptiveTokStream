@@ -66,6 +66,9 @@ class StreamingConfig:
     compact_ld: bool = False
     selective_prefix_split: bool = False
     defer_periodic_intra: bool = False
+    cancel_post_encode_opt: bool = False
+    adaptive_kref: bool = False
+    max_useful_stage: int | None = None
 
     def __post_init__(self) -> None:
         from .scheduler import Policy
@@ -81,8 +84,14 @@ class StreamingConfig:
             raise TypeError("live feedback and recovery switches must be booleans")
         if (type(self.joint_reference) is not bool or type(self.compact_ld) is not bool
                 or type(self.selective_prefix_split) is not bool
-                or type(self.defer_periodic_intra) is not bool):
+                or type(self.defer_periodic_intra) is not bool
+                or type(self.cancel_post_encode_opt) is not bool
+                or type(self.adaptive_kref) is not bool):
             raise TypeError("LD optimization switches must be booleans")
+        if self.max_useful_stage is not None and (
+            type(self.max_useful_stage) is not int or not 1 <= self.max_useful_stage <= 32
+        ):
+            raise ValueError("invalid max_useful_stage")
         if self.buffer_max_s is not None:
             _positive(self.buffer_max_s, "buffer_max_s")
         _positive(self.gop_frames, "GOP", zero=True)
@@ -121,14 +130,26 @@ class Config:
             raise ValueError("the restricted oracle is an offline VOD policy")
         if self.streaming.defer_periodic_intra and self.streaming.mode != "live":
             raise ValueError("defer_periodic_intra requires live mode")
-        if (self.streaming.compact_ld or self.streaming.joint_reference
-                or self.streaming.selective_prefix_split):
+        if self.streaming.compact_ld and (
+            self.streaming.mode != "live" or self.codec.backend != "pht_ld"
+            or caps.layers != 8 or caps.reference_stage != 5
+        ):
+            raise ValueError("compact_ld requires live PHT-LD L8 with reference stage 5")
+        if (self.streaming.joint_reference or self.streaming.selective_prefix_split
+                or self.streaming.cancel_post_encode_opt):
             if (self.streaming.mode != "live" or self.codec.backend != "pht_ld"
-                    or caps.layers != 8 or caps.reference_stage != 5):
-                raise ValueError("LD optimizations require live PHT-LD L8 with reference stage 5")
-            if ((self.streaming.joint_reference or self.streaming.selective_prefix_split)
-                    and self.streaming.policy != "deadline_mpc"):
-                raise ValueError("joint_reference and selective_prefix_split require deadline_mpc")
+                    or caps.layers != 8 or caps.reference_stage not in (1, 5)):
+                raise ValueError("LD optimizations require live PHT-LD L8 with reference stage 1 or 5")
+            if self.streaming.policy != "deadline_mpc":
+                raise ValueError("LD optimizations require deadline_mpc")
+        if self.streaming.adaptive_kref and (
+            self.streaming.mode != "live" or self.codec.backend != "pht_ld"
+            or caps.layers != 8 or caps.reference_stage != 5
+            or self.streaming.policy != "deadline_mpc"
+        ):
+            raise ValueError("adaptive_kref requires live PHT-LD L8 with reference_stage=5 and deadline_mpc")
+        if self.streaming.max_useful_stage is not None and not 1 <= self.streaming.max_useful_stage <= caps.layers:
+            raise ValueError("max_useful_stage must be in [1, layers]")
         if self.streaming.policy == "stage5_only" and (
             self.streaming.mode != "live" or self.codec.backend != "pht_ld"
             or caps.reference_stage != 5 or caps.layers != 8 or fixed is not None

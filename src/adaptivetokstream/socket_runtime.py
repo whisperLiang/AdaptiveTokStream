@@ -117,7 +117,7 @@ from .buffer import DecodeJob, ProgressiveReceiver
 from .config import Config
 from .media import FrameAssembler, VideoWriter, read_prepared, write_json
 from .network import TraceLink
-from .playback import Playback, default_lazy_render_lead_s
+from .playback import Playback, default_lazy_render_lead_s, summarize_e2e_latencies
 from .protocol import (
     DATA,
     EOS,
@@ -235,6 +235,7 @@ class ReceiverRuntime:
                                       immediate_retire=hello.mode == "live" and cfg.streaming.immediate_retire)
         self.peak_reserved = 0
         self.future: Future[tuple[DecodeResult, float]] | None = None
+        self._unit_first_recv: dict[int, float] = {}
 
     def now(self) -> float:
         return time.monotonic() - self.start
@@ -269,7 +270,11 @@ class ReceiverRuntime:
             if self.receiver.in_flight is not None:
                 self.receiver.fail_decode(self.receiver.in_flight)
             self.receiver.close()
-        result = {**playback.report(), **self.ledger.report(), "model_load_ms": self.model_load_ms,
+        rep = playback.report()
+        result = {**rep, **self.ledger.report(),
+                  "unit_first_recv": {str(k): round(v, 6) for k, v in self._unit_first_recv.items()},
+                  **summarize_e2e_latencies(rep.get("playback", []), self.hello.pts_us[0]),
+                  "model_load_ms": self.model_load_ms,
                   "clock": "receiver monotonic since negotiated HELLO", "elapsed_seconds": self.now(),
                   "reconstruction_format": "NUT/rgb24",
                   "peak_receive_reserved_bytes": self.peak_reserved, "max_units": self.receiver.max_units}
@@ -318,7 +323,10 @@ class ReceiverRuntime:
             playback.begin_unit(read_unit(body, self.hello))
             self.peak_reserved = max(self.peak_reserved, self.receiver.reserved)
         elif kind == DATA:
-            playback.receive(ProgressivePacket.deserialize(body), self.now())
+            now_rx = self.now()
+            pkt = ProgressivePacket.deserialize(body)
+            self._unit_first_recv.setdefault(pkt.unit_id, now_rx)
+            playback.receive(pkt, now_rx)
             self.feedback.observe(size)
         elif kind == EOS and not body:
             playback.eos = True

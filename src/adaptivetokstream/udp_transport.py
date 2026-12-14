@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import heapq
 import math
+from bisect import bisect_right
 from collections import deque
 from dataclasses import dataclass, field
 from struct import Struct
@@ -248,9 +249,15 @@ class UdpReceiverReassembler:
         self.last_echo_ts_us = 0
         self.last_echo_rx_time = 0.0
         self._rate_window: deque[tuple[float, int]] = deque()
-        self._seq_window: deque[int] = deque(maxlen=120)
+        self._seq_window: deque[tuple[float, int]] = deque(maxlen=120)
         self._nack_dirty = False
         self._last_nack_sent = -1.0
+        self._jitter_s = 0.0
+        self._last_pkt_rx_t: float | None = None
+        self._last_pkt_tx_us: int | None = None
+
+    def _reord_wait(self) -> float:
+        return max(0.020, min(0.060, 0.015 + self._jitter_s))
 
     def _advance_cum_ack(self) -> None:
         while (self.cum_ack_seq + 1) in self.received_seqs:
@@ -268,27 +275,36 @@ class UdpReceiverReassembler:
         if pkt.ts_us:
             self.last_echo_ts_us = pkt.ts_us
             self.last_echo_rx_time = now
+            if self._last_pkt_rx_t is not None and self._last_pkt_tx_us is not None:
+                tx_delta_us = (pkt.ts_us - self._last_pkt_tx_us) & 0xFFFFFFFF
+                if tx_delta_us < 1_000_000:
+                    rx_delta = now - self._last_pkt_rx_t
+                    transit_diff = abs(rx_delta - tx_delta_us / 1_000_000.0)
+                    self._jitter_s = max(0.0, min(0.045, self._jitter_s + (transit_diff - self._jitter_s) / 16.0))
+            self._last_pkt_rx_t = now
+            self._last_pkt_tx_us = pkt.ts_us
 
+        reord_wait = self._reord_wait()
         if pkt.seq > 0:
             if pkt.seq > self.highest_seq:
                 for gap in range(self.highest_seq + 1, pkt.seq):
                     if gap not in self.received_seqs and gap not in self.missing_seqs:
                         self.missing_seqs[gap] = now
                         self._nack_dirty = True
-                        self._seq_window.append(gap)
+                        self._seq_window.append((now, gap))
                 self.highest_seq = pkt.seq
                 self.received_seqs.add(pkt.seq)
-                self._seq_window.append(pkt.seq)
+                self._seq_window.append((now, pkt.seq))
             elif pkt.seq not in self.received_seqs:
                 self.received_seqs.add(pkt.seq)
                 first_miss = self.missing_seqs.pop(pkt.seq, None)
-                # Only count as genuine channel loss if delayed >= 20 ms (past normal jitter reordering!)
-                if first_miss is not None and now - first_miss >= 0.020:
+                # Only count as genuine channel loss if delayed past jitter-scaled reorder window
+                if first_miss is not None and now - first_miss >= reord_wait:
                     self.confirmed_lost_seqs.add(pkt.seq)
             self._advance_cum_ack()
-            # Mark any gap still missing after >= 20 ms as genuinely lost (for causal FEC activation)
+            # Mark any gap still missing after reord_wait as genuinely lost (for causal FEC activation)
             for s, t in list(self.missing_seqs.items()):
-                if now - t >= 0.020:
+                if now - t >= reord_wait:
                     self.confirmed_lost_seqs.add(s)
             # Prune expired missing wire_seqs (> 64 behind or > 0.08s old: retransmissions get fresh wire_seqs!)
             cutoff = self.highest_seq - 64
@@ -301,6 +317,8 @@ class UdpReceiverReassembler:
             if len(self.confirmed_lost_seqs) > 512:
                 self.confirmed_lost_seqs = {s for s in self.confirmed_lost_seqs if s >= cutoff}
 
+        while self._seq_window and now - self._seq_window[0][0] > 0.50:
+            self._seq_window.popleft()
         self._rate_window.append((now, wire_len))
         while self._rate_window and now - self._rate_window[0][0] > 0.25:
             self._rate_window.popleft()
@@ -408,17 +426,23 @@ class UdpReceiverReassembler:
         total = sum(b for _, b in self._rate_window)
         return round(total / span)
 
-    def loss_permille(self) -> int:
+    def loss_permille(self, now: float | None = None) -> int:
+        if now is not None:
+            while self._seq_window and now - self._seq_window[0][0] > 0.50:
+                self._seq_window.popleft()
         if not self._seq_window:
             return 0
-        recent = set(self._seq_window)
+        recent = {s for _, s in self._seq_window}
         lost = sum(1 for s in recent if s in self.confirmed_lost_seqs)
         return round(1000.0 * lost / len(recent))
 
     def _nack_eligible(self, seq: int, first_miss: float, now: float) -> bool:
         age = now - first_miss
-        # Jitter-immune threshold: wait >= 16 ms OR (>= 3 packets ahead AND >= 6 ms)
-        return age >= 0.016 or (self.highest_seq - seq >= 3 and age >= 0.006)
+        reord_wait = self._reord_wait()
+        # Jitter-immune threshold: wait >= reord_wait OR (>= 3 packets ahead AND >= 6ms + jitter)
+        return age >= max(0.016, reord_wait * 0.85) or (
+            self.highest_seq - seq >= 3 and age >= 0.006 + 0.5 * self._jitter_s
+        )
 
     def should_send_nack(self, now: float) -> bool:
         if not self.missing_seqs:
@@ -430,9 +454,10 @@ class UdpReceiverReassembler:
         return now - self._last_nack_sent >= 0.022
 
     def build_feedback(self, now: float, reverse_frames: list[bytes]) -> FeedbackPayload:
-        # Advance confirmed losses for gaps still missing >= 20 ms
+        # Advance confirmed losses for gaps still missing >= reord_wait
+        reord_wait = self._reord_wait()
         for s, t in self.missing_seqs.items():
-            if now - t >= 0.020:
+            if now - t >= reord_wait:
                 self.confirmed_lost_seqs.add(s)
         nacks = tuple(sorted(s for s, t in self.missing_seqs.items() if self._nack_eligible(s, t, now))[:40])
         self._nack_dirty = any(not self._nack_eligible(s, t, now) for s, t in self.missing_seqs.items())
@@ -463,7 +488,7 @@ class UdpReceiverReassembler:
             sack_mask=sack_mask,
             rx_acked_bytes=self.rx_wire_bytes,
             rx_rate_bps=self.rx_rate_bps(now),
-            loss_permille=self.loss_permille(),
+            loss_permille=self.loss_permille(now),
             missing_seqs=nacks,
             reverse_frames=tuple(reverse_frames),
         )
@@ -480,6 +505,7 @@ class _QueuedUdp:
     last_sent: float = -1.0
     acked: bool = False
     is_retrans: bool = False
+    cancelled: bool = False
 
 
 class UdpCongestionControl:
@@ -489,7 +515,7 @@ class UdpCongestionControl:
     MAX_RATE_BPS = 4_000_000.0  # 32 Mbps ceiling
 
     def __init__(self, initial_mbps: float, rtt_ms: float) -> None:
-        self.pacing_bps = max(self.MIN_RATE_BPS, min(self.MAX_RATE_BPS, min(initial_mbps, 2.0) * 125_000.0))
+        self.pacing_bps = max(self.MIN_RATE_BPS, min(self.MAX_RATE_BPS, min(initial_mbps, 6.0) * 125_000.0))
         self.srtt_ms = max(5.0, float(rtt_ms))
         self.min_rtt_ms = self.srtt_ms
         self.rttvar_ms = 2.0
@@ -528,11 +554,13 @@ class UdpCongestionControl:
         jitter_guard = min(self.rttvar_ms, 8.0)
         q_ms = max(0.0, self.srtt_ms - (self.min_rtt_ms + 1.8 * jitter_guard))
         pipe_loaded = inflight_bytes >= 4 * MAX_CHUNK_BYTES or q_ms > 10.0
+        loss_now = fb.loss_permille / 1000.0
+        allow_down = pipe_loaded or (loss_now > 0.015 and inflight_bytes >= 3 * MAX_CHUNK_BYTES)
 
         if fb.rx_acked_bytes > self.bytes_acked:
             if self._last_fb_at >= 0 and now - self._last_fb_at >= 0.020:
                 inst = (fb.rx_acked_bytes - self._last_fb_acked) / (now - self._last_fb_at)
-                if inst > 0 and (pipe_loaded or inst > self.delivery_bps):
+                if inst > 0 and (allow_down or inst > self.delivery_bps):
                     alpha = 0.40 if inst < self.delivery_bps else 0.25
                     self.delivery_bps = (1.0 - alpha) * self.delivery_bps + alpha * inst
                     self._record_delivery(inst, now)
@@ -541,38 +569,66 @@ class UdpCongestionControl:
             self.bytes_acked = fb.rx_acked_bytes
         if fb.rx_rate_bps > 0:
             r = float(fb.rx_rate_bps)
-            if pipe_loaded or r > self.delivery_bps:
+            if allow_down or r > self.delivery_bps:
                 if r < self.delivery_bps:
                     self.delivery_bps = 0.6 * self.delivery_bps + 0.4 * r
                 else:
                     self.delivery_bps = 0.8 * self.delivery_bps + 0.2 * r
                 self._record_delivery(r, now)
 
-        loss_now = fb.loss_permille / 1000.0
         self.loss_ewma = 0.70 * self.loss_ewma + 0.30 * loss_now
 
         rtt_s = max(0.025, self.srtt_ms / 1000.0)
         if q_ms > 16.0 and now - self._last_decrease_at >= rtt_s:
-            # Delay-based queue drain (tracks bandwidth cliffs without over-reacting to 5ms normal jitter!)
+            # Delay-based queue drain (tracks bandwidth cliffs without over-reacting to 5ms normal jitter)
             target = min(self.pacing_bps * 0.84, max(self.MIN_RATE_BPS, 0.94 * self.delivery_bps))
             self.pacing_bps = max(self.MIN_RATE_BPS, target)
             self._last_decrease_at = now
+        elif (
+            loss_now > 0.025
+            and self.bytes_acked > 20_000
+            and self.pacing_bps > 1.18 * max(self.delivery_bps, self.MIN_RATE_BPS)
+            and now - self._last_decrease_at >= rtt_s
+        ):
+            # Clamp over-optimistic pacing rate to observed lossy-link delivery capacity
+            target = min(self.pacing_bps * 0.85, 1.05 * self.delivery_bps)
+            self.pacing_bps = max(self.MIN_RATE_BPS, target)
+            self._last_decrease_at = now
         elif loss_now > 0.04 and q_ms > 10.0 and now - self._last_decrease_at >= rtt_s:
-            # Congestive queue-tail drop backoff (preserves rate on random 5-10% wireless loss with empty queue!)
+            # Congestive queue-tail drop backoff (preserves rate on random wireless loss with empty queue)
             target = min(self.pacing_bps * 0.85, max(self.MIN_RATE_BPS, 0.94 * self.delivery_bps))
             self.pacing_bps = max(self.MIN_RATE_BPS, target)
             self._last_decrease_at = now
         elif (
+            q_ms < 6.0
+            and self.loss_ewma < 0.01
+            and now - self._last_increase_at >= rtt_s
+            and (
+                self.bytes_acked <= 40_000
+                or self.delivery_bps >= 0.72 * self.pacing_bps
+            )
+            and (inflight_bytes >= 0.35 * self.max_inflight_bytes() or self.delivery_bps >= 0.82 * self.pacing_bps)
+        ):
+            # Fast clean-link upward probe matching CUBIC ramp without runaway above bottleneck delivery
+            self.pacing_bps = min(self.MAX_RATE_BPS, self.pacing_bps * 1.25 + 25_000.0)
+            self._last_increase_at = now
+        elif (
             q_ms < 8.0
             and now - self._last_increase_at >= rtt_s
+            and (self.loss_ewma < 0.02 or self.pacing_bps < 1.08 * self.delivery_bps)
+            and (
+                self.bytes_acked <= 40_000
+                or self.delivery_bps >= 0.72 * self.pacing_bps
+            )
             and (inflight_bytes >= 0.40 * self.max_inflight_bytes() or self.delivery_bps >= 0.82 * self.pacing_bps)
         ):
             # Probe upward cleanly when queue is shallow and pipe is utilized
-            self.pacing_bps = min(self.MAX_RATE_BPS, self.pacing_bps * 1.15 + 15_000.0)
+            cap = self.MAX_RATE_BPS if self.loss_ewma < 0.02 else max(self.pacing_bps, 1.12 * self.delivery_bps)
+            self.pacing_bps = min(cap, self.pacing_bps * 1.15 + 15_000.0)
             self._last_increase_at = now
         elif (
             q_ms < 6.0
-            and inflight_bytes >= 2 * MAX_CHUNK_BYTES
+            and (inflight_bytes >= MAX_CHUNK_BYTES or (self.bytes_acked > 0 and self.loss_ewma < 0.015))
             and self.pacing_bps < 750_000.0
             and now - self._last_increase_at >= 2.0 * rtt_s
         ):
@@ -582,8 +638,9 @@ class UdpCongestionControl:
 
     def max_inflight_bytes(self) -> float:
         if self.bytes_acked == 0:
-            # TCP-like IW10 initial flight limit so first I-frame never overflows shallow 80ms queues
-            return 10.0 * MAX_CHUNK_BYTES
+            # Allow paced initial BDP burst so frame-0 I-frame does not stall 5-6 RTTs
+            bdp0 = self.pacing_bps * max(self.srtt_ms, 20.0) / 1000.0
+            return max(24.0 * MAX_CHUNK_BYTES, 1.50 * bdp0)
         bdp = self.pacing_bps * max(self.srtt_ms, 20.0) / 1000.0
         return max(8.0 * MAX_CHUNK_BYTES, 1.50 * bdp)
 
@@ -613,7 +670,8 @@ class UdpCongestionControl:
         jitter_guard = min(self.rttvar_ms, 8.33)
         q_ms = max(0.0, self.srtt_ms - (self.min_rtt_ms + 2.0 * jitter_guard))
         reported_bps = self.pacing_bps
-        if self.bytes_acked > 40_000 and q_ms > 10.0:
+        pipe_loaded = inflight_packets >= 3 or queued_bytes > 0
+        if self.bytes_acked > 20_000 and ((q_ms > 8.0 and pipe_loaded) or self.loss_ewma >= 0.02):
             reported_bps = min(self.pacing_bps, max(self.delivery_bps * 1.05, self.MIN_RATE_BPS))
         return {
             "rtt_ms": self.srtt_ms,
@@ -630,20 +688,23 @@ class UdpCongestionControl:
             "delivery_rate_app_limited": inflight_packets < 2 and q_ms < 10.0,
             "rto_ms": rto_ms,
             "backoff": 0,
+            "loss_ewma": self.loss_ewma,
         }
 
 
 class UdpSendScheduler:
-    """Priority-ordered non-HOL UDP packetizer with selective NACK/PTO and optional XOR-FEC."""
+    """Priority-ordered non-HOL UDP packetizer with selective NACK/PTO, XOR-FEC, and cancelable TIER_OPT."""
 
     # Lower number = higher priority
     PRIO_CTRL = 0
     PRIO_RETX = 1
     PRIO_BASE = 2
     PRIO_ENH = 3
+    PRIO_OPT = 4
 
-    def __init__(self, *, enable_fec: bool = False) -> None:
+    def __init__(self, *, enable_fec: bool = False, unit_ordered_opt: bool = False) -> None:
         self.enable_fec = enable_fec
+        self.unit_ordered_opt = unit_ordered_opt
         self._seq = 0
         self._order = 0
         self._heap: list[tuple[int, int, int, int, int, _QueuedUdp]] = []
@@ -656,6 +717,10 @@ class UdpSendScheduler:
         self.fec_bytes_sent = 0
         self.wire_bytes_sent = 0
         self.data_bytes_queued = 0
+        self.cancelled_opt_bytes = 0
+        self.cancelled_opt_packets = 0
+        self.cancelled_opt_units: set[int] = set()
+        self._cancelled_opt_map: dict[int, int] = {}
 
     def _next_seq(self) -> int:
         self._seq += 1
@@ -663,13 +728,18 @@ class UdpSendScheduler:
 
     def _push(self, item: _QueuedUdp) -> None:
         self._order += 1
-        # Control & retransmissions (band 0) preempt all new data (band 1).
-        # Within new data, send unit-by-unit with TIER_BASE (Stage 1) first and TIER_ENH (Stage 2..5)
-        # right behind so Stage 1 delivers non-HOL while never starving unit u's reference behind u+1..u+12!
-        band = 0 if item.priority <= self.PRIO_RETX else 1
-        if band == 0:
+        # Control & retransmissions (band 0) preempt data.
+        # For single-session codecs (unit_ordered_opt=True), TIER_OPT stays in band 1 behind
+        # the same unit's mandatory tiers so healthy links finish unit u before unit u+1 starts.
+        # For multi-session codecs (unit_ordered_opt=False), TIER_OPT drops to band 2.
+        if item.priority <= self.PRIO_RETX:
+            band = 0
             heapq.heappush(self._heap, (band, item.priority, item.unit_id, item.seq, self._order, item))
+        elif item.priority <= self.PRIO_ENH or self.unit_ordered_opt:
+            band = 1
+            heapq.heappush(self._heap, (band, item.unit_id, item.priority, item.seq, self._order, item))
         else:
+            band = 2
             heapq.heappush(self._heap, (band, item.unit_id, item.priority, item.seq, self._order, item))
 
     def enqueue_unit_control(self, unit_id: int, unit_body: bytes, *, duplicate: bool = False) -> int:
@@ -700,10 +770,15 @@ class UdpSendScheduler:
         for off in range(0, len(payload), MAX_CHUNK_BYTES):
             chunks.append((base_offset + off, payload[off : off + MAX_CHUNK_BYTES]))
         n = len(chunks)
-        prio = self.PRIO_BASE if tier == TIER_BASE else self.PRIO_ENH
+        if tier == TIER_BASE:
+            prio = self.PRIO_BASE
+        elif tier == TIER_ENH:
+            prio = self.PRIO_ENH
+        else:
+            prio = self.PRIO_OPT
         orders: list[int] = []
-        # Require n >= 2 so tiny 1-packet frames never suffer +100% duplication overhead
-        use_fec = self.enable_fec and protect_fec and n >= 2
+        # Never attach FEC to unreliable TIER_OPT; require n >= 2 so 1-packet frames avoid +100% overhead
+        use_fec = self.enable_fec and protect_fec and tier != TIER_OPT and n >= 2
         k_size = max(2, min(fec_block_k, n)) if use_fec else 0
 
         if use_fec:
@@ -774,11 +849,14 @@ class UdpSendScheduler:
         # Clean out any older transmit-seq aliases of items that were already ACKed on a retransmission
         for s in [k for k, v in self.unacked.items() if v.acked]:
             del self.unacked[s]
-        # Selective NACK fast retransmission (only for latest wire_seq of still-live non-abandoned units)
+        # Selective NACK fast retransmission (only for latest wire_seq of live non-TIER_OPT packets)
         retx_guard = max(0.015, 0.75 * srtt_ms / 1000.0)
         for s in fb.missing_seqs:
             item = self.unacked.get(s)
-            if item is None or item.acked or item.pkt.kind == PKT_FEC or item.seq != s:
+            if item is None or item.acked or item.cancelled or item.pkt.kind == PKT_FEC or item.seq != s:
+                continue
+            if item.pkt.tier == TIER_OPT:
+                del self.unacked[s]
                 continue
             if item.unit_id in self.abandoned_units or item.unit_id <= self.retired_through:
                 del self.unacked[s]
@@ -791,12 +869,16 @@ class UdpSendScheduler:
 
     def schedule_timeouts(self, now: float, srtt_ms: float, rttvar_ms: float) -> None:
         """RFC-9002-style tail-loss probe (PTO) avoiding false bursts during transient queue cliffs."""
-        pto = min(0.300, max(0.085, (1.75 * srtt_ms + 4.0 * min(35.0, max(8.0, rttvar_ms)) + 25.0) / 1000.0))
+        pto = min(0.350, max(0.110, (2.0 * srtt_ms + 4.0 * min(40.0, max(10.0, rttvar_ms)) + 30.0) / 1000.0))
         probed = 0
         seen_items: set[int] = set()
         for s, item in list(self.unacked.items()):
-            if item.acked:
+            if item.acked or item.cancelled:
                 del self.unacked[s]
+                continue
+            if item.pkt.tier == TIER_OPT:
+                if now - item.last_sent >= pto:
+                    del self.unacked[s]
                 continue
             if item.unit_id in self.abandoned_units or item.unit_id <= self.retired_through:
                 del self.unacked[s]
@@ -804,7 +886,7 @@ class UdpSendScheduler:
             if id(item) in seen_items or item.seq != s:
                 continue
             seen_items.add(id(item))
-            if now - item.last_sent >= pto and item.send_count < 12:
+            if now - item.last_sent >= pto and item.send_count < (1000 if item.pkt.kind == PKT_EOS else 12):
                 item.priority = self.PRIO_CTRL if item.pkt.kind in (PKT_UNIT, PKT_EOS) else self.PRIO_RETX
                 item.is_retrans = True
                 item.last_sent = now
@@ -813,14 +895,208 @@ class UdpSendScheduler:
                 if probed >= 4:
                     break
 
+    def cancel_unit_optional(self, unit_id: int, min_offset: int = 0) -> int:
+        """Cancel queued TIER_OPT packets for unit_id at or above min_offset."""
+        cancelled = 0
+        count = 0
+        for _, _, _, _, _, item in self._heap:
+            if (
+                not item.acked
+                and not item.cancelled
+                and item.unit_id == unit_id
+                and item.pkt.tier == TIER_OPT
+                and item.pkt.payload_offset >= min_offset
+            ):
+                item.cancelled = True
+                cancelled += len(item.pkt.payload)
+                count += 1
+        for s in [
+            k for k, v in self.unacked.items()
+            if v.unit_id == unit_id and v.pkt.tier == TIER_OPT and v.pkt.payload_offset >= min_offset
+        ]:
+            del self.unacked[s]
+        if cancelled > 0:
+            self.cancelled_opt_units.add(unit_id)
+            prev = self._cancelled_opt_map.get(unit_id)
+            self._cancelled_opt_map[unit_id] = min_offset if prev is None else min(prev, min_offset)
+            self.cancelled_opt_bytes += cancelled
+            self.cancelled_opt_packets += count
+        return cancelled
+
+    def prune_expired_optional(
+        self,
+        unit_deadlines: dict[int, float],
+        now: float,
+        pacing_bps: float,
+        one_way_s: float,
+        decode_s: float,
+        *,
+        stage_bounds: dict[int, tuple[int, ...]] | None = None,
+    ) -> list[tuple[int, int, int]]:
+        """Causally cancel queued TIER_OPT packets whose finish time would violate unit deadlines."""
+        rate = max(1e4, pacing_bps)
+        cancelled_units_now: set[int] = set()
+        cancelled_summary: dict[int, tuple[int, int, int]] = {}  # uid -> (min_offset, bytes, pkts)
+
+        def _stage_of(uid: int, off: int) -> int:
+            if not stage_bounds or uid not in stage_bounds:
+                return -1
+            bounds = stage_bounds[uid]
+            return min(len(bounds) - 1, bisect_right(bounds, off)) if bounds else -1
+
+        def _mark_cancel(item: _QueuedUdp) -> None:
+            uid = item.unit_id
+            item.cancelled = True
+            cancelled_units_now.add(uid)
+            if uid in cancelled_summary:
+                prev_off, prev_b, prev_n = cancelled_summary[uid]
+                cancelled_summary[uid] = (
+                    min(prev_off, item.pkt.payload_offset),
+                    prev_b + len(item.pkt.payload),
+                    prev_n + 1,
+                )
+            else:
+                cancelled_summary[uid] = (item.pkt.payload_offset, len(item.pkt.payload), 1)
+
+        if self.unit_ordered_opt:
+            live_entries = sorted(
+                (
+                    (band, uid_or_prio, prio_or_uid, seq, order, item)
+                    for band, uid_or_prio, prio_or_uid, seq, order, item in self._heap
+                    if not item.acked
+                    and not item.cancelled
+                    and item.unit_id not in self.abandoned_units
+                    and item.unit_id > self.retired_through
+                ),
+                key=lambda e: (e[0], e[1], e[2], e[3], e[4]),
+            )
+            if not any(e[5].priority == self.PRIO_OPT for e in live_entries):
+                return []
+            # Precompute remaining mandatory bytes per unit in band 1 and stage totals for atomic pruning
+            mand_by_unit: dict[int, int] = {}
+            stage_rem_bytes: dict[tuple[int, int], int] = {}
+            for band, _, _, _, _, item in live_entries:
+                w = len(item.pkt.payload) + UDP_HDR_SIZE
+                if band == 1 and item.priority < self.PRIO_OPT:
+                    mand_by_unit[item.unit_id] = mand_by_unit.get(item.unit_id, 0) + w
+                elif item.priority == self.PRIO_OPT:
+                    stg = _stage_of(item.unit_id, item.pkt.payload_offset)
+                    if stg >= 0:
+                        stage_rem_bytes[(item.unit_id, stg)] = stage_rem_bytes.get((item.unit_id, stg), 0) + w
+            mand_units = sorted(mand_by_unit)
+            admitted_stages: set[tuple[int, int]] = set()
+            cum_bytes = self.inflight_bytes()
+            for band, _, _, _, _, item in live_entries:
+                wire_sz = len(item.pkt.payload) + UDP_HDR_SIZE
+                uid = item.unit_id
+                if item.priority != self.PRIO_OPT:
+                    cum_bytes += wire_sz
+                    continue
+                if uid in cancelled_units_now:
+                    _mark_cancel(item)
+                    continue
+                stg = _stage_of(uid, item.pkt.payload_offset)
+                if stg >= 0 and (uid, stg) in admitted_stages:
+                    cum_bytes += wire_sz
+                    continue
+                check_bytes = stage_rem_bytes.get((uid, stg), wire_sz) if stg >= 0 else wire_sz
+                due_u = unit_deadlines.get(uid)
+                est_u = now + (cum_bytes + check_bytes) / rate + one_way_s + decode_s
+                violates_self = due_u is not None and est_u > due_u
+                later_mand_units = [v for v in mand_units if v > uid]
+                violates_downstream = False
+                if later_mand_units:
+                    mand_between = 0
+                    for v in later_mand_units:
+                        mand_between += mand_by_unit[v]
+                        due_v = unit_deadlines.get(v)
+                        if due_v is not None:
+                            est_v = now + (cum_bytes + check_bytes + mand_between) / rate + one_way_s + decode_s
+                            if est_v > due_v - 0.015:
+                                violates_downstream = True
+                                break
+                severe_queue = (
+                    bool(later_mand_units)
+                    and due_u is not None
+                    and (cum_bytes + check_bytes) / rate > 0.65 * max(0.0, due_u - now)
+                )
+                if violates_self or violates_downstream or severe_queue:
+                    _mark_cancel(item)
+                    continue
+                if stg >= 0:
+                    admitted_stages.add((uid, stg))
+                cum_bytes += wire_sz
+        else:
+            base_ahead_bytes = self.inflight_bytes() + sum(
+                len(item.pkt.payload) + UDP_HDR_SIZE
+                for _, _, _, _, _, item in self._heap
+                if not item.acked
+                and not item.cancelled
+                and item.priority < self.PRIO_OPT
+                and item.unit_id not in self.abandoned_units
+            )
+            opt_items = sorted(
+                (
+                    item
+                    for _, _, _, _, _, item in self._heap
+                    if not item.acked
+                    and not item.cancelled
+                    and item.priority == self.PRIO_OPT
+                    and item.unit_id not in self.abandoned_units
+                    and item.unit_id > self.retired_through
+                ),
+                key=lambda it: (it.unit_id, it.pkt.payload_offset),
+            )
+            if not opt_items:
+                return []
+            stage_rem_bytes = {}
+            for item in opt_items:
+                stg = _stage_of(item.unit_id, item.pkt.payload_offset)
+                if stg >= 0:
+                    w = len(item.pkt.payload) + UDP_HDR_SIZE
+                    stage_rem_bytes[(item.unit_id, stg)] = stage_rem_bytes.get((item.unit_id, stg), 0) + w
+            admitted_stages = set()
+            opt_cum_bytes = 0
+            for item in opt_items:
+                uid = item.unit_id
+                if uid in cancelled_units_now:
+                    _mark_cancel(item)
+                    continue
+                wire_sz = len(item.pkt.payload) + UDP_HDR_SIZE
+                stg = _stage_of(uid, item.pkt.payload_offset)
+                if stg >= 0 and (uid, stg) in admitted_stages:
+                    opt_cum_bytes += wire_sz
+                    continue
+                check_bytes = stage_rem_bytes.get((uid, stg), wire_sz) if stg >= 0 else wire_sz
+                due = unit_deadlines.get(uid)
+                if due is not None:
+                    est_finish = now + (base_ahead_bytes + opt_cum_bytes + check_bytes) / rate + one_way_s + decode_s
+                    if est_finish > due:
+                        _mark_cancel(item)
+                        continue
+                if stg >= 0:
+                    admitted_stages.add((uid, stg))
+                opt_cum_bytes += wire_sz
+
+        result: list[tuple[int, int, int]] = []
+        for uid, (min_off, nbytes, npkts) in cancelled_summary.items():
+            self.cancelled_opt_units.add(uid)
+            prev = self._cancelled_opt_map.get(uid)
+            self._cancelled_opt_map[uid] = min_off if prev is None else min(prev, min_off)
+            self.cancelled_opt_bytes += nbytes
+            self.cancelled_opt_packets += npkts
+            result.append((uid, min_off, nbytes))
+        return result
+
     def pop_next(self, now: float) -> _QueuedUdp | None:
         while self._heap:
             _, _, _, _, _, item = heapq.heappop(self._heap)
-            if item.acked:
+            if item.acked or item.cancelled:
                 continue
-            if item.pkt.kind in (PKT_DATA, PKT_FEC) and (
-                item.unit_id in self.abandoned_units or item.unit_id <= self.retired_through
-            ):
+            if (
+                item.pkt.kind in (PKT_DATA, PKT_FEC)
+                and (item.unit_id in self.abandoned_units or item.unit_id <= self.retired_through)
+            ) or (item.pkt.kind == PKT_UNIT and self.retired_through >= 0xFFFFFFFE):
                 self.unacked.pop(item.seq, None)
                 continue
             if item.pkt.kind == PKT_FEC:
@@ -868,7 +1144,17 @@ class UdpSendScheduler:
         return sum(
             len(item.pkt.payload) + UDP_HDR_SIZE
             for _, _, _, _, _, item in self._heap
-            if not item.acked and item.unit_id not in self.abandoned_units
+            if not item.acked and not item.cancelled and item.unit_id not in self.abandoned_units
+        )
+
+    def mandatory_queued_bytes(self) -> int:
+        return sum(
+            len(item.pkt.payload) + UDP_HDR_SIZE
+            for _, _, _, _, _, item in self._heap
+            if not item.acked
+            and not item.cancelled
+            and item.priority < self.PRIO_OPT
+            and item.unit_id not in self.abandoned_units
         )
 
     def inflight_bytes(self) -> int:
