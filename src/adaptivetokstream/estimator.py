@@ -92,7 +92,7 @@ class StagePriorEstimator:
         points = self._rate_points(intra, candidates, stage, full)
         if points.keys() != set(candidates):
             raise ValueError("dynamic QP requires a complete measured Calibration rate model")
-        scale = 1.0 if intra else max(0.25, float(complexity_scale))
+        scale = 1.0 if intra else max(0.12, float(complexity_scale))
         feasible = [p for p in points.values() if p["wire_bytes_per_frame"] * count * scale <= budget_bytes]
         if feasible:
             return int(max(feasible, key=lambda p: (
@@ -118,7 +118,7 @@ class StagePriorEstimator:
                 candidates=candidates, reference_stage=reference_stage, full=False,
                 complexity_scale=complexity_scale,
             )
-        scale = max(0.25, float(complexity_scale))
+        scale = max(0.12, float(complexity_scale))
         base_points = self._rate_points(False, candidates, 1, False)
         if base_points.keys() != set(candidates):
             raise ValueError("dynamic QP requires a complete measured Calibration rate model")
@@ -178,7 +178,7 @@ class StagePriorEstimator:
         allow_dynamic_ref: bool = False,
         complexity_scale: float = 1.0,
     ) -> tuple[int, int]:
-        scale = 1.0 if intra else max(0.25, float(complexity_scale))
+        scale = 1.0 if intra else max(0.12, float(complexity_scale))
         if intra or full or not allow_dynamic_ref or not self.ref_tier_rows:
             qp = self.choose_qp(
                 intra=intra, count=count, budget_bytes=budget_bytes,
@@ -285,7 +285,7 @@ class StagePriorEstimator:
                 continue
             grouped.setdefault((int(row["qp"]), int(row["reference_stage"])), {})[stg] = row
 
-        scale = max(0.25, float(complexity_scale))
+        scale = max(0.12, float(complexity_scale))
         eff_budget = min(sustained_budget_bytes, max(0.0, budget_bytes))
 
         if not volatile_or_stressed:

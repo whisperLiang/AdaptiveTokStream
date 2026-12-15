@@ -379,7 +379,7 @@ class StreamSender:
                 )
                 if prior_bytes and prior_bytes > 0:
                     actual_bytes = float(data_wire_bytes(d.end_offset(k_target)))
-                    ratio = min(2.5, max(0.35, actual_bytes / prior_bytes))
+                    ratio = min(3.0, max(0.12, actual_bytes / prior_bytes))
                     self._complexity_window.append(ratio)
                     med = sorted(self._complexity_window)[len(self._complexity_window) // 2]
                     self.complexity_scale = 0.75 * self.complexity_scale + 0.25 * med

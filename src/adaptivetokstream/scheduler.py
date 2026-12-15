@@ -222,7 +222,7 @@ class AdaptiveScheduler:
             if ref not in (low, full) or stage < ref:
                 continue
             estimate = self.prior.ref_tier_priors[False, qp, ref, stage]
-            size = float(row["wire_bytes_per_frame"]) * max(0.25, state.complexity_scale)
+            size = float(row["wire_bytes_per_frame"]) * max(0.12, state.complexity_scale)
             if compact:
                 # Conservative saving for the envelope only. Do not count
                 # the additional variable saving from the UNIT delta table.

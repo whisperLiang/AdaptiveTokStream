@@ -1,13 +1,14 @@
 """Backend selection and capabilities stay outside the streaming engine."""
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
-import os
 from pathlib import Path
 
 from .contracts import CodecCapabilities, ProgressiveBackend, require_int
 
 QP_GRID = (16, 32, 48, 63)
+QP_GRID_LD = tuple(range(8, 64))
 BUDGET_GRID = (1, 2, 3, 4, 5, 6, 7)
 SF_VARIANTS = (None, "adaptive", "uniform")
 PHT_PRECISIONS = (None, "fp16", "drec")
@@ -64,7 +65,8 @@ def _adaptok_capabilities(config: BackendConfig, *, atomic: bool = False) -> Cod
 def _native_capabilities(config: BackendConfig, frames: int) -> CodecCapabilities:
     if config.variant not in NATIVE_VARIANTS or config.layers is not None or config.reference_stage is not None:
         raise ValueError("Native DCVC has one full prefix and only optional drec variants")
-    return CodecCapabilities(frames, 1, 1, QP_GRID, max_active_decode_sessions=1,
+    qps = QP_GRID_LD if frames == 1 else QP_GRID
+    return CodecCapabilities(frames, 1, 1, qps, max_active_decode_sessions=1,
                              isolate_native_peers=True)
 
 
@@ -77,7 +79,8 @@ def _pht_tok_capabilities(config: BackendConfig, frames: int, nominal: int) -> C
         raise ValueError("PHT-Tok supports eight or sixteen progressive layers")
     reference = defaults[frames, layers] if config.reference_stage is None else config.reference_stage
     require_int(reference, 1, layers, "PHT-Tok reference stage")
-    return CodecCapabilities(frames, layers, reference, QP_GRID,
+    qps = QP_GRID_LD if frames == 1 else QP_GRID
+    return CodecCapabilities(frames, layers, reference, qps,
                              incremental_entropy_decode=True, max_active_decode_sessions=1)
 
 

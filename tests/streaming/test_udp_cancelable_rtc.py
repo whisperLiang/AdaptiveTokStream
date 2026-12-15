@@ -1311,4 +1311,38 @@ def test_fec_and_xfec_skip_expired_parity_past_deadline() -> None:
     assert all(p.kind == PKT_DATA for p in emitted2)  # data sent for DPB continuity, stale parity skipped
 
 
+def test_dense_qp_registry_and_low_complexity_scale_symmetry() -> None:
+    from adaptivetokstream.backends.registry import QP_GRID_LD, BackendConfig, capabilities
+
+    nat_caps = capabilities(BackendConfig("native_ld", variant="drec"))
+    pht_caps = capabilities(BackendConfig("pht_ld", variant="drec", layers=8, reference_stage=5))
+    assert nat_caps.qp_candidates == QP_GRID_LD == tuple(range(8, 64))
+    assert pht_caps.qp_candidates == QP_GRID_LD == tuple(range(8, 64))
+
+    # Synthetic Dense-QP prior matching ~1.5 KB @ QP8 .. ~45 KB @ QP63:
+    # A quiet video with complexity_scale=0.14 on a 2 Mbps (~8,333 B/frame) link must pick high QP,
+    # NOT stay artificially capped by the old 0.35 complexity_scale clamp!
+    rows = [
+        {
+            "intra": False, "qp": qp, "reference_stage": 5, "stage": 5,
+            "wire_bytes_per_frame": 1500.0 * (1.064 ** (qp - 8)),
+            "vmaf": 34.0 + 1.15 * (qp - 8),
+            "decode_ms": 14.0,
+        }
+        for qp in QP_GRID_LD
+    ]
+    prior = StagePriorEstimator(rows=rows, ref_tier_rows=rows)
+    qp_low_c = prior.choose_qp(
+        intra=False, count=1, budget_bytes=8_333.0, candidates=QP_GRID_LD,
+        reference_stage=5, full=False, complexity_scale=0.14,
+    )
+    qp_unit_c = prior.choose_qp(
+        intra=False, count=1, budget_bytes=8_333.0, candidates=QP_GRID_LD,
+        reference_stage=5, full=False, complexity_scale=1.0,
+    )
+    assert qp_low_c == 63  # 45 KB * 0.14 = 6.3 KB <= 8.3 KB
+    assert 33 <= qp_unit_c <= 37  # picks exact intermediate QP (~35) rather than 32/48 cliff!
+
+
+
 

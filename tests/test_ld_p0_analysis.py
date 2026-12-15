@@ -109,7 +109,9 @@ def test_crossed_interval_averages_repeats_before_resampling():
 
 
 def test_replay_preserves_sustained_rate_and_verifies_decisions(monkeypatch):
-    caps = capabilities(BackendConfig("pht_ld", layers=8))
+    from dataclasses import replace
+
+    caps = replace(capabilities(BackendConfig("pht_ld", layers=8)), qp_candidates=(16, 32, 48, 63))
     rows = [
         {
             "intra": False,
