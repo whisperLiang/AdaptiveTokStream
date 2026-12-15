@@ -124,6 +124,7 @@ class StreamSender:
         self._kernel_last_retrans_at: float = -1e9
         self._kernel_last_queue_cong_at: float = -1e9
         self._adaptive_k1_until: float = -1e9
+        self._last_intra_frame: int = -1000
         self._last_encoded_qp: int | None = None
         self._last_inter_bytes: float | None = None
         self.complexity_scale: float = 1.0
@@ -574,6 +575,8 @@ class StreamSender:
         )
         prediction = None
         full_ref = self.hello.capabilities.reference_stage
+        if intra:
+            self._last_intra_frame = first
         if (
             self.config.streaming.adaptive_kref
             and self.config.streaming.qp is None
@@ -590,10 +593,13 @@ class StreamSender:
             q_ms = max(0.0, rtt_ms - (min_rtt_ms + 1.8 * jitter_allow))
             delay_s = max(0.05, self.hello.delay_ms / 1000.0)
 
-            # 1. Causal drain-slack margin m_t & real bottleneck queueing above idle link jitter
+            # 1. Causal drain-slack margin m_t & real bottleneck queueing above idle link jitter.
+            # Suppress only the self-induced slack_tight false alarm during the 6-frame post-Intra
+            # encode-stall catch-up window (real queue_cliff and loss_risk remain active).
             drain_s = state.unconfirmed_bytes / max(1e4, state.goodput)
             drain_slack_s = allocation.slack_s - drain_s
-            slack_tight = drain_slack_s < min(0.045, 0.32 * delay_s)
+            in_intra_recovery = 0 < (first - self._last_intra_frame) <= 6
+            slack_tight = (not in_intra_recovery) and (drain_slack_s < min(0.045, 0.32 * delay_s))
             queue_cliff = q_ms > max(16.0, 2.5 * max(idle_rttvar, 4.0))
 
             # 2. Severe burst-loss reference-survival risk (G_survival > C_ref):

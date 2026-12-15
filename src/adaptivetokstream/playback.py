@@ -55,7 +55,8 @@ class Playback:
                  lazy_render_lead_s: float | None = None,
                  partial_prefix_lead_s: float | None = None,
                  atomic_policy: str | None = None,
-                 locked_stages: dict[int, int] | None = None):
+                 locked_stages: dict[int, int] | None = None,
+                 max_useful_stage: int | None = None):
         self.hello = hello
         self.receiver = receiver
         self.sink = sink
@@ -63,6 +64,7 @@ class Playback:
         self.partial_prefix_lead_s = partial_prefix_lead_s
         self.atomic_policy = atomic_policy
         self.locked_stages = locked_stages
+        self.max_useful_stage = max_useful_stage
         self.decode_finish: dict[int, float] = {}
         self.next_frame = 0
         self.stall: float | None = None
@@ -92,6 +94,11 @@ class Playback:
             return wakeup
         return min(wakeup, self._reference_expiry(state))
 
+    def _effective_full_stage(self, d: UnitDescriptor) -> int:
+        if d.is_intra or self.max_useful_stage is None:
+            return d.full_stage
+        return min(d.full_stage, self.max_useful_stage)
+
     def _lazy_render_wakeup(self) -> float:
         lead = self.lazy_render_lead_s if self.lazy_render_lead_s is not None else self.partial_prefix_lead_s
         if lead is None or self.receiver.in_flight is not None:
@@ -107,9 +114,27 @@ class Playback:
                 state.descriptor.reference_stage <= 0 or target >= state.descriptor.reference_stage
             ):
                 continue
+            if (
+                self.lazy_render_lead_s is not None
+                and self.hello.mode == "live"
+                and state.descriptor.reference_stage > 0
+                and target < state.descriptor.reference_stage
+                and state.descriptor.reference_stage >= self._effective_full_stage(state.descriptor)
+            ):
+                continue
             if target > state.decoded_stage or state.frames is None:
                 due = self.nominal(state.descriptor.frame_ids[0]) + self.stall_seconds
-                wakeup = min(wakeup, due - lead)
+                eff_lead = (
+                    min(lead, 0.018)
+                    if (
+                        self.lazy_render_lead_s is not None
+                        and self.hello.mode == "live"
+                        and state.descriptor.reference_stage > 0
+                        and target < state.descriptor.reference_stage
+                    )
+                    else lead
+                )
+                wakeup = min(wakeup, due - eff_lead)
         return wakeup
 
     def _display_wakeup(self) -> float:
@@ -207,6 +232,7 @@ class Playback:
     def _lazy_render(self, state: UnitState, target: int, now: float) -> bool | None:
         d = state.descriptor
         due = self.nominal(d.frame_ids[0]) + self.stall_seconds
+        effective_full = self._effective_full_stage(d)
         # Never allow a newer single-session unit to start and supersede an undisplayed unit.
         next_unit_started = (
             self.receiver.capabilities.max_active_decode_sessions == 1
@@ -217,6 +243,17 @@ class Playback:
         )
         if state.frames is not None and (next_unit_started or (due - now) < 0.015):
             return None
+        # When the mandatory reference prefix (e.g. k_ref=5) has not yet arrived in live mode,
+        # decoding a partial stage cannot commit the reference or unblock unit u+1. If all useful
+        # stages are mandatory (k_ref >= effective_full), wait for the atomic mandatory prefix
+        # instead of triggering a premature two-pass decode; otherwise allow last-chance rescue.
+        if self.hello.mode == "live" and d.reference_stage > 0 and target < d.reference_stage:
+            if d.reference_stage >= effective_full:
+                return None
+            emergency_lead = min(self.lazy_render_lead_s or 0.018, 0.018)
+            if (due - now) <= emergency_lead + 1e-9:
+                return True if (target > state.decoded_stage or state.frames is None) else None
+            return None
         needs_ref = bool(d.reference_stage) and not state.reference_committed
         fuse_commit_render = (
             self.hello.mode == "live"
@@ -225,7 +262,7 @@ class Playback:
             and (d.reference_stage >= 5 or (due - now) <= 0.045)
         )
         if (
-            (self.receiver.capabilities.incremental_entropy_decode and target >= d.full_stage)
+            (self.receiver.capabilities.incremental_entropy_decode and target >= effective_full)
             or next_unit_started
             or fuse_commit_render
             or (due - now) <= (self.lazy_render_lead_s or 0.0) + 1e-9

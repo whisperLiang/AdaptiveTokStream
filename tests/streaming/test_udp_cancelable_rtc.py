@@ -1401,6 +1401,56 @@ def test_dense_qp_registry_and_low_complexity_scale_symmetry() -> None:
     assert qp_down <= 12  # downward drop is completely unconstrained!
 
 
+def test_playback_lazy_render_fuses_at_max_useful_stage_and_waits_for_kref5_tail() -> None:
+    from fractions import Fraction
+
+    from adaptivetokstream.backends.contracts import (
+        CodecIdentity,
+        ReferenceDependency,
+        UnitDescriptor,
+    )
+    from adaptivetokstream.playback import Playback
+
+    class _DummyDec:
+        def decode_fragment(self, *_a, **_kw):  # pragma: no cover
+            raise AssertionError("not called")
+
+        def retire(self, _uid: int) -> None:
+            pass
+
+        def reset(self) -> None:
+            pass
+
+    ident = CodecIdentity("pht_ld", "drec", "0" * 40, ("0" * 64,), "cfg")
+    caps = CodecCapabilities(1, 8, 5, (32,), incremental_entropy_decode=True)
+    hello = Hello(1, ident, caps, 16, 16, Fraction(30), (0, 33_333, 66_666), "live", 200)
+    rx = ProgressiveReceiver(_DummyDec(), ident, caps)
+    pb = Playback(hello, rx, lazy_render_lead_s=0.032, max_useful_stage=5)
+
+    intra = UnitDescriptor(0, (0,), (0,), 16, 16, ident, (PrefixPoint(1, 10, 0),), 32, 0, 1, True, None)
+    prefixes = tuple(PrefixPoint(s, s * 10, 0) for s in range(1, 9))
+    u_k1 = UnitDescriptor(1, (1,), (33_333,), 16, 16, ident, prefixes, 32, 0, 1, False, ReferenceDependency(0, 0))
+    u_k5 = UnitDescriptor(2, (2,), (66_666,), 16, 16, ident, prefixes, 32, 0, 5, False, ReferenceDependency(1, 0))
+    pb.begin_unit(intra)
+    pb.begin_unit(u_k1)
+    pb.begin_unit(u_k5)
+
+    # 1) k_ref=1 at target==max_useful_stage==5 with huge slack fuses commit+render (render=True),
+    # eliminating redundant ((5, False), (5, True)) double-decodes.
+    assert pb._should_render(rx.states[1], 5, now=0.0) is True
+    # Stage 1 alone with large slack still commits DPB lazily (render=False).
+    assert pb._should_render(rx.states[1], 1, now=0.0) is False
+
+    # 2) k_ref=5 with max_useful_stage=5 has all useful stages mandatory: must wait for S5
+    # rather than triggering a premature two-pass decode (S4 render + S5 commit).
+    due2 = pb.nominal(2)
+    assert pb._should_render(rx.states[2], 4, now=due2 - 0.025) is None
+    assert pb._should_render(rx.states[2], 4, now=due2 - 0.010) is None
+    # Once mandatory S5 arrives, single-pass commit+render fires immediately.
+    assert pb._should_render(rx.states[2], 5, now=due2 - 0.080) is True
+
+
+
 
 
 

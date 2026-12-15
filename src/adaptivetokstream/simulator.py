@@ -112,7 +112,8 @@ class Simulation:
         atomic_policy = cfg.streaming.policy if scheduler.policy.atomic_delivery else None
         locked = scheduler.locked_stages if scheduler.policy is Policy.ATOMIC_STAGE else None
         self.play = Playback(hello, receiver, sink, lazy_render_lead_s=lead,
-                             atomic_policy=atomic_policy, locked_stages=locked)
+                             atomic_policy=atomic_policy, locked_stages=locked,
+                             max_useful_stage=cfg.streaming.max_useful_stage)
         self.encoder: ProgressiveEncoder | None = None
         self.assembly: FrameAssembler | None = None
         self.asset = iter(asset) if asset is not None else None

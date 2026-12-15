@@ -170,6 +170,7 @@ class UdpReceiverRuntime:
                         lazy_render_lead_s=lead,
                         partial_prefix_lead_s=partial_lead,
                         atomic_policy=atomic_policy,
+                        max_useful_stage=self.cfg.streaming.max_useful_stage,
                     )
                     self._loop(playback, pool)
                 finally:
@@ -385,7 +386,11 @@ class UdpReceiverRuntime:
     def _decoded(self, playback: Playback, result: DecodeResult, now: float) -> None:
         job = self.receiver.in_flight
         assert job is not None
-        self.feedback.decode_ms = result.cost.elapsed_ms
+        if not job.descriptor.is_intra:
+            ms = result.cost.elapsed_ms
+            self.feedback.decode_ms = (
+                ms if self.feedback.decode_ms <= 0.0 else 0.7 * self.feedback.decode_ms + 0.3 * ms
+            )
         playback.decoded(job, result, now)
 
 

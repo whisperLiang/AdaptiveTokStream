@@ -110,6 +110,27 @@ class PHTTokBackend(PredictiveRuntime):
         return PHTDecoder(self)
 
 
+def _attach_layout_cache(peer: Any, cache: dict[tuple[int, int], Any]) -> None:
+    """Reuse stateless resolution-keyed PHT Layout across reset() calls to avoid Frame-0 stalls."""
+    codec_mod = upstream_import("pht_tok.codec")
+    layout_cls = codec_mod.Layout
+    ref_key_cls = codec_mod.ReferenceKey
+
+    def _install_cached(header: Any, reconstructed: Any) -> None:
+        peer.adapter.initialize(reconstructed)
+        peer.key = ref_key_cls(header.chunk_id, header.reference_version, header.height, header.width)
+        dims = (header.height, header.width)
+        layout = cache.get(dims)
+        if layout is None:
+            layout = layout_cls(peer.adapter)
+            cache[dims] = layout
+        else:
+            layout.dense_gpu.zero_()
+        peer.layout = layout
+
+    peer.install = _install_cached
+
+
 class PHTEncoder:
     supports_dynamic_reference = True
 
@@ -117,6 +138,8 @@ class PHTEncoder:
         self.backend = backend
         self.lane = CudaLane(backend.torch, backend.device)
         self.peer = backend.endpoint.create_pht_encoder()
+        self._layout_cache: dict[tuple[int, int], Any] = {}
+        _attach_layout_cache(self.peer, self._layout_cache)
         self.timeline = PredictiveTimeline(backend.capabilities, backend.reset_interval)
 
     def encode(self, frames: FrameBatch, *, qp: int | None = None,
@@ -148,6 +171,7 @@ class PHTEncoder:
         self.peer.key = self.peer.layout = None
 
     def close(self) -> None:
+        self._layout_cache.clear()
         self.peer = None
 
 
@@ -156,6 +180,8 @@ class PHTDecoder:
         self.backend = backend
         self.lane = CudaLane(backend.torch, backend.device)
         self.peer = backend.endpoint.create_pht_decoder()
+        self._layout_cache: dict[tuple[int, int], Any] = {}
+        _attach_layout_cache(self.peer, self._layout_cache)
         self.active: UnitDescriptor | None = None
 
     def _check_header(self, d: UnitDescriptor, payload: bytes) -> None:
@@ -211,4 +237,5 @@ class PHTDecoder:
         self.active = self.peer.session = self.peer.key = self.peer.layout = None
 
     def close(self) -> None:
+        self._layout_cache.clear()
         self.active = self.peer = None

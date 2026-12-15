@@ -262,7 +262,8 @@ class ReceiverRuntime:
                     )
                     playback = Playback(self.hello, self.receiver, async_sink.write,
                                         lazy_render_lead_s=lead, partial_prefix_lead_s=partial_lead,
-                                        atomic_policy=atomic_policy)
+                                        atomic_policy=atomic_policy,
+                                        max_useful_stage=self.cfg.streaming.max_useful_stage)
                     self._loop(playback, pool)
                 finally:
                     async_sink.close()
