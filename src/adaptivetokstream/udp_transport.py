@@ -778,9 +778,9 @@ class UdpCongestionControl:
                 )
             )
         ):
-            # Fast clean-link upward probe bounded within 1.45x measured max delivery
-            probe_cap = min(self.MAX_RATE_BPS, max(self._initial_bps, 1.45 * self.max_delivery_bps))
-            self.pacing_bps = min(probe_cap, self.pacing_bps * 1.25 + 25_000.0)
+            # Fast clean-link upward probe bounded within BBR 1.25x measured max delivery
+            probe_cap = min(self.MAX_RATE_BPS, max(self._initial_bps, 1.25 * self.max_delivery_bps))
+            self.pacing_bps = min(probe_cap, self.pacing_bps * 1.18 + 18_000.0)
             self._last_increase_at = now
         elif (
             q_ms < 8.0
@@ -797,19 +797,23 @@ class UdpCongestionControl:
             )
         ):
             # Probe upward cleanly when queue is shallow and pipe is utilized
-            probe_cap = min(self.MAX_RATE_BPS, max(self._initial_bps, 1.45 * self.max_delivery_bps))
+            probe_cap = min(self.MAX_RATE_BPS, max(self._initial_bps, 1.25 * self.max_delivery_bps))
             cap = probe_cap if self.loss_ewma < 0.02 else max(self.pacing_bps, 1.15 * self.delivery_bps)
-            self.pacing_bps = min(cap, self.pacing_bps * 1.15 + 15_000.0)
+            self.pacing_bps = min(cap, self.pacing_bps * 1.12 + 12_000.0)
             self._last_increase_at = now
         elif (
             q_ms < 6.0
             and (inflight_bytes >= MAX_CHUNK_BYTES or (self.bytes_acked > 0 and self.loss_ewma < 0.015))
             and self.pacing_bps < min(750_000.0, max(self._initial_bps, self.max_delivery_bps))
-            and now - self._last_increase_at >= 2.0 * rtt_s
+            and now - self._last_decrease_at >= 0.45
+            and now - self._last_increase_at >= max(0.20, 4.0 * rtt_s)
         ):
-            # Gentle post-cliff recovery probe when queue is empty so encoder can climb back from 1 Mbps cliffs
+            # Gentle post-cliff recovery probe with post-decrease cooldown so encoder climbs back
+            # once capacity returns without repeatedly crashing into a sustained low-rate bottleneck.
             rec_cap = min(750_000.0, max(self._initial_bps, self.max_delivery_bps))
-            self.pacing_bps = min(rec_cap, self.pacing_bps * 1.12 + 12_000.0)
+            if self._last_decrease_at >= 0 and now - self._last_decrease_at < 3.0:
+                rec_cap = min(rec_cap, max(self.pacing_bps, 1.35 * self.delivery_bps + 25_000.0))
+            self.pacing_bps = min(rec_cap, self.pacing_bps * 1.08 + 8_000.0)
             self._last_increase_at = now
 
     def max_inflight_bytes(self) -> float:
@@ -897,6 +901,7 @@ class UdpCongestionControl:
             "snd_cwnd": cwnd_pkts,
             "snd_mss": MAX_CHUNK_BYTES,
             "unacked": inflight_packets,
+            "inflight_bytes": inf_b,
             "notsent_bytes": queued_bytes,
             "total_retrans": self.retrans_packets,
             "bytes_retrans": self.retrans_bytes,

@@ -163,6 +163,16 @@ METHOD_SPECS = {
         "cancel_post_encode_opt": False,
         "qp": None,
     },
+    "PHT_v3_k5_Atomic": {
+        "runner": "neural",
+        "codec_key": "pht_ld_v3_kref5",
+        "policy": "stage5_only",
+        "joint_reference": False,
+        "compact_ld": False,
+        "selective_prefix_split": False,
+        "cancel_post_encode_opt": False,
+        "qp": None,
+    },
     "PHT_v3_Progressive": {
         "runner": "neural",
         "codec_key": "pht_ld_v3_kref5",

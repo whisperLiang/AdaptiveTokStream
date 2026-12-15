@@ -1343,6 +1343,48 @@ def test_dense_qp_registry_and_low_complexity_scale_symmetry() -> None:
     assert qp_low_c == 63  # 45 KB * 0.14 = 6.3 KB <= 8.3 KB
     assert 33 <= qp_unit_c <= 37  # picks exact intermediate QP (~35) rather than 32/48 cliff!
 
+    # Symmetric upward QP slew limit (+6/frame) prevents post-Intra QP8 -> QP45 residual spikes
+    # while allowing instant downward drops on congestion.
+    from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
+    from adaptivetokstream.streaming import StreamSender
+
+    hello = Hello(
+        1, CodecIdentity("native_ld", "drec", "a" * 40, ("b" * 64,), "native-dense"),
+        nat_caps, 1920, 1080, 30.0, tuple(i * 33_333 for i in range(30)), "live", 150,
+    )
+    cfg = Config(
+        BackendConfig("native_ld", variant="drec"),
+        NetworkConfig(bandwidth_mbps=5.0, initial_estimate_mbps=5.0, rtt_ms=30.0, transport="udp"),
+        StreamingConfig(mode="live", policy="qp_only", delay_ms=150),
+    ).validate()
+    dense_rows = [
+        {
+            "intra": False, "qp": qp, "stage": 1,
+            "wire_bytes_per_frame": 1500.0 * (1.064 ** (qp - 8)),
+            "vmaf": 34.0 + 1.15 * (qp - 8), "decode_ms": 14.0,
+        }
+        for qp in QP_GRID_LD
+    ] + [
+        {
+            "intra": True, "qp": qp, "stage": 1,
+            "wire_bytes_per_frame": 10_000.0 * (1.045 ** (qp - 8)),
+            "vmaf": 46.0 + 0.85 * (qp - 8), "decode_ms": 45.0,
+        }
+        for qp in QP_GRID_LD
+    ]
+    dprior = StagePriorEstimator(rows=dense_rows)
+    tx = StreamSender(hello, cfg, AdaptiveScheduler(Policy.QP_ONLY, dprior, dprior, vod=False))
+    tx._last_encoded_qp = 8  # just encoded a QP 8 Intra frame
+    qp_up, _ = tx.choose_encoding_plan(1, 1, intra=False, now=0.05, available=0.05)
+    assert qp_up == 14  # slew-capped at 8 + 6, NOT jumping to QP 45!
+    tx._last_encoded_qp = 50
+    tx.goodput.observe(50_000, 1.0)
+    for _ in range(10):
+        tx.goodput.observe(50_000, 1.0)  # sudden crash to 0.4 Mbps
+    qp_down, _ = tx.choose_encoding_plan(2, 1, intra=False, now=0.10, available=0.10)
+    assert qp_down <= 12  # downward drop is completely unconstrained!
+
+
 
 
 

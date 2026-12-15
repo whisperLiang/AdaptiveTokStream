@@ -124,6 +124,7 @@ class StreamSender:
         self._kernel_last_retrans_at: float = -1e9
         self._kernel_last_queue_cong_at: float = -1e9
         self._adaptive_k1_until: float = -1e9
+        self._last_encoded_qp: int | None = None
         self.complexity_scale: float = 1.0
         self._complexity_window: deque[float] = deque(maxlen=3)
         self._next_vod_gop = 0
@@ -361,6 +362,8 @@ class StreamSender:
                 return
             self.suspended_until_intra = False
         self.pending[d.unit_id] = Pending(unit)
+        if d.qp is not None:
+            self._last_encoded_qp = int(d.qp)
         if self.config.streaming.content_scaling and d.qp is not None:
             if d.is_intra:
                 if d.unit_id > 0:
@@ -494,7 +497,13 @@ class StreamSender:
                 else self.kernel_delivery_bps
             )
             bdp_bytes = max(4.0 * self.kernel_snd_mss, ref_rate * max(ref_min, 10.0) / 1000.0)
-            w_u = min(1.0, max(0.0, (unconfirmed - bdp_bytes) / bdp_bytes))
+            has_live_inf = "inflight_bytes" in self.last_tcp
+            if has_live_inf:
+                net_inf = int(self.last_tcp["inflight_bytes"])
+                net_q = self.kernel_notsent_bytes
+                w_u = min(1.0, max(0.0, (net_q + net_inf - 1.5 * bdp_bytes) / max(1.0, bdp_bytes)))
+            else:
+                w_u = min(1.0, max(0.0, (unconfirmed - bdp_bytes) / bdp_bytes))
             w_rtx_now = math.exp(-max(0.0, now - self._kernel_last_retrans_at) / 0.5) if self._kernel_last_retrans > 0 else 0.0
             alpha_cong = min(1.0, max(self._kernel_wq_wb, w_u, w_cong_now))
             alpha = min(1.0, max(alpha_cong, w_rtx_now))
@@ -508,6 +517,24 @@ class StreamSender:
             else:
                 raw_est = (1.0 - alpha) * max(raw_est, 0.80 * c_tcp) + alpha * min(raw_est, c_tcp)
                 raw_harm = (1.0 - alpha) * max(raw_harm, 0.80 * c_tcp) + alpha * min(raw_harm, c_tcp)
+            if has_live_inf:
+                # Use true excess wire backlog (not slow application decode-ACK pipeline lag) to avoid
+                # bang-bang QP oscillation while still reacting immediately to real queue buildup.
+                unqueued_pending = 0
+                for p in self.pending.values():
+                    if p.abandoned:
+                        continue
+                    d = p.unit.descriptor
+                    if self.config.streaming.cancel_post_encode_opt and not d.is_intra:
+                        target_end = d.end_offset(max(1, d.reference_stage))
+                    elif self.config.streaming.max_useful_stage is not None and not d.is_intra:
+                        target_end = d.end_offset(min(d.full_stage, self.config.streaming.max_useful_stage))
+                    elif self.scheduler.policy.value == "stage5_only" and not d.is_intra:
+                        target_end = d.end_offset(min(d.full_stage, 5))
+                    else:
+                        target_end = d.full_size
+                    unqueued_pending += max(0, target_end - p.queued_offset)
+                unconfirmed = unqueued_pending + net_q + max(0, net_inf - round(bdp_bytes))
         est_gp = max(1e3, raw_est * bias)
         harmonic = max(1e3, raw_harm * bias)
         c_scale = self.complexity_scale if self.config.streaming.content_scaling else 1.0
@@ -597,6 +624,20 @@ class StreamSender:
                 )
                 if prediction is not None:
                     plan = qp, prediction.reference
+        if (
+            not intra
+            and self.config.streaming.qp is None
+            and plan[0] is not None
+            and self._last_encoded_qp is not None
+            and len(self.hello.capabilities.qp_candidates) > 8
+        ):
+            # Symmetric upward QP slew limit for Dense-QP: prevents post-Intra / empty-pipe residual spikes
+            # while leaving downward QP drops on congestion completely unconstrained.
+            max_up = self._last_encoded_qp + 6
+            if plan[0] > max_up:
+                capped = [q for q in self.hello.capabilities.qp_candidates if q <= max_up]
+                if capped:
+                    plan = (max(capped), plan[1])
         if intra:
             self._intra_start = now
             if first == self._refresh_unit:
