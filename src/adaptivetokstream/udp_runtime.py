@@ -37,7 +37,6 @@ from .udp_transport import (
     PKT_HELLO,
     PKT_HELLO_ACK,
     TIER_BASE,
-    TIER_ENH,
     TIER_OPT,
     FeedbackPayload,
     UdpCongestionControl,
@@ -697,22 +696,17 @@ class UdpSenderRuntime:
         progressive: bool,
         loss_active: bool,
     ) -> None:
-        end = start + len(payload)
-        if progressive and ref_stage > 1 and start < s1_end < end and len(payload) > MAX_CHUNK_BYTES:
-            cut = s1_end - start
-            spans = ((start, payload[:cut], TIER_BASE), (s1_end, payload[cut:], TIER_ENH))
-        else:
-            tier = TIER_BASE if not (progressive and ref_stage > 1 and end > s1_end) else TIER_ENH
-            spans = ((start, payload, tier),)
-        for off, data, tier in spans:
-            self.udp.enqueue_data_span(
-                unit_id,
-                off,
-                data,
-                tier=tier,
-                protect_fec=loss_active,
-                fec_block_k=4,
-            )
+        # Keep the mandatory reference prefix [0, ref_end) unified on TIER_BASE without sub-MSS splitting
+        # so k_ref=5 frames have identical packetization and FEC blocks to Native+ and k5_Atomic.
+        _ = (s1_end, ref_stage, progressive)
+        self.udp.enqueue_data_span(
+            unit_id,
+            start,
+            payload,
+            tier=TIER_BASE,
+            protect_fec=loss_active,
+            fec_block_k=4,
+        )
 
     def _pace_udp(self, now: float) -> None:
         self._prune_expired_opt(now)

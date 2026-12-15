@@ -877,16 +877,32 @@ def test_adaptive_kref_selects_kref5_calm_and_kref1_volatile_with_optimistic_qp(
     )
     sender.kernel_congestion_alpha = 0.85
     assert sender.choose_encoding_plan(1, 1, intra=False, now=0.100, available=0.100, allow_dynamic_ref=True) == (32, 5)
-    # Genuine queuing delay (q_ms = 29.7ms > 20ms) -> latches k_ref=1 until 0.500s
-    sender.last_tcp = {"rtt_ms": 56.0, "min_rtt_ms": 26.3, "rttvar_ms": 2.0, "loss_ewma": 0.0}
+    # Genuine queuing delay (rtt=56 vs min=26.3, idle_rttvar=2.0 -> q_ms=15.3; rtt=62 -> q_ms=21.3 > 16ms)
+    # latches k_ref=1 for 0.18s fast-recovery causal holdover!
+    sender.last_tcp = {"rtt_ms": 62.0, "min_rtt_ms": 26.3, "rttvar_ms": 2.0, "idle_rttvar_ms": 2.0, "loss_ewma": 0.0}
     assert sender.choose_encoding_plan(1, 1, intra=False, now=0.100, available=0.100, allow_dynamic_ref=True) == (32, 1)
-    assert abs(sender._adaptive_k1_until - 0.500) < 1e-9
-    # Calm again inside 0.40s holdover (now=0.350 < 0.500) -> still holds k_ref=1
-    sender.last_tcp = {"rtt_ms": 32.0, "min_rtt_ms": 26.3, "rttvar_ms": 2.0, "loss_ewma": 0.0}
+    assert abs(sender._adaptive_k1_until - 0.280) < 1e-9
+    # Calm again inside 0.18s holdover (now=0.200 < 0.280) -> still holds k_ref=1
+    sender.last_tcp = {"rtt_ms": 32.0, "min_rtt_ms": 26.3, "rttvar_ms": 2.0, "idle_rttvar_ms": 2.0, "loss_ewma": 0.0}
     sender.kernel_congestion_alpha = 0.10
-    assert sender.choose_encoding_plan(10, 1, intra=False, now=0.350, available=0.350, allow_dynamic_ref=True) == (32, 1)
-    # After 0.40s holdover expires (now=0.600 > 0.500) -> cleanly returns to k_ref=5
-    assert sender.choose_encoding_plan(18, 1, intra=False, now=0.600, available=0.600, allow_dynamic_ref=True) == (32, 5)
+    assert sender.choose_encoding_plan(6, 1, intra=False, now=0.200, available=0.200, allow_dynamic_ref=True) == (32, 1)
+    # After 0.18s holdover expires (now=0.350 > 0.280) -> cleanly returns to k_ref=5
+    assert sender.choose_encoding_plan(10, 1, intra=False, now=0.350, available=0.350, allow_dynamic_ref=True) == (32, 5)
+
+    # 6. FEC-aware burst-loss survival gate (G_survival > C_ref):
+    # Moderate 4.5% random loss with ample slack stays k_ref=5 (XOR-FEC handles it without -3 VMAF tax);
+    # severe burst loss (12% + active NACK) switches multi-packet frames (8000 B) to k_ref=1 + UEP
+    # while small 1-2 packet frames (1800 B) still stay k_ref=5!
+    sender.last_tcp = {"rtt_ms": 32.0, "min_rtt_ms": 30.0, "rttvar_ms": 2.0, "idle_rttvar_ms": 2.0, "loss_ewma": 0.045}
+    sender._last_inter_bytes = 8000.0
+    assert sender.choose_encoding_plan(12, 1, intra=False, now=0.450, available=0.450, allow_dynamic_ref=True)[1] == 5
+    sender.last_tcp = {"rtt_ms": 32.0, "min_rtt_ms": 30.0, "rttvar_ms": 2.0, "idle_rttvar_ms": 2.0, "loss_ewma": 0.12}
+    sender._kernel_last_retrans = 4
+    sender._kernel_last_retrans_at = 0.480
+    sender._last_inter_bytes = 1800.0
+    assert sender.choose_encoding_plan(13, 1, intra=False, now=0.500, available=0.500, allow_dynamic_ref=True)[1] == 5
+    sender._last_inter_bytes = 8000.0
+    assert sender.choose_encoding_plan(14, 1, intra=False, now=0.520, available=0.520, allow_dynamic_ref=True)[1] == 1
 
 
 def test_scheduler_max_useful_stage_caps_tail_stages() -> None:

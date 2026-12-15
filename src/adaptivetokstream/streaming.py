@@ -125,6 +125,7 @@ class StreamSender:
         self._kernel_last_queue_cong_at: float = -1e9
         self._adaptive_k1_until: float = -1e9
         self._last_encoded_qp: int | None = None
+        self._last_inter_bytes: float | None = None
         self.complexity_scale: float = 1.0
         self._complexity_window: deque[float] = deque(maxlen=3)
         self._next_vod_gop = 0
@@ -364,6 +365,13 @@ class StreamSender:
         self.pending[d.unit_id] = Pending(unit)
         if d.qp is not None:
             self._last_encoded_qp = int(d.qp)
+        if not d.is_intra:
+            cap_s = (
+                min(d.full_stage, self.config.streaming.max_useful_stage)
+                if self.config.streaming.max_useful_stage is not None
+                else d.full_stage
+            )
+            self._last_inter_bytes = float(d.end_offset(cap_s))
         if self.config.streaming.content_scaling and d.qp is not None:
             if d.is_intra:
                 if d.unit_id > 0:
@@ -509,7 +517,13 @@ class StreamSender:
             alpha = min(1.0, max(alpha_cong, w_rtx_now))
             c_tcp = self.kernel_delivery_bps
             app_limited = bool(self.last_tcp.get("delivery_rate_app_limited", False))
-            if app_limited and alpha_cong < 0.25:
+            if has_live_inf:
+                # Live UDP transport already reports an unbiased, congestion- and loss/FEC-adjusted
+                # capacity rate in c_tcp; never blend it down to wall-clock app bitrate FeedbackState.goodput
+                # when a single frame briefly lifts net_inf above BDP on an uncongested link.
+                raw_est = 0.85 * c_tcp
+                raw_harm = 0.85 * c_tcp
+            elif app_limited and alpha_cong < 0.25:
                 # Idle wall-clock FeedbackState.goodput reflects application send rate, not link capacity;
                 # non-congestive wireless retransmissions are already discounted inside transport c_tcp.
                 raw_est = max(raw_est, 0.85 * c_tcp)
@@ -568,28 +582,41 @@ class StreamSender:
             and full_ref > 1
         ):
             loss_ewma = float(self.last_tcp.get("loss_ewma", 0.0))
-            rtt_ms = float(self.last_tcp.get("rtt_ms", 0.0))
+            rtt_ms = float(self.last_tcp.get("rtt_ms", self.live_rtt_ms or self.config.network.rtt_ms))
             min_rtt_ms = float(self.last_tcp.get("min_rtt_ms", rtt_ms))
             rttvar_ms = float(self.last_tcp.get("rttvar_ms", 0.0))
-            q_ms = max(0.0, rtt_ms - min_rtt_ms)
-            q_thresh_ms = max(20.0, 3.0 * rttvar_ms)
-            bw_ratio = (state.goodput / state.harmonic_goodput) if state.harmonic_goodput > 0 else 1.0
+            idle_rttvar = float(self.last_tcp.get("idle_rttvar_ms", rttvar_ms))
+            jitter_allow = min(rttvar_ms, max(8.0, 1.8 * idle_rttvar))
+            q_ms = max(0.0, rtt_ms - (min_rtt_ms + 1.8 * jitter_allow))
             delay_s = max(0.05, self.hello.delay_ms / 1000.0)
-            slack_thresh_s = min(0.055, 0.35 * delay_s)
-            recent_rtx = self._kernel_last_retrans > 0 and (now - self._kernel_last_retrans_at) <= 0.35
-            stress_now = (
-                q_ms > q_thresh_ms
-                or loss_ewma >= 0.015
-                or recent_rtx
-                or bw_ratio > 1.25
-                or allocation.slack_s < slack_thresh_s
+
+            # 1. Causal drain-slack margin m_t & real bottleneck queueing above idle link jitter
+            drain_s = state.unconfirmed_bytes / max(1e4, state.goodput)
+            drain_slack_s = allocation.slack_s - drain_s
+            slack_tight = drain_slack_s < min(0.045, 0.32 * delay_s)
+            queue_cliff = q_ms > max(16.0, 2.5 * max(idle_rttvar, 4.0))
+
+            # 2. Severe burst-loss reference-survival risk (G_survival > C_ref):
+            # Moderate random loss (e.g. 3-5%) is already recovered in 0-RTT by symmetric XOR-FEC on k_ref=5;
+            # only pay the ~3 VMAF k_ref=1 tax when multi-packet frames face FEC-defeating bursts
+            # (active NACK retransmissions combined with heavy loss >= 10% or eroding deadline slack).
+            recent_rtx = self._kernel_last_retrans > 0 and (now - self._kernel_last_retrans_at) <= 0.20
+            est_frame_b = min(allocation.sustained_budget_bytes, max(allocation.budget_bytes, 0.0))
+            if self._last_inter_bytes is not None:
+                est_frame_b = min(est_frame_b, self._last_inter_bytes)
+            multi_pkt_frame = est_frame_b > 2.5 * 1140.0
+            loss_risk = multi_pkt_frame and recent_rtx and (
+                loss_ewma >= 0.10
+                or drain_slack_s < min(0.075, 0.50 * delay_s)
             )
+
+            stress_now = slack_tight or queue_cliff or loss_risk
             if stress_now:
-                self._adaptive_k1_until = max(self._adaptive_k1_until, now + 0.40)
+                self._adaptive_k1_until = max(self._adaptive_k1_until, now + 0.18)
             volatile_or_stressed = stress_now or now < self._adaptive_k1_until
             severely_congested = (
                 self.kernel_congestion_alpha >= 0.65
-                or loss_ewma >= 0.03
+                or loss_ewma >= 0.04
                 or allocation.budget_bytes <= 0.0
             )
             plan = self.scheduler.prior.choose_adaptive_kref_plan(

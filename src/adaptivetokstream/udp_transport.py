@@ -708,7 +708,7 @@ class UdpCongestionControl:
                     if allow_down or inst > self.delivery_bps:
                         alpha = 0.40 if inst < self.delivery_bps else 0.25
                         self.delivery_bps = (1.0 - alpha) * self.delivery_bps + alpha * inst
-                        self._record_delivery(inst, now)
+                        self._record_delivery(self.delivery_bps, now)
                     elif not self._delivery_measured and inst >= 0.72 * self.pacing_bps:
                         self._record_delivery(inst, now)
             self._last_fb_at = now
@@ -721,9 +721,9 @@ class UdpCongestionControl:
                     self.delivery_bps = 0.6 * self.delivery_bps + 0.4 * r
                 else:
                     self.delivery_bps = 0.8 * self.delivery_bps + 0.2 * r
-                self._record_delivery(r, now)
+                self._record_delivery(self.delivery_bps, now)
             elif not self._delivery_measured and r >= 0.72 * self.pacing_bps:
-                self._record_delivery(r, now)
+                self._record_delivery(self.delivery_bps, now)
 
         self.loss_ewma = 0.70 * self.loss_ewma + 0.30 * loss_now
 

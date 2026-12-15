@@ -311,8 +311,9 @@ class StagePriorEstimator:
                 return calm_fallback[1], full_reference_stage
 
         # Volatile, stressed, or calm-budget-tight fallback -> switch to k_ref=1
+        # Dual-anchor C1 rule: S1 <= instant budget and S5 <= 0.95 * sustained budget (prevents self-congestion).
         _ = (optimistic_budget_bytes, severely_congested)
-        s_cap_limit = 1.05 * eff_budget
+        s_cap_limit = 0.95 * eff_budget
         opt_budget = eff_budget
         cap_feasible: list[tuple[float, float, int]] = []
         base_feasible: list[tuple[float, float, int]] = []
