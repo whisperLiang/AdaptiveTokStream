@@ -730,10 +730,13 @@ class StreamSender:
             return min(decision.stop, decision.offset + DATA_LIMIT), None
         ref_end = d.end_offset(d.reference_stage) if d.reference_stage > 0 else 0
         if self.config.streaming.cancel_post_encode_opt and not d.is_intra and d.reference_stage < d.full_stage:
+            if decision.offset == 0 and decision.stop <= 1140:
+                return min(decision.stop, DATA_LIMIT), None
             if decision.offset < ref_end:
                 return min(decision.stop, ref_end, decision.offset + DATA_LIMIT), None
-            next_stage = min(d.stage_for_bytes(decision.offset) + 1, decision.stage)
-            return min(decision.stop, d.end_offset(next_stage), decision.offset + DATA_LIMIT), None
+            # Emit [ref_end, decision.stop) as one span so UDP packs optional stages into full
+            # MTU chunks instead of 7 tiny per-stage packets (avoiding header bloat & netem drops).
+            return min(decision.stop, decision.offset + DATA_LIMIT), None
         if self.config.streaming.selective_prefix_split and d.valid_frames == 1:
             if decision.offset < ref_end:
                 target_end = min(decision.stop, ref_end)

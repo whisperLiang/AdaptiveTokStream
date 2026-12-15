@@ -39,6 +39,7 @@ TIER_OPT = 2  # Optional post-reference enhancement
 _FB_HDR = Struct(">IIIQQIHHH")  # echo_ts_us, cum_ack_seq, highest_seq, sack_mask, rx_acked_bytes, rx_rate_bps, loss_permille, n_nacks, n_frames
 _U32 = Struct(">I")
 _U16 = Struct(">H")
+_XFEC_MEMBER = Struct(">III")  # (unit_id, payload_offset, first_wire_seq) per cross-frame FEC member
 _TS_MOD = 1 << 32
 
 
@@ -217,6 +218,16 @@ class _FecBlockState:
     recovered: bool = False
 
 
+@dataclass(slots=True)
+class _XFecBlockState:
+    fec_k: int
+    max_unit_id: int
+    data_chunks: dict[int, tuple[int, int, bytes]] = field(default_factory=dict)  # rel_idx -> (unit_id, offset, bytes)
+    parity: bytes | None = None
+    members: tuple[tuple[int, int, int], ...] = ()  # rel_idx -> (unit_id, offset, wire_seq)
+    recovered: bool = False
+
+
 class UdpReceiverReassembler:
     """Non-HOL receiver reassembly with 0-RTT XOR-FEC recovery and NACK tracking."""
 
@@ -233,8 +244,10 @@ class UdpReceiverReassembler:
         self.highest_announced_unit: int = -1
         self.buffered_data: dict[int, list[tuple[int, bytes]]] = {}
 
-        # FEC recovery per (unit_id, tier, fec_group_id)
+        # FEC recovery per (unit_id, tier, fec_group_id) for intra-unit blocks,
+        # and per (tier, fec_group_id) for cross-frame 1-packet TIER_BASE blocks.
         self.fec_blocks: dict[tuple[int, int, int], _FecBlockState] = {}
+        self.xfec_blocks: dict[tuple[int, int], _XFecBlockState] = {}
         self.fec_recovered_packets = 0
         self.fec_parity_received = 0
 
@@ -343,13 +356,19 @@ class UdpReceiverReassembler:
             self.rx_data_bytes += len(pkt.payload)
             ready_data.append((pkt.unit_id, pkt.payload_offset, pkt.payload))
             if pkt.fec_k > 0:
-                recovered = self._record_fec_data(pkt)
+                if pkt.frag_count == 1 and pkt.fec_k >= 2:
+                    recovered = self._record_xfec_data(pkt)
+                else:
+                    recovered = self._record_fec_data(pkt)
                 if recovered is not None:
                     ready_data.append(recovered)
         elif pkt.kind == PKT_FEC:
             self.fec_parity_received += 1
             if pkt.fec_k > 0:
-                recovered = self._record_fec_parity(pkt)
+                if pkt.frag_count == 1 and pkt.fec_k >= 2:
+                    recovered = self._record_xfec_parity(pkt)
+                else:
+                    recovered = self._record_fec_parity(pkt)
                 if recovered is not None:
                     ready_data.append(recovered)
         elif pkt.kind == PKT_EOS and not self.eos_received:
@@ -411,6 +430,66 @@ class UdpReceiverReassembler:
             self._advance_cum_ack()
         return (key[0], offset, recovered_bytes)
 
+    def _record_xfec_data(self, pkt: UdpPacket) -> tuple[int, int, bytes] | None:
+        key = (pkt.tier, pkt.fec_group_id)
+        rel = pkt.frag_idx
+        block = self.xfec_blocks.get(key)
+        if block is None or block.fec_k != pkt.fec_k or pkt.unit_id > block.max_unit_id + 16:
+            block = _XFecBlockState(pkt.fec_k, pkt.unit_id)
+            self.xfec_blocks[key] = block
+        elif pkt.unit_id > block.max_unit_id:
+            block.max_unit_id = pkt.unit_id
+        if 0 <= rel < block.fec_k and rel not in block.data_chunks:
+            block.data_chunks[rel] = (pkt.unit_id, pkt.payload_offset, pkt.payload)
+        return self._try_recover_xfec(block)
+
+    def _record_xfec_parity(self, pkt: UdpPacket) -> tuple[int, int, bytes] | None:
+        hdr_len = _XFEC_MEMBER.size * pkt.fec_k
+        if pkt.fec_k < 2 or len(pkt.payload) < hdr_len + 2:
+            return None
+        members = tuple(
+            _XFEC_MEMBER.unpack_from(pkt.payload, _XFEC_MEMBER.size * i) for i in range(pkt.fec_k)
+        )
+        parity_body = pkt.payload[hdr_len:]
+        max_uid = max((m[0] for m in members), default=pkt.unit_id)
+        key = (pkt.tier, pkt.fec_group_id)
+        block = self.xfec_blocks.get(key)
+        if block is None or block.fec_k != pkt.fec_k or max_uid > block.max_unit_id + 16:
+            block = _XFecBlockState(pkt.fec_k, max_uid)
+            self.xfec_blocks[key] = block
+        elif max_uid > block.max_unit_id:
+            block.max_unit_id = max_uid
+        block.parity = parity_body
+        block.members = members
+        return self._try_recover_xfec(block)
+
+    def _try_recover_xfec(self, block: _XFecBlockState) -> tuple[int, int, bytes] | None:
+        if (
+            block.recovered
+            or block.parity is None
+            or len(block.data_chunks) != block.fec_k - 1
+            or len(block.members) != block.fec_k
+        ):
+            return None
+        missing_rel = next(i for i in range(block.fec_k) if i not in block.data_chunks)
+        for rel_idx, (uid, off, _) in block.data_chunks.items():
+            m_uid, m_off, _ = block.members[rel_idx]
+            if uid != m_uid or off != m_off:
+                return None
+        present = [chunk for _, _, chunk in block.data_chunks.values()]
+        recovered_bytes = recover_xor_parity(present, block.parity)
+        rec_uid, rec_off, rec_seq = block.members[missing_rel]
+        block.data_chunks[missing_rel] = (rec_uid, rec_off, recovered_bytes)
+        block.recovered = True
+        self.fec_recovered_packets += 1
+        self.rx_data_bytes += len(recovered_bytes)
+        if rec_seq > 0:
+            self.missing_seqs.pop(rec_seq, None)
+            self.received_seqs.add(rec_seq)
+            self.confirmed_lost_seqs.add(rec_seq)
+            self._advance_cum_ack()
+        return (rec_uid, rec_off, recovered_bytes)
+
     def prune_unit(self, retired_through: int) -> None:
         for uid in [u for u in self.pending_units if u <= retired_through]:
             del self.pending_units[uid]
@@ -418,6 +497,8 @@ class UdpReceiverReassembler:
             del self.buffered_data[uid]
         for key in [k for k in self.fec_blocks if k[0] <= retired_through]:
             del self.fec_blocks[key]
+        for key in [k for k, blk in self.xfec_blocks.items() if blk.max_unit_id <= retired_through]:
+            del self.xfec_blocks[key]
 
     def rx_rate_bps(self, now: float) -> int:
         if len(self._rate_window) < 2:
@@ -506,6 +587,8 @@ class _QueuedUdp:
     acked: bool = False
     is_retrans: bool = False
     cancelled: bool = False
+    first_seq: int = 0
+    xfec_members: tuple[_QueuedUdp, ...] = ()
 
 
 class UdpCongestionControl:
@@ -713,6 +796,9 @@ class UdpSendScheduler:
         self.retired_through = -1
         self._next_fec_gid: dict[tuple[int, int], int] = {}
         self._fec_sent_seqs: dict[tuple[int, int, int], dict[int, int]] = {}
+        self._next_xfec_gid = 0
+        self._xfec_pending: tuple[int, int, _QueuedUdp] | None = None  # (gid, unit_id, item0)
+        self._xfec_deferred: list[tuple[int, _QueuedUdp]] = []  # (release_after_unit_id, parity_item)
         self.fec_packets_sent = 0
         self.fec_bytes_sent = 0
         self.wire_bytes_sent = 0
@@ -777,8 +863,11 @@ class UdpSendScheduler:
         else:
             prio = self.PRIO_OPT
         orders: list[int] = []
-        # Never attach FEC to unreliable TIER_OPT; require n >= 2 so 1-packet frames avoid +100% overhead
+        # Never attach FEC to unreliable TIER_OPT.
+        # Multi-chunk mandatory spans (n >= 2) get intra-unit XOR-FEC; single-chunk TIER_BASE
+        # spans (n == 1) get burst-interleaved cross-frame XOR-FEC (K=2) symmetrically across codecs.
         use_fec = self.enable_fec and protect_fec and tier != TIER_OPT and n >= 2
+        use_xfec = self.enable_fec and protect_fec and tier == TIER_BASE and n == 1
         k_size = max(2, min(fec_block_k, n)) if use_fec else 0
 
         if use_fec:
@@ -802,15 +891,68 @@ class UdpSendScheduler:
                     PKT_FEC, tier, 0, unit_id, 0, n, gid, group_k, group_chunks[0][0], 0, parity
                 )
                 self._push(_QueuedUdp(prio, unit_id, 0, ppkt, b""))
+        elif use_xfec:
+            abs_off, chunk = chunks[0]
+            pend = self._xfec_pending
+            if pend is not None:
+                _, p_uid, _ = pend
+                if (
+                    unit_id - p_uid > 2
+                    or p_uid <= self.retired_through
+                    or p_uid in self.abandoned_units
+                ):
+                    pend = None
+                    self._xfec_pending = None
+            if pend is None:
+                gid = self._next_xfec_gid
+                self._next_xfec_gid = (gid + 1) & 0xFF
+                pkt = UdpPacket(PKT_DATA, tier, 0, unit_id, 0, 1, gid, 2, abs_off, 0, chunk)
+                item0 = _QueuedUdp(prio, unit_id, 0, pkt, b"")
+                self._push(item0)
+                orders.append(self._order)
+                self.data_bytes_queued += len(chunk)
+                self._xfec_pending = (gid, unit_id, item0)
+            else:
+                gid, _, item0 = pend
+                self._xfec_pending = None
+                pkt = UdpPacket(PKT_DATA, tier, 0, unit_id, 1, 1, gid, 2, abs_off, 0, chunk)
+                item1 = _QueuedUdp(prio, unit_id, 0, pkt, b"")
+                self._push(item1)
+                orders.append(self._order)
+                self.data_bytes_queued += len(chunk)
+                parity = encode_xor_parity([item0.pkt.payload, chunk])
+                ppkt = UdpPacket(PKT_FEC, tier, 0, unit_id, 0, 1, gid, 2, 0, 0, parity)
+                pitem = _QueuedUdp(self.PRIO_ENH, unit_id, 0, ppkt, b"", xfec_members=(item0, item1))
+                # Defer parity until next unit's base data so UNIT+DATA interleave against GE burst loss
+                self._xfec_deferred.append((unit_id + 1, pitem))
         else:
             for idx, (abs_off, chunk) in enumerate(chunks):
                 pkt = UdpPacket(PKT_DATA, tier, 0, unit_id, idx, n, 0, 0, abs_off, 0, chunk)
                 self._push(_QueuedUdp(prio, unit_id, 0, pkt, b""))
                 orders.append(self._order)
                 self.data_bytes_queued += len(chunk)
+        self._flush_deferred_xfec(up_to_unit=unit_id)
         return orders
 
+    def _flush_deferred_xfec(self, *, up_to_unit: int | None) -> None:
+        if not self._xfec_deferred:
+            return
+        remaining: list[tuple[int, _QueuedUdp]] = []
+        for release_uid, pitem in self._xfec_deferred:
+            if up_to_unit is None or release_uid <= up_to_unit:
+                if up_to_unit is not None and up_to_unit > pitem.unit_id:
+                    pitem.unit_id = up_to_unit
+                self._push(pitem)
+            else:
+                remaining.append((release_uid, pitem))
+        self._xfec_deferred = remaining
+
+    def flush_xfec(self) -> None:
+        """Flush any deferred cross-frame XOR-FEC parity packets into the transmit heap."""
+        self._flush_deferred_xfec(up_to_unit=None)
+
     def enqueue_eos(self) -> int:
+        self.flush_xfec()
         pkt = UdpPacket(PKT_EOS, TIER_BASE, 0, 0xFFFFFFFF, 0, 1, 0, 0, 0, 0, b"")
         self._push(_QueuedUdp(self.PRIO_CTRL, 0xFFFFFFFF, 0, pkt, b""))
         return self._order
@@ -1093,13 +1235,33 @@ class UdpSendScheduler:
             _, _, _, _, _, item = heapq.heappop(self._heap)
             if item.acked or item.cancelled:
                 continue
-            if (
+            is_xfec_parity = item.pkt.kind == PKT_FEC and item.pkt.frag_count == 1 and bool(item.xfec_members)
+            if is_xfec_parity:
+                # Skip parity if all member packets are already ACKed/retired/abandoned, or any member was never sent.
+                if any(m.first_seq == 0 for m in item.xfec_members):
+                    continue
+                if all(
+                    m.acked or m.unit_id <= self.retired_through or m.unit_id in self.abandoned_units
+                    for m in item.xfec_members
+                ):
+                    continue
+                hdr = b"".join(
+                    _XFEC_MEMBER.pack(
+                        m.pkt.unit_id & 0xFFFFFFFF,
+                        m.pkt.payload_offset & 0xFFFFFFFF,
+                        m.first_seq & 0xFFFFFFFF,
+                    )
+                    for m in item.xfec_members
+                )
+                payload = hdr + item.pkt.payload
+                wire_seq = 0
+            elif (
                 item.pkt.kind in (PKT_DATA, PKT_FEC)
                 and (item.unit_id in self.abandoned_units or item.unit_id <= self.retired_through)
             ) or (item.pkt.kind == PKT_UNIT and self.retired_through >= 0xFFFFFFFE):
                 self.unacked.pop(item.seq, None)
                 continue
-            if item.pkt.kind == PKT_FEC:
+            elif item.pkt.kind == PKT_FEC:
                 # Unnumbered (seq=0) parity packet carrying exact wire seqs of its group_k data packets
                 seq_map = self._fec_sent_seqs.pop((item.unit_id, item.pkt.tier, item.pkt.fec_group_id), {})
                 hdr = b"".join(_U32.pack(seq_map.get(i, 0) & 0xFFFFFFFF) for i in range(item.pkt.fec_k))
@@ -1108,8 +1270,10 @@ class UdpSendScheduler:
             else:
                 # QUIC RFC 9000 monotonic transmit-time packet number -> ZERO priority-inversion phantom gaps!
                 wire_seq = self._next_seq()
+                if item.first_seq == 0:
+                    item.first_seq = wire_seq
                 payload = item.pkt.payload
-                if item.pkt.kind == PKT_DATA and item.pkt.fec_k > 0 and item.send_count == 0:
+                if item.pkt.kind == PKT_DATA and item.pkt.fec_k > 0 and item.pkt.frag_count > 1 and item.send_count == 0:
                     self._fec_sent_seqs.setdefault((item.unit_id, item.pkt.tier, item.pkt.fec_group_id), {})[
                         item.pkt.frag_idx
                     ] = wire_seq

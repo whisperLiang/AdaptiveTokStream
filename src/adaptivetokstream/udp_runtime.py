@@ -636,6 +636,15 @@ class UdpSenderRuntime:
         if d is not None and not d.is_intra and d.reference_stage < d.full_stage and (cancel_opt or progressive):
             ref_end = d.end_offset(d.reference_stage)
             s1_end = d.end_offset(1)
+            # Keep single-MTU frames (<= 1 chunk) atomic on TIER_BASE to avoid sub-MSS header bloat
+            # and preserve symmetric cross-frame XOR-FEC.
+            if start == 0 and end <= MAX_CHUNK_BYTES:
+                self.udp.enqueue_data_span(
+                    pkt.unit_id, start, pkt.payload, tier=TIER_BASE,
+                    protect_fec=loss_active,
+                    fec_block_k=4,
+                )
+                return
             # Split mandatory prefix [0, ref_end) from optional cancelable enhancement [ref_end, full)
             if start >= ref_end:
                 self.udp.enqueue_data_span(
@@ -657,10 +666,10 @@ class UdpSenderRuntime:
                 ref_stage=d.reference_stage, progressive=progressive, loss_active=loss_active,
             )
             return
-        # Atomic frame (Native DCVC-LD, Stage-5-Only, or I-frame): symmetric XOR-FEC for >= 2 chunks
+        # Atomic frame (Native DCVC-LD, Stage-5-Only, or I-frame): symmetric XOR-FEC (intra-unit n>=2 or cross-frame n==1)
         self.udp.enqueue_data_span(
             pkt.unit_id, start, pkt.payload, tier=TIER_BASE,
-            protect_fec=(loss_active and len(pkt.payload) > MAX_CHUNK_BYTES),
+            protect_fec=loss_active,
             fec_block_k=4,
         )
 
@@ -676,30 +685,21 @@ class UdpSenderRuntime:
         loss_active: bool,
     ) -> None:
         end = start + len(payload)
-        if progressive and ref_stage > 1:
-            if start < s1_end < end and len(payload) > MAX_CHUNK_BYTES:
-                cut = s1_end - start
-                self.udp.enqueue_data_span(
-                    unit_id, start, payload[:cut], tier=TIER_BASE,
-                    protect_fec=(loss_active and cut > MAX_CHUNK_BYTES),
-                    fec_block_k=4,
-                )
-                self.udp.enqueue_data_span(
-                    unit_id, s1_end, payload[cut:], tier=TIER_ENH, protect_fec=False
-                )
-                return
-            tier = TIER_BASE if end <= s1_end else TIER_ENH
+        if progressive and ref_stage > 1 and start < s1_end < end and len(payload) > MAX_CHUNK_BYTES:
+            cut = s1_end - start
+            spans = ((start, payload[:cut], TIER_BASE), (s1_end, payload[cut:], TIER_ENH))
+        else:
+            tier = TIER_BASE if not (progressive and ref_stage > 1 and end > s1_end) else TIER_ENH
+            spans = ((start, payload, tier),)
+        for off, data, tier in spans:
             self.udp.enqueue_data_span(
-                unit_id, start, payload, tier=tier,
-                protect_fec=(tier == TIER_BASE and loss_active and len(payload) > MAX_CHUNK_BYTES),
+                unit_id,
+                off,
+                data,
+                tier=tier,
+                protect_fec=loss_active,
                 fec_block_k=4,
             )
-            return
-        self.udp.enqueue_data_span(
-            unit_id, start, payload, tier=TIER_BASE,
-            protect_fec=(loss_active and len(payload) > MAX_CHUNK_BYTES),
-            fec_block_k=4,
-        )
 
     def _pace_udp(self, now: float) -> None:
         self._prune_expired_opt(now)

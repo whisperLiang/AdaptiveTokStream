@@ -422,11 +422,39 @@ def aggregate_exp5(out_dir: Path, jobs: list[dict[str, Any]], case_abc_path: Pat
     case_abc = json.loads(case_abc_path.read_bytes()) if case_abc_path.is_file() else {}
     _plot_exp5(agg, case_abc, out_dir, suite_name=suite_name)
 
+    def _pool_subset(sc_set: set[str]) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for m in methods_cfg:
+            items = [x for x in rows if x["scenario"] in sc_set and x["method"] == m]
+            if not items:
+                continue
+            out[m] = {
+                "n": len(items),
+                "mean_vmaf": _mean_opt([x["mean_vmaf"] for x in items]),
+                "worst10_vmaf": _mean_opt([x["worst10_vmaf"] for x in items]),
+                "playback_fps": _mean_opt([x["playback_fps"] for x in items]),
+                "deadline_miss_rate": _mean_opt([x["deadline_miss_rate"] for x in items]),
+                "l_e2e_age_p95_ms": _mean_opt([x["l_e2e_age_p95_ms"] for x in items]),
+                "max_recovery_gap_ms": _mean_opt([x.get("max_recovery_gap_ms") for x in items]),
+                "fec_overhead_pct": _mean_opt([x.get("fec_overhead_pct") for x in items]),
+                "retrans_overhead_pct": _mean_opt([x.get("retrans_overhead_pct") for x in items]),
+                "cancelled_opt_bytes": _mean_opt([x.get("cancelled_opt_bytes") for x in items]),
+                "qoe": _mean_opt([x["qoe"] for x in items]),
+            }
+        return out
+
+    pooled = {
+        "all_6_loss": _pool_subset({s["scenario"] for s in LOSS_SCENARIOS}),
+        "random_loss_4": _pool_subset({"rand_loss_0p1pct", "rand_loss_1pct", "rand_loss_3pct", "rand_loss_5pct"}),
+        "burst_loss_2": _pool_subset({"ge_burst_mod", "ge_burst_heavy"}),
+    }
+
     summary_obj = {
         "suite": suite_name,
         "total_runs": len(rows),
         "all_audit_zero": all(r["audit_zero_reads"] for r in rows),
         "all_rc_zero": all(r["tx_rc"] == 0 and r["rx_rc"] == 0 for r in rows),
+        "pooled": pooled,
         "by_scenario_method": agg,
         "case_abc": case_abc,
     }
@@ -434,6 +462,25 @@ def aggregate_exp5(out_dir: Path, jobs: list[dict[str, Any]], case_abc_path: Pat
 
     md = [f"# Exp 5: Packet Loss & Reference Recovery Report (`{suite_name}`)\n"]
     md.append(f"- Total live sessions: **{len(rows)}** | `all_audit_zero`: `{summary_obj['all_audit_zero']}` | `all_rc_zero`: `{summary_obj['all_rc_zero']}`\n")
+    for pkey, title in (
+        ("all_6_loss", "Pooled: All 6 Loss Scenarios (N=18)"),
+        ("random_loss_4", "Pooled: Random Loss 0.1%–5% (N=12)"),
+        ("burst_loss_2", "Pooled: Gilbert-Elliott Burst Loss (N=6)"),
+    ):
+        pm = pooled[pkey]
+        nat_q = pm.get("Native_Dynamic_QP_Plus", {}).get("qoe", 0.0) or 0.0
+        md.append(f"\n## {title}\n")
+        md.append("| Method | VMAF | FPS | DMR | Age P95 (ms) | MaxGap (ms) | FEC% | Retx% | Cancel (B) | QoE | dQoE vs Native+ |")
+        md.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+        for m in methods_cfg:
+            if m not in pm:
+                continue
+            x = pm[m]
+            md.append(
+                f"| {m} | {x['mean_vmaf']:.2f} | {x['playback_fps']:.2f} | {x['deadline_miss_rate']:.4f} | "
+                f"{x['l_e2e_age_p95_ms']:.1f} | {x['max_recovery_gap_ms']:.1f} | {x['fec_overhead_pct']:.2f} | "
+                f"{x['retrans_overhead_pct']:.2f} | {int(x['cancelled_opt_bytes'] or 0)} | {x['qoe']:+.4f} | {x['qoe'] - nat_q:+.4f} |"
+            )
     for sc in [s["scenario"] for s in LOSS_SCENARIOS]:
         m_map = agg.get(sc, {})
         md.append(f"\n## `{sc}`\n")
