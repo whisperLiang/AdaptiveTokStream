@@ -599,10 +599,15 @@ class UdpCongestionControl:
 
     def __init__(self, initial_mbps: float, rtt_ms: float) -> None:
         self.pacing_bps = max(self.MIN_RATE_BPS, min(self.MAX_RATE_BPS, min(initial_mbps, 6.0) * 125_000.0))
+        self._initial_bps = self.pacing_bps
         self.srtt_ms = max(5.0, float(rtt_ms))
         self.min_rtt_ms = self.srtt_ms
         self.rttvar_ms = 2.0
+        self._idle_rttvar_ms = 2.0
+        self._rtt_bucket_id = -1
+        self._rtt_buckets: deque[tuple[int, float]] = deque()
         self.delivery_bps = self.pacing_bps
+        self._delivery_measured = False
         self._delivery_hist: deque[tuple[float, float]] = deque()
         self.max_delivery_bps = self.pacing_bps
         self.loss_ewma = 0.0
@@ -615,38 +620,97 @@ class UdpCongestionControl:
         self._last_fb_at = -1.0
         self._last_fb_acked = 0
         self._min_rtt_updated_at = 0.0
+        self._last_app_limited_at = -1e9
+
+    def _record_rtt_bucket(self, rtt_ms: float, now: float) -> None:
+        """Sample at most one RTT per fixed 50 ms time bucket and take rolling 6 s P10.
+
+        Taking exactly one observation per 50 ms bucket yields an identical marginal
+        distribution and sample count regardless of codec packet/feedback frequency.
+        """
+        bid = int(now / 0.050)
+        if bid != self._rtt_bucket_id:
+            self._rtt_bucket_id = bid
+            self._rtt_buckets.append((bid, rtt_ms))
+            while self._rtt_buckets and bid - self._rtt_buckets[0][0] > 120:
+                self._rtt_buckets.popleft()
+        samples = sorted(v for _, v in self._rtt_buckets)
+        if len(samples) >= 5:
+            p10_idx = max(0, int(0.10 * (len(samples) - 1)))
+            self.min_rtt_ms = samples[p10_idx]
+        elif samples:
+            self.min_rtt_ms = min(self.min_rtt_ms, samples[0])
+        self._min_rtt_updated_at = now
+
+    def _jitter_guard_ms(self) -> float:
+        """Adaptive jitter margin: absorbs true link jitter without masking sudden queue cliffs."""
+        return min(self.rttvar_ms, max(8.0, 1.8 * self._idle_rttvar_ms))
+
+    def observe_queue_state(self, now: float, *, queued_bytes: int, inflight_bytes: int) -> None:
+        """Record app-limited windows whenever the sender runs out of data on an uncongested pipe."""
+        q_ms = max(0.0, self.srtt_ms - (self.min_rtt_ms + 1.8 * self._jitter_guard_ms()))
+        bdp = self.pacing_bps * max(self.min_rtt_ms, 15.0) / 1000.0
+        if queued_bytes == 0 and q_ms <= 8.0 and inflight_bytes < max(4 * MAX_CHUNK_BYTES, 0.70 * bdp):
+            self._last_app_limited_at = now
+
+    def _is_window_saturated(self, now: float, *, queued_bytes: int, inflight_bytes: int) -> bool:
+        """True iff the recent delivery-rate window was continuously network-limited rather than app-limited."""
+        bdp = self.pacing_bps * max(self.min_rtt_ms, 15.0) / 1000.0
+        sat_thresh = max(4 * MAX_CHUNK_BYTES, 0.65 * bdp)
+        loaded_now = queued_bytes >= 2 * MAX_CHUNK_BYTES or inflight_bytes >= sat_thresh
+        if not loaded_now:
+            return False
+        if self._last_app_limited_at > -1e8:
+            rtt_s = max(0.025, self.srtt_ms / 1000.0)
+            # Receiver rx_rate_bps averages over up to 0.25 s; require continuous saturation
+            # across the window so a 3 KB frame-arrival transient cannot pollute delivery_bps.
+            sat_window_s = max(0.18, 2.5 * rtt_s)
+            return (now - self._last_app_limited_at) >= sat_window_s
+        return True
 
     def _record_delivery(self, rate_bps: float, now: float) -> None:
         if rate_bps <= 0.0:
             return
+        self._delivery_measured = True
         self._delivery_hist.append((now, rate_bps))
         while self._delivery_hist and now - self._delivery_hist[0][0] > 2.0:
             self._delivery_hist.popleft()
         self.max_delivery_bps = max(r for _, r in self._delivery_hist)
 
-    def on_feedback(self, fb: FeedbackPayload, now: float, *, inflight_bytes: int) -> None:
+    def on_feedback(
+        self, fb: FeedbackPayload, now: float, *, inflight_bytes: int, queued_bytes: int = 0
+    ) -> None:
         rtt = decode_rtt_ms(now, fb.echo_ts_us)
         if rtt is not None and 0.5 < rtt < 1500.0:
             diff = abs(rtt - self.srtt_ms)
             self.rttvar_ms = 0.75 * self.rttvar_ms + 0.25 * diff
             self.srtt_ms = 0.875 * self.srtt_ms + 0.125 * rtt
-            if rtt < self.min_rtt_ms or (now - self._min_rtt_updated_at > 6.0 and rtt < 1.15 * self.min_rtt_ms):
-                self.min_rtt_ms = rtt
-                self._min_rtt_updated_at = now
+            self._record_rtt_bucket(rtt, now)
 
-        jitter_guard = min(self.rttvar_ms, 8.0)
+        window_saturated = self._is_window_saturated(
+            now, queued_bytes=queued_bytes, inflight_bytes=inflight_bytes
+        )
+        jitter_guard = self._jitter_guard_ms()
         q_ms = max(0.0, self.srtt_ms - (self.min_rtt_ms + 1.8 * jitter_guard))
-        pipe_loaded = inflight_bytes >= 4 * MAX_CHUNK_BYTES or q_ms > 10.0
+        pipe_congested = q_ms > 10.0 and (queued_bytes > 0 or inflight_bytes >= 2 * MAX_CHUNK_BYTES)
+        if not window_saturated and not pipe_congested and queued_bytes == 0 and inflight_bytes < 4 * MAX_CHUNK_BYTES:
+            self._idle_rttvar_ms = min(18.0, 0.80 * self._idle_rttvar_ms + 0.20 * self.rttvar_ms)
+
         loss_now = fb.loss_permille / 1000.0
-        allow_down = pipe_loaded or (loss_now > 0.015 and inflight_bytes >= 3 * MAX_CHUNK_BYTES)
+        # App-limited samples are right-censored lower bounds on capacity: only allow downward
+        # delivery_bps updates when the pipe is genuinely saturated or actively building bottleneck queue.
+        allow_down = window_saturated or pipe_congested
 
         if fb.rx_acked_bytes > self.bytes_acked:
             if self._last_fb_at >= 0 and now - self._last_fb_at >= 0.020:
                 inst = (fb.rx_acked_bytes - self._last_fb_acked) / (now - self._last_fb_at)
-                if inst > 0 and (allow_down or inst > self.delivery_bps):
-                    alpha = 0.40 if inst < self.delivery_bps else 0.25
-                    self.delivery_bps = (1.0 - alpha) * self.delivery_bps + alpha * inst
-                    self._record_delivery(inst, now)
+                if inst > 0:
+                    if allow_down or inst > self.delivery_bps:
+                        alpha = 0.40 if inst < self.delivery_bps else 0.25
+                        self.delivery_bps = (1.0 - alpha) * self.delivery_bps + alpha * inst
+                        self._record_delivery(inst, now)
+                    elif not self._delivery_measured and inst >= 0.72 * self.pacing_bps:
+                        self._record_delivery(inst, now)
             self._last_fb_at = now
             self._last_fb_acked = fb.rx_acked_bytes
             self.bytes_acked = fb.rx_acked_bytes
@@ -658,65 +722,94 @@ class UdpCongestionControl:
                 else:
                     self.delivery_bps = 0.8 * self.delivery_bps + 0.2 * r
                 self._record_delivery(r, now)
+            elif not self._delivery_measured and r >= 0.72 * self.pacing_bps:
+                self._record_delivery(r, now)
 
         self.loss_ewma = 0.70 * self.loss_ewma + 0.30 * loss_now
 
         rtt_s = max(0.025, self.srtt_ms / 1000.0)
-        if q_ms > 16.0 and now - self._last_decrease_at >= rtt_s:
-            # Delay-based queue drain (tracks bandwidth cliffs without over-reacting to 5ms normal jitter)
+        if (
+            q_ms > 16.0
+            and (window_saturated or queued_bytes > 0 or inflight_bytes >= 2 * MAX_CHUNK_BYTES)
+            and now - self._last_decrease_at >= rtt_s
+        ):
+            # Delay-based queue drain (pipe_congested already permits delivery_bps tracking on real cliffs)
             target = min(self.pacing_bps * 0.84, max(self.MIN_RATE_BPS, 0.94 * self.delivery_bps))
             self.pacing_bps = max(self.MIN_RATE_BPS, target)
             self._last_decrease_at = now
         elif (
-            loss_now > 0.025
+            window_saturated
+            and loss_now > 0.025
             and self.bytes_acked > 20_000
-            and self.pacing_bps > 1.18 * max(self.delivery_bps, self.MIN_RATE_BPS)
+            and self.pacing_bps > 1.22 * max(self.delivery_bps, self.MIN_RATE_BPS)
             and now - self._last_decrease_at >= rtt_s
         ):
-            # Clamp over-optimistic pacing rate to observed lossy-link delivery capacity
-            target = min(self.pacing_bps * 0.85, 1.05 * self.delivery_bps)
+            # Saturated-pipe loss backoff (handles shallow-buffer/AQM bottlenecks without single-step collapse)
+            if loss_now >= 0.20:
+                target = min(self.pacing_bps * 0.85, 1.10 * self.delivery_bps)
+            else:
+                target = min(self.pacing_bps * 0.85, max(self.pacing_bps * 0.72, 1.05 * self.delivery_bps))
             self.pacing_bps = max(self.MIN_RATE_BPS, target)
             self._last_decrease_at = now
-        elif loss_now > 0.04 and q_ms > 10.0 and now - self._last_decrease_at >= rtt_s:
-            # Congestive queue-tail drop backoff (preserves rate on random wireless loss with empty queue)
-            target = min(self.pacing_bps * 0.85, max(self.MIN_RATE_BPS, 0.94 * self.delivery_bps))
+        elif (
+            loss_now > 0.04
+            and q_ms > 10.0
+            and (window_saturated or inflight_bytes >= 3 * MAX_CHUNK_BYTES)
+            and now - self._last_decrease_at >= rtt_s
+        ):
+            # Congestive queue-tail drop backoff (preserves capacity on non-congestive wireless loss)
+            if window_saturated:
+                target = min(self.pacing_bps * 0.85, max(self.MIN_RATE_BPS, 0.94 * self.delivery_bps))
+            else:
+                target = self.pacing_bps * 0.85
             self.pacing_bps = max(self.MIN_RATE_BPS, target)
             self._last_decrease_at = now
         elif (
             q_ms < 6.0
             and self.loss_ewma < 0.01
             and now - self._last_increase_at >= rtt_s
+            and self._delivery_measured
+            and self.delivery_bps >= 0.72 * self.pacing_bps
             and (
-                self.bytes_acked <= 40_000
-                or self.delivery_bps >= 0.72 * self.pacing_bps
+                inflight_bytes >= 0.40 * self.max_inflight_bytes()
+                or (
+                    self.delivery_bps >= 0.82 * self.pacing_bps
+                    and (queued_bytes > 0 or inflight_bytes >= 2 * MAX_CHUNK_BYTES)
+                )
             )
-            and (inflight_bytes >= 0.35 * self.max_inflight_bytes() or self.delivery_bps >= 0.82 * self.pacing_bps)
         ):
-            # Fast clean-link upward probe matching CUBIC ramp without runaway above bottleneck delivery
-            self.pacing_bps = min(self.MAX_RATE_BPS, self.pacing_bps * 1.25 + 25_000.0)
+            # Fast clean-link upward probe bounded within 1.45x measured max delivery
+            probe_cap = min(self.MAX_RATE_BPS, max(self._initial_bps, 1.45 * self.max_delivery_bps))
+            self.pacing_bps = min(probe_cap, self.pacing_bps * 1.25 + 25_000.0)
             self._last_increase_at = now
         elif (
             q_ms < 8.0
             and now - self._last_increase_at >= rtt_s
-            and (self.loss_ewma < 0.02 or self.pacing_bps < 1.08 * self.delivery_bps)
+            and (self.loss_ewma < 0.02 or self.pacing_bps < 1.15 * self.delivery_bps)
+            and self._delivery_measured
+            and self.delivery_bps >= 0.72 * self.pacing_bps
             and (
-                self.bytes_acked <= 40_000
-                or self.delivery_bps >= 0.72 * self.pacing_bps
+                inflight_bytes >= 0.40 * self.max_inflight_bytes()
+                or (
+                    self.delivery_bps >= 0.82 * self.pacing_bps
+                    and (queued_bytes > 0 or inflight_bytes >= 2 * MAX_CHUNK_BYTES)
+                )
             )
-            and (inflight_bytes >= 0.40 * self.max_inflight_bytes() or self.delivery_bps >= 0.82 * self.pacing_bps)
         ):
             # Probe upward cleanly when queue is shallow and pipe is utilized
-            cap = self.MAX_RATE_BPS if self.loss_ewma < 0.02 else max(self.pacing_bps, 1.12 * self.delivery_bps)
+            probe_cap = min(self.MAX_RATE_BPS, max(self._initial_bps, 1.45 * self.max_delivery_bps))
+            cap = probe_cap if self.loss_ewma < 0.02 else max(self.pacing_bps, 1.15 * self.delivery_bps)
             self.pacing_bps = min(cap, self.pacing_bps * 1.15 + 15_000.0)
             self._last_increase_at = now
         elif (
             q_ms < 6.0
             and (inflight_bytes >= MAX_CHUNK_BYTES or (self.bytes_acked > 0 and self.loss_ewma < 0.015))
-            and self.pacing_bps < 750_000.0
+            and self.pacing_bps < min(750_000.0, max(self._initial_bps, self.max_delivery_bps))
             and now - self._last_increase_at >= 2.0 * rtt_s
         ):
             # Gentle post-cliff recovery probe when queue is empty so encoder can climb back from 1 Mbps cliffs
-            self.pacing_bps = min(750_000.0, self.pacing_bps * 1.12 + 12_000.0)
+            rec_cap = min(750_000.0, max(self._initial_bps, self.max_delivery_bps))
+            self.pacing_bps = min(rec_cap, self.pacing_bps * 1.12 + 12_000.0)
             self._last_increase_at = now
 
     def max_inflight_bytes(self) -> float:
@@ -746,20 +839,61 @@ class UdpCongestionControl:
         start = max(now - 0.002, self._next_send_at)
         self._next_send_at = start + wire_bytes / max(self.MIN_RATE_BPS, self.pacing_bps)
 
-    def telemetry_dict(self, queued_bytes: int, inflight_packets: int) -> dict[str, int | float | bool]:
+    def effective_rate_bps(
+        self,
+        queued_bytes: int,
+        inflight_packets: int,
+        *,
+        inflight_bytes: int | None = None,
+        now: float | None = None,
+    ) -> float:
+        """Return effective payload rate: never clamps to app-limited rate on idle or non-congestive lossy links."""
+        jitter_guard = self._jitter_guard_ms()
+        q_ms = max(0.0, self.srtt_ms - (self.min_rtt_ms + 2.0 * jitter_guard))
+        inf_b = inflight_packets * MAX_CHUNK_BYTES if inflight_bytes is None else int(inflight_bytes)
+        if now is not None:
+            window_saturated = self._is_window_saturated(now, queued_bytes=queued_bytes, inflight_bytes=inf_b)
+            app_limited = not window_saturated and q_ms <= 8.0
+        else:
+            app_limited = queued_bytes == 0 and inf_b < 3 * MAX_CHUNK_BYTES
+        pipe_congested = q_ms > 8.0 and (inf_b >= 2 * MAX_CHUNK_BYTES or queued_bytes > 0)
+        if pipe_congested and self.bytes_acked > 8_000:
+            return min(self.pacing_bps, max(self.delivery_bps * 1.05, self.MIN_RATE_BPS))
+        if not app_limited and self.bytes_acked > 20_000 and self.loss_ewma >= 0.02:
+            return min(self.pacing_bps, max(self.delivery_bps * 1.05, self.MIN_RATE_BPS))
+        if app_limited and self.loss_ewma >= 0.015 and q_ms <= 8.0:
+            # Non-congestive wireless loss on an app-limited pipe: discount capacity by loss & FEC overhead only.
+            fec_oh = 0.25 if self.loss_ewma >= 0.025 else 0.0
+            eff_factor = max(0.55, (1.0 - min(0.35, self.loss_ewma)) / (1.0 + fec_oh))
+            return max(self.MIN_RATE_BPS, self.pacing_bps * eff_factor)
+        return self.pacing_bps
+
+    def telemetry_dict(
+        self,
+        queued_bytes: int,
+        inflight_packets: int,
+        *,
+        inflight_bytes: int | None = None,
+        now: float | None = None,
+    ) -> dict[str, int | float | bool]:
         """Bridge into StreamSender.observe_kernel_telemetry()."""
         cwnd_pkts = max(2, round(self.max_inflight_bytes() / MAX_CHUNK_BYTES))
         rto_ms = max(60.0, self.srtt_ms + 4.0 * max(5.0, self.rttvar_ms))
-        jitter_guard = min(self.rttvar_ms, 8.33)
+        jitter_guard = self._jitter_guard_ms()
         q_ms = max(0.0, self.srtt_ms - (self.min_rtt_ms + 2.0 * jitter_guard))
-        reported_bps = self.pacing_bps
-        pipe_loaded = inflight_packets >= 3 or queued_bytes > 0
-        if self.bytes_acked > 20_000 and ((q_ms > 8.0 and pipe_loaded) or self.loss_ewma >= 0.02):
-            reported_bps = min(self.pacing_bps, max(self.delivery_bps * 1.05, self.MIN_RATE_BPS))
+        inf_b = inflight_packets * MAX_CHUNK_BYTES if inflight_bytes is None else int(inflight_bytes)
+        reported_bps = self.effective_rate_bps(
+            queued_bytes, inflight_packets, inflight_bytes=inf_b, now=now
+        )
+        if now is not None:
+            app_limited = not self._is_window_saturated(now, queued_bytes=queued_bytes, inflight_bytes=inf_b)
+        else:
+            app_limited = inf_b < 2 * MAX_CHUNK_BYTES and q_ms < 10.0
         return {
             "rtt_ms": self.srtt_ms,
             "min_rtt_ms": self.min_rtt_ms,
             "rttvar_ms": self.rttvar_ms,
+            "idle_rttvar_ms": self._idle_rttvar_ms,
             "snd_cwnd": cwnd_pkts,
             "snd_mss": MAX_CHUNK_BYTES,
             "unacked": inflight_packets,
@@ -768,7 +902,7 @@ class UdpCongestionControl:
             "bytes_retrans": self.retrans_bytes,
             "bytes_acked": self.bytes_acked,
             "delivery_rate_mbps": reported_bps / 125_000.0,
-            "delivery_rate_app_limited": inflight_packets < 2 and q_ms < 10.0,
+            "delivery_rate_app_limited": app_limited and q_ms < 10.0,
             "rto_ms": rto_ms,
             "backoff": 0,
             "loss_ewma": self.loss_ewma,
@@ -1230,7 +1364,15 @@ class UdpSendScheduler:
             result.append((uid, min_off, nbytes))
         return result
 
-    def pop_next(self, now: float) -> _QueuedUdp | None:
+    def pop_next(
+        self,
+        now: float,
+        *,
+        unit_deadlines: dict[int, float] | None = None,
+        pacing_bps: float = 0.0,
+        one_way_s: float = 0.0,
+        decode_s: float = 0.0,
+    ) -> _QueuedUdp | None:
         while self._heap:
             _, _, _, _, _, item = heapq.heappop(self._heap)
             if item.acked or item.cancelled:
@@ -1240,11 +1382,19 @@ class UdpSendScheduler:
                 # Skip parity if all member packets are already ACKed/retired/abandoned, or any member was never sent.
                 if any(m.first_seq == 0 for m in item.xfec_members):
                     continue
-                if all(
-                    m.acked or m.unit_id <= self.retired_through or m.unit_id in self.abandoned_units
-                    for m in item.xfec_members
-                ):
+                live_members = [
+                    m for m in item.xfec_members
+                    if not (m.acked or m.unit_id <= self.retired_through or m.unit_id in self.abandoned_units)
+                ]
+                if not live_members:
                     continue
+                if unit_deadlines and pacing_bps > 0.0:
+                    est_done = now + (len(item.pkt.payload) + UDP_HDR_SIZE + 24) / max(1e4, pacing_bps) + one_way_s + decode_s
+                    if all(
+                        (due := unit_deadlines.get(m.unit_id)) is not None and est_done > due + 0.067
+                        for m in live_members
+                    ):
+                        continue
                 hdr = b"".join(
                     _XFEC_MEMBER.pack(
                         m.pkt.unit_id & 0xFFFFFFFF,
@@ -1262,6 +1412,16 @@ class UdpSendScheduler:
                 self.unacked.pop(item.seq, None)
                 continue
             elif item.pkt.kind == PKT_FEC:
+                if unit_deadlines and pacing_bps > 0.0:
+                    due = unit_deadlines.get(item.unit_id)
+                    if due is not None:
+                        est_done = (
+                            now + (len(item.pkt.payload) + UDP_HDR_SIZE + 4 * item.pkt.fec_k) / max(1e4, pacing_bps)
+                            + one_way_s + decode_s
+                        )
+                        grace = 0.067 if item.pkt.tier == TIER_BASE else 0.033
+                        if est_done > due + grace:
+                            continue
                 # Unnumbered (seq=0) parity packet carrying exact wire seqs of its group_k data packets
                 seq_map = self._fec_sent_seqs.pop((item.unit_id, item.pkt.tier, item.pkt.fec_group_id), {})
                 hdr = b"".join(_U32.pack(seq_map.get(i, 0) & 0xFFFFFFFF) for i in range(item.pkt.fec_k))

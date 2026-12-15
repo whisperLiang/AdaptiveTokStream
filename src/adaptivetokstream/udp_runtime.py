@@ -480,7 +480,12 @@ class UdpSenderRuntime:
             self._loop(pool)
         if self.encoder is not None:
             self.encoder.close()
-        final_ti = self.cc.telemetry_dict(self.udp.queued_bytes(), len(self.udp.unacked))
+        final_ti = self.cc.telemetry_dict(
+            self.udp.queued_bytes(),
+            len(self.udp.unacked),
+            inflight_bytes=self.udp.inflight_bytes(),
+            now=time.monotonic() - self.start,
+        )
         report = {
             **self.tx.ledger.report(),
             "transport": "udp",
@@ -511,11 +516,16 @@ class UdpSenderRuntime:
         queued = self.udp.queued_bytes()
         mand_queued = self.udp.mandatory_queued_bytes()
         if now - self._last_telemetry_at >= 0.008 or self._last_telemetry_at < 0:
-            ti = self.cc.telemetry_dict(mand_queued if self.cfg.streaming.cancel_post_encode_opt else queued, len(self.udp.unacked))
+            ti = self.cc.telemetry_dict(
+                mand_queued if self.cfg.streaming.cancel_post_encode_opt else queued,
+                len(self.udp.unacked),
+                inflight_bytes=self.udp.inflight_bytes(),
+                now=now,
+            )
             self.tx.observe_kernel_telemetry(ti, now)
             self._last_telemetry_at = now
         if now - self._last_series_at >= 0.025 or self._last_series_at < 0:
-            jitter_guard = min(self.cc.rttvar_ms, 8.0)
+            jitter_guard = self.cc._jitter_guard_ms()
             q_ms = max(0.0, self.cc.srtt_ms - (self.cc.min_rtt_ms + 1.8 * jitter_guard))
             self._timeseries.append({
                 "t": round(now, 4),
@@ -543,9 +553,12 @@ class UdpSenderRuntime:
         }
         if not deadlines:
             return
-        eff_rate = self.cc.pacing_bps
-        if self.cc.bytes_acked > 8_000 and self.cc.delivery_bps > 0:
-            eff_rate = min(self.cc.pacing_bps, max(8_000.0, 1.10 * self.cc.delivery_bps))
+        eff_rate = self.cc.effective_rate_bps(
+            self.udp.queued_bytes(),
+            len(self.udp.unacked),
+            inflight_bytes=self.udp.inflight_bytes(),
+            now=now,
+        )
         stage_bounds = {
             uid: tuple(pt.end_offset for pt in p.unit.descriptor.prefixes)
             for uid, p in self.tx.pending.items()
@@ -706,6 +719,13 @@ class UdpSenderRuntime:
         if now - self._last_pto_check >= 0.010:
             self.udp.schedule_timeouts(now, self.cc.srtt_ms, self.cc.rttvar_ms)
             self._last_pto_check = now
+        deadlines = {
+            uid: self.tx.deadline(p.unit.descriptor.frame_ids[-1])
+            for uid, p in self.tx.pending.items()
+            if not p.abandoned
+        }
+        one_way_s = self.cc.srtt_ms / 2000.0
+        decode_s = max(self.tx.decoder_ms, 14.0) / 1000.0
         for _ in range(16):
             if not self.udp._heap:
                 break
@@ -717,7 +737,13 @@ class UdpSenderRuntime:
                 now, self.udp.inflight_bytes(), bypass_cc=bypass_cc, bypass_cwnd=bypass_cwnd
             ):
                 break
-            item = self.udp.pop_next(now)
+            item = self.udp.pop_next(
+                now,
+                unit_deadlines=deadlines,
+                pacing_bps=self.cc.pacing_bps,
+                one_way_s=one_way_s,
+                decode_s=decode_s,
+            )
             if item is None:
                 break
             try:
@@ -731,6 +757,9 @@ class UdpSenderRuntime:
                 ut["t_last_send"] = round(now, 6)
             self.cc.on_sent(len(item.wire_bytes), now, is_retrans=item.is_retrans)
             now = time.monotonic() - self.start
+        self.cc.observe_queue_state(
+            now, queued_bytes=self.udp.queued_bytes(), inflight_bytes=self.udp.inflight_bytes()
+        )
 
     def _read_feedback(self, now: float) -> None:
         ready, _, _ = select.select([self.sock], [], [], 0.0015)
@@ -753,7 +782,9 @@ class UdpSenderRuntime:
                 self._last_fb_seq = pkt.seq
             now = time.monotonic() - self.start
             fb = FeedbackPayload.unpack(pkt.payload)
-            self.cc.on_feedback(fb, now, inflight_bytes=self.udp.inflight_bytes())
+            self.cc.on_feedback(
+                fb, now, inflight_bytes=self.udp.inflight_bytes(), queued_bytes=self.udp.queued_bytes()
+            )
             self.udp.on_feedback(fb, now, self.cc.srtt_ms)
             self.tx.ledger.reverse(len(raw))
             for frame in fb.reverse_frames:

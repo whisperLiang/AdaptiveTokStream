@@ -393,10 +393,12 @@ class StreamSender:
         if rtt_ms > 0:
             self.live_rtt_ms = rtt_ms
         min_rtt = float(ti.get("min_rtt_ms", 0.0))
-        cand_min = min_rtt if min_rtt > 0 else (rtt_ms if rtt_ms > 0 else 0.0)
-        if cand_min > 0:
+        if min_rtt > 0:
+            # Trust transport-maintained rolling P10 baseline RTT (eliminates stale left-tail outliers).
+            self.kernel_min_rtt_ms = min_rtt
+        elif rtt_ms > 0:
             self.kernel_min_rtt_ms = (
-                cand_min if self.kernel_min_rtt_ms is None else min(self.kernel_min_rtt_ms, cand_min)
+                rtt_ms if self.kernel_min_rtt_ms is None else min(self.kernel_min_rtt_ms, rtt_ms)
             )
         retrans = int(ti.get("total_retrans", 0))
         if retrans > self._kernel_last_retrans:
@@ -412,10 +414,18 @@ class StreamSender:
         self._kernel_last_sample_at = now
         ref_min = self.kernel_min_rtt_ms or 0.0
         frame_ms = 1000.0 / max(1.0, float(self.hello.fps))
-        # Cap the jitter allowance so sustained queueing inflation cannot mask w_q.
-        jitter_guard = min(self.kernel_rttvar_ms, 0.25 * max(ref_min, frame_ms))
+        idle_rttvar = float(ti.get("idle_rttvar_ms", 0.0))
+        # Cap the jitter allowance using idle link jitter so sustained queueing cannot mask w_q
+        # while genuine high-jitter wireless links do not hallucinate congestion.
+        jitter_cap = max(0.25 * max(ref_min, frame_ms), 1.8 * idle_rttvar) if idle_rttvar > 0 else 0.25 * max(ref_min, frame_ms)
+        jitter_guard = min(self.kernel_rttvar_ms, jitter_cap)
         r_base = ref_min + 2.0 * jitter_guard
-        phi = max(0.0, rtt_ms - r_base) / max(ref_min, frame_ms) if (ref_min > 0 and rtt_ms > 0) else 0.0
+        excess_rtt = max(0.0, rtt_ms - r_base) if (ref_min > 0 and rtt_ms > 0) else 0.0
+        app_limited = bool(ti.get("delivery_rate_app_limited", False))
+        if app_limited and self.kernel_notsent_bytes < 2 * self.kernel_snd_mss and excess_rtt <= 12.0:
+            phi = 0.0
+        else:
+            phi = excess_rtt / max(ref_min, frame_ms) if (ref_min > 0 and rtt_ms > 0) else 0.0
         w_q = min(1.0, max(0.0, phi / 0.5))
         bytes_acked = int(ti.get("bytes_acked", 0))
         deliv_mbps = float(ti.get("delivery_rate_mbps", 0.0))
@@ -486,10 +496,18 @@ class StreamSender:
             bdp_bytes = max(4.0 * self.kernel_snd_mss, ref_rate * max(ref_min, 10.0) / 1000.0)
             w_u = min(1.0, max(0.0, (unconfirmed - bdp_bytes) / bdp_bytes))
             w_rtx_now = math.exp(-max(0.0, now - self._kernel_last_retrans_at) / 0.5) if self._kernel_last_retrans > 0 else 0.0
-            alpha = min(1.0, max(self._kernel_wq_wb, w_u, w_rtx_now, w_cong_now))
+            alpha_cong = min(1.0, max(self._kernel_wq_wb, w_u, w_cong_now))
+            alpha = min(1.0, max(alpha_cong, w_rtx_now))
             c_tcp = self.kernel_delivery_bps
-            raw_est = (1.0 - alpha) * max(raw_est, 0.80 * c_tcp) + alpha * min(raw_est, c_tcp)
-            raw_harm = (1.0 - alpha) * max(raw_harm, 0.80 * c_tcp) + alpha * min(raw_harm, c_tcp)
+            app_limited = bool(self.last_tcp.get("delivery_rate_app_limited", False))
+            if app_limited and alpha_cong < 0.25:
+                # Idle wall-clock FeedbackState.goodput reflects application send rate, not link capacity;
+                # non-congestive wireless retransmissions are already discounted inside transport c_tcp.
+                raw_est = max(raw_est, 0.85 * c_tcp)
+                raw_harm = max(raw_harm, 0.85 * c_tcp)
+            else:
+                raw_est = (1.0 - alpha) * max(raw_est, 0.80 * c_tcp) + alpha * min(raw_est, c_tcp)
+                raw_harm = (1.0 - alpha) * max(raw_harm, 0.80 * c_tcp) + alpha * min(raw_harm, c_tcp)
         est_gp = max(1e3, raw_est * bias)
         harmonic = max(1e3, raw_harm * bias)
         c_scale = self.complexity_scale if self.config.streaming.content_scaling else 1.0

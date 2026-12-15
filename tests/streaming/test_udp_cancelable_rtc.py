@@ -1175,3 +1175,140 @@ def test_cross_frame_xor_fec_recovers_single_packet_base_frames_symmetrically() 
     assert not any(p.kind == PKT_FEC for p in pkts4)
 
 
+def test_udp_cc_app_limited_wireless_loss_preserves_capacity_and_shallow_buffer_backs_off() -> None:
+    # 1. App-limited 0.6 Mbps video on a 4.0 Mbps link with 5% random wireless loss (zero queueing):
+    # CC must NOT ratchet pacing_bps or effective_rate_bps down to the 0.6 Mbps app send rate!
+    cc_app = UdpCongestionControl(initial_mbps=4.0, rtt_ms=30.0)
+    t = 0.0
+    acked = 0
+    for step in range(40):
+        t += 0.033
+        acked += 2_500  # ~75 KB/s = 0.6 Mbps app-limited send rate
+        # Between frames, queue empties and inflight is < 0.70 * BDP; even when a new 3 KB frame
+        # momentarily lands in queued_bytes right before feedback arrives, the 250 ms window is still app-limited!
+        cc_app.observe_queue_state(t - 0.010, queued_bytes=0, inflight_bytes=1_200)
+        fb = FeedbackPayload(encode_ts_us(t - 0.030), step + 1, step + 1, 0, acked, 75_000, 50, (), ())
+        cc_app.on_feedback(fb, t, inflight_bytes=2_500, queued_bytes=2_500 if step % 2 == 0 else 0)
+    assert cc_app.pacing_bps >= 480_000.0  # stays near 4.0 Mbps (500 KB/s)
+    assert cc_app.pacing_bps <= 520_000.0  # does NOT blindly inflate above 4.0 Mbps on an empty pipe
+    eff = cc_app.effective_rate_bps(2_500, 2, inflight_bytes=2_500, now=t)
+    assert eff >= 320_000.0  # >= 2.56 Mbps payload budget (discounted for loss+FEC, not collapsed to 0.6 Mbps!)
+
+    # 2. Saturated shallow-buffer bottleneck (0 ms queueing delay, continuous queue backlog + 5% loss at 1.2 Mbps):
+    # CC MUST still back off cleanly to ~1.2 Mbps!
+    cc_sat = UdpCongestionControl(initial_mbps=4.0, rtt_ms=30.0)
+    t = 0.0
+    acked = 0
+    for step in range(30):
+        t += 0.033
+        acked += 5_000  # 150 KB/s = 1.2 Mbps true bottleneck
+        cc_sat.observe_queue_state(t - 0.010, queued_bytes=6_000, inflight_bytes=12_000)
+        fb = FeedbackPayload(encode_ts_us(t - 0.030), step + 1, step + 1, 0, acked, 150_000, 50, (), ())
+        cc_sat.on_feedback(fb, t, inflight_bytes=12_000, queued_bytes=6_000)
+    assert cc_sat.delivery_bps <= 180_000.0
+    assert cc_sat.pacing_bps <= 200_000.0
+
+    # 3. StreamSender.state() must not collapse est_gp to app-limited FeedbackState.goodput
+    # merely because wireless NACK retransmissions happened on an uncongested app-limited pipe.
+    from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
+    from adaptivetokstream.streaming import StreamSender
+
+    caps = CodecCapabilities(1, 1, 1, (16, 32, 48, 63))
+    ident = CodecIdentity("native_ld", "drec", "a" * 40, ("b" * 64,), "native-test")
+    hello = Hello(1, ident, caps, 1920, 1080, 30.0, tuple(i * 33_333 for i in range(60)), "live", 150)
+    cfg = Config(
+        BackendConfig("native_ld", variant="drec"),
+        NetworkConfig(bandwidth_mbps=4.0, initial_estimate_mbps=4.0, rtt_ms=30.0, transport="udp", udp_fec=True),
+        StreamingConfig(mode="live", policy="qp_only", delay_ms=150),
+    ).validate()
+    prior = StagePriorEstimator()
+    sender = StreamSender(hello, cfg, AdaptiveScheduler(Policy.QP_ONLY, prior, prior, vod=False))
+    for _ in range(8):
+        sender.goodput.observe(50_000, 1.0)  # 0.4 Mbps app-limited wall-clock goodput
+    ti = {
+        "rtt_ms": 31.0, "min_rtt_ms": 30.0, "rttvar_ms": 2.0, "idle_rttvar_ms": 2.0,
+        "snd_cwnd": 20, "snd_mss": 1140, "unacked": 1, "notsent_bytes": 0,
+        "total_retrans": 3, "bytes_retrans": 3420, "bytes_acked": 80_000,
+        "delivery_rate_mbps": 3.0, "delivery_rate_app_limited": True,
+        "rto_ms": 60.0, "backoff": 0, "loss_ewma": 0.05,
+    }
+    sender.observe_kernel_telemetry(ti, 1.0)
+    st = sender.state(1.05, 1.05)
+    assert st.goodput >= 300_000.0  # >= 2.4 Mbps, NOT pulled down to 0.4 Mbps!
+    assert st.harmonic_goodput >= 300_000.0
+
+
+def test_udp_cc_time_bucketed_p10_rtt_invariant_to_packet_rate_and_high_jitter() -> None:
+    import random
+
+    # Simulate a high-jitter mobile link (base 65 ms, std 9 ms, with occasional ~43 ms left-tail outliers)
+    # observed at 1x feedback rate (Native+) vs 4x feedback rate (ATS progressive).
+    rng1 = random.Random(2026)
+    rng4 = random.Random(2026)
+    cc_1x = UdpCongestionControl(initial_mbps=4.0, rtt_ms=65.0)
+    cc_4x = UdpCongestionControl(initial_mbps=4.0, rtt_ms=65.0)
+    acked_1x = acked_4x = 0
+    for bucket in range(100):  # 5.0 seconds = 100 x 50 ms buckets
+        t_base = bucket * 0.050 + 0.005
+        rtt1 = max(42.0, min(95.0, rng1.gauss(65.0, 9.0)))
+        acked_1x += 3_000
+        cc_1x.observe_queue_state(t_base, queued_bytes=0, inflight_bytes=2_000)
+        cc_1x.on_feedback(
+            FeedbackPayload(encode_ts_us(t_base - rtt1 / 1000.0), bucket + 1, bucket + 1, 0, acked_1x, 60_000, 0, (), ()),
+            t_base,
+            inflight_bytes=2_000,
+            queued_bytes=0,
+        )
+        for sub in range(4):
+            t_sub = t_base + sub * 0.010
+            rtt4 = max(42.0, min(95.0, rng4.gauss(65.0, 9.0)))
+            acked_4x += 800
+            cc_4x.observe_queue_state(t_sub, queued_bytes=0, inflight_bytes=2_000)
+            cc_4x.on_feedback(
+                FeedbackPayload(
+                    encode_ts_us(t_sub - rtt4 / 1000.0), bucket * 4 + sub + 1, bucket * 4 + sub + 1, 0,
+                    acked_4x, 64_000, 0, (), (),
+                ),
+                t_sub,
+                inflight_bytes=2_000,
+                queued_bytes=0,
+            )
+    # Neither baseline plunges to the 42 ms outlier, both converge tightly to ~P10 (53 ms),
+    # and neither phantom-drains pacing to 320 kbps!
+    assert cc_1x.min_rtt_ms >= 50.0
+    assert cc_4x.min_rtt_ms >= 50.0
+    assert abs(cc_1x.min_rtt_ms - cc_4x.min_rtt_ms) <= 4.0
+    assert cc_1x.pacing_bps >= 450_000.0
+    assert cc_4x.pacing_bps >= 450_000.0
+
+
+def test_fec_and_xfec_skip_expired_parity_past_deadline() -> None:
+    from adaptivetokstream.udp_transport import PKT_DATA
+
+    # 1. Cross-frame XFEC parity skipped when both member frames are already far past deadline
+    sched = UdpSendScheduler(enable_fec=True, unit_ordered_opt=True)
+    sched.enqueue_data_span(0, 0, b"A" * 600, tier=TIER_BASE, protect_fec=True)
+    sched.enqueue_data_span(1, 0, b"B" * 600, tier=TIER_BASE, protect_fec=True)
+    assert sched.pop_next(0.01) is not None
+    assert sched.pop_next(0.04) is not None
+    sched.enqueue_data_span(2, 0, b"C" * 600, tier=TIER_BASE, protect_fec=True)
+    # At now=0.50, units 0 and 1 had deadlines 0.15 and 0.18 -> parity is uselessly expired
+    emitted = []
+    while (item := sched.pop_next(
+        0.50, unit_deadlines={0: 0.15, 1: 0.18, 2: 0.65}, pacing_bps=100_000.0, one_way_s=0.015, decode_s=0.014
+    )) is not None:
+        emitted.append(item.pkt)
+    assert [p.kind for p in emitted] == [PKT_DATA]  # u2 data sent; expired XFEC parity skipped!
+
+    # 2. Intra-unit FEC parity skipped when unit is already far overdue
+    sched2 = UdpSendScheduler(enable_fec=True, unit_ordered_opt=True)
+    sched2.enqueue_data_span(0, 0, b"D" * 2_400, tier=TIER_BASE, protect_fec=True, fec_block_k=4)
+    emitted2 = []
+    while (item := sched2.pop_next(
+        0.50, unit_deadlines={0: 0.15}, pacing_bps=100_000.0, one_way_s=0.015, decode_s=0.014
+    )) is not None:
+        emitted2.append(item.pkt)
+    assert all(p.kind == PKT_DATA for p in emitted2)  # data sent for DPB continuity, stale parity skipped
+
+
+
