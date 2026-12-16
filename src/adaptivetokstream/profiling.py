@@ -52,7 +52,10 @@ def profile_codec(asset: VideoAsset, video: PreparedVideo, backend: ProgressiveB
         return cached
     began = time.perf_counter()
     active_metrics = metrics if metrics is not None else QualityMetrics(device, perceptual, batch_size=8)
-    receiver = ProgressiveReceiver(backend.create_decoder(), backend.identity, backend.capabilities)
+    decoder = backend.create_decoder()
+    if getattr(backend, "fast_decode", False) and hasattr(decoder, "enable_fast_decode"):
+        decoder.enable_fast_decode(warmup_hw=(video.height, video.width))
+    receiver = ProgressiveReceiver(decoder, backend.identity, backend.capabilities)
     costs, records, frames = _profile_units(asset, video, active_metrics, receiver)
     receiver.close()
     result = {"codec": asdict(backend.identity), "source_sha256": video.metadata["frames_sha256"],

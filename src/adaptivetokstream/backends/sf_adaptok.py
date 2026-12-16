@@ -717,7 +717,7 @@ class _SFDisplayAccelerator:
             if bm not in dyn_batches:
                 dyn_batches = (*dyn_batches, bm)
             for b_sub in dyn_batches:
-                for k_sub in (16, 32, 64, 128, 256):
+                for k_sub in range(SLICE_TOKENS, c.foundation_tokens_per_window + 1, SLICE_TOKENS):
                     _ = self._run_dyn_bucket(torch.zeros((b_sub, k_sub, c.vit_dim), device=dev, dtype=torch.bfloat16))
             # Warm SeamlessDetailDecoder for both Stage-A-only and Stage-B, and both intra (prior=None) and inter.
             win_dec = torch.zeros((bm, c.patches_per_window, c.vit_dim), device=dev, dtype=torch.bfloat16)

@@ -213,6 +213,9 @@ def _run_neural_suite(
     metrics = QualityMetrics(args.device, perceptual=True, batch_size=batch_sz)
     encoder = None if args.mode == "vod" else backend.create_encoder()
     decoder = backend.create_decoder(isolated=args.mode == "live" and backend.capabilities.isolate_native_peers)
+    if getattr(backend, "fast_decode", False) and hasattr(decoder, "enable_fast_decode"):
+        cal0 = read_prepared(args.cal_root / cal_videos[0])
+        decoder.enable_fast_decode(warmup_hw=(cal0.height, cal0.width))
     if encoder is not None:
         warm_live(backend, read_prepared(args.cal_root / cal_videos[0]), encoder, decoder)
 
@@ -221,6 +224,8 @@ def _run_neural_suite(
     try:
         for vpath in videos:
             source = read_prepared(vpath)
+            if getattr(backend, "fast_decode", False) and hasattr(decoder, "enable_fast_decode"):
+                decoder.enable_fast_decode(warmup_hw=(source.height, source.width))
             asset = None
             asset_ladder = None
             if args.mode == "vod":
