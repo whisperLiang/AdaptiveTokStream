@@ -147,10 +147,11 @@ class StreamSender:
         self._inter_encode_s = 0.0
         self._intra_start = 0.0
         self._intra_prior = None
-        if hello.mode == "live" and caps.supports_intra_recovery and caps.qp_candidates:
+        if hello.mode == "live" and caps.supports_intra_recovery:
+            min_qp = min(caps.qp_candidates) if caps.qp_candidates else None
             self._intra_prior = next((
                 r for r in scheduler.prior.rows if r["intra"] and r["stage"] == 1
-                and r["qp"] == min(caps.qp_candidates)
+                and r["qp"] == min_qp
             ), None)
         self._refresh_prior = self._intra_prior if config.streaming.live_catch_up else None
         self._reserve_slot = self._refresh_prior is not None and self.max_units > 1
@@ -368,11 +369,11 @@ class StreamSender:
             self._last_encoded_qp = int(d.qp)
         if not d.is_intra:
             cap_s = (
-                min(d.full_stage, self.config.streaming.max_useful_stage)
+                min(unit.descriptor.full_stage, self.config.streaming.max_useful_stage)
                 if self.config.streaming.max_useful_stage is not None
-                else d.full_stage
+                else unit.descriptor.full_stage
             )
-            self._last_inter_bytes = float(d.end_offset(cap_s))
+            self._last_inter_bytes = float(unit.descriptor.end_offset(cap_s))
         if self.config.streaming.content_scaling and d.qp is not None:
             if d.is_intra:
                 if d.unit_id > 0:
@@ -636,6 +637,7 @@ class StreamSender:
                 complexity_scale=state.complexity_scale,
                 volatile_or_stressed=volatile_or_stressed,
                 severely_congested=severely_congested,
+                compact_ld=self.config.streaming.compact_ld,
             )
             qp, original_ref = plan
         else:
@@ -647,6 +649,7 @@ class StreamSender:
                     self.config.streaming.cancel_post_encode_opt
                     and self.hello.capabilities.reference_stage == 1
                 ),
+                compact_ld=self.config.streaming.compact_ld,
             )
             qp, original_ref = plan
             if (self.config.streaming.joint_reference and not intra and allow_dynamic_ref
@@ -674,7 +677,8 @@ class StreamSender:
         if intra:
             self._intra_start = now
             if first == self._refresh_unit:
-                plan = (min(self.hello.capabilities.qp_candidates), 1)
+                min_qp = min(self.hello.capabilities.qp_candidates) if self.hello.capabilities.qp_candidates else None
+                plan = (min_qp, 1)
         else:
             self._inter_start = now
         self.qp_calls += 1
@@ -689,6 +693,50 @@ class StreamSender:
             "tcp": self.last_tcp, **asdict(state), **asdict(allocation),
         })
         return plan
+
+    def choose_live_max_stage(
+        self, first: int, count: int, *, intra: bool, now: float, available: float,
+        stage_a_cap: int = 5,
+    ) -> int | None:
+        """Select a compute- and link-safe max encoding stage for single-stream Live encoders."""
+        caps = self.hello.capabilities
+        if self.hello.mode != "live" or caps.supports_qp or caps.layers <= 1:
+            return None
+        cap = caps.layers
+        if self.config.streaming.max_useful_stage is not None:
+            cap = min(cap, max(caps.reference_stage, int(self.config.streaming.max_useful_stage)))
+        if cap <= stage_a_cap:
+            return cap
+        state = self.state(now, available)
+        duration = max(1e-4, count / float(self.hello.fps))
+        eff_rate = (
+            min(state.goodput, state.harmonic_goodput)
+            if state.harmonic_goodput > 0 else state.goodput
+        )
+        # Check whether full Stage-B encoding can sustain real-time capture cadence AND link rate.
+        s_next = stage_a_cap + 1
+        row_next = next((
+            r for r in self.scheduler.prior.rows
+            if r["intra"] == intra and r["qp"] is None and r["stage"] == s_next
+        ), None)
+        if row_next is None:
+            row_next = next((
+                r for r in self.scheduler.prior.rows
+                if r["qp"] is None and r["stage"] == s_next
+            ), None)
+        encode_s = float(row_next.get("encode_ms", 0.0)) / 1000.0 if row_next is not None else 0.0
+        need_bytes = (
+            float(row_next["wire_bytes_per_frame"]) * count
+            if row_next is not None else float("inf")
+        )
+        link_bytes = eff_rate * duration
+        # Stage-B encoding triggers an internal Foundation decode; only unlock Stage-B in Live
+        # when the offline prior explicitly certifies Stage-B encode_ms fits within the chunk
+        # period AND link capacity can sustain Stage-B. Never treat capped Stage-A encode times
+        # as Stage-B encode times.
+        if encode_s <= 0.0 or encode_s > 0.85 * duration or link_bytes < 0.85 * need_bytes:
+            return max(caps.reference_stage, min(cap, stage_a_cap))
+        return cap
 
     def scheduler_metrics(self) -> dict[str, int | float]:
         return {"prefix_calls": self.prefix_calls, "prefix_ms": self.prefix_ns / 1e6,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import inf, nextafter
@@ -49,6 +50,50 @@ def default_lazy_render_lead_s(caps, mode: str, delay_ms: int) -> float | None:
     return None
 
 
+class DecodeServiceTracker:
+    """Online service-time estimator separating commit_only from per-stage display renders."""
+
+    def __init__(self, window: int = 32):
+        self._window = window
+        self._commit: deque[float] = deque(maxlen=window)
+        self._render_all: deque[float] = deque(maxlen=window)
+        self._render_by_stage: dict[int, deque[float]] = {}
+
+    def record(self, stage: int, *, render: bool, elapsed_ms: float) -> None:
+        val = max(0.0, float(elapsed_ms))
+        if not render:
+            self._commit.append(val)
+            return
+        self._render_all.append(val)
+        bucket = self._render_by_stage.get(stage)
+        if bucket is None:
+            bucket = deque(maxlen=self._window)
+            self._render_by_stage[stage] = bucket
+        bucket.append(val)
+
+    def has_render_samples(self) -> bool:
+        return bool(self._render_all)
+
+    @staticmethod
+    def _quantile(samples: deque[float], q: float) -> float:
+        if not samples:
+            return 0.0
+        ordered = sorted(samples)
+        idx = min(len(ordered) - 1, max(0, round(q * (len(ordered) - 1))))
+        return ordered[idx]
+
+    def commit_ms(self, *, p95: bool = False) -> float:
+        return self._quantile(self._commit, 0.95 if p95 else 0.50)
+
+    def render_ms(self, stage: int | None = None, *, p95: bool = False) -> float:
+        q = 0.95 if p95 else 0.50
+        if stage is not None:
+            bucket = self._render_by_stage.get(stage)
+            if bucket and len(bucket) >= 2:
+                return self._quantile(bucket, q)
+        return self._quantile(self._render_all, q)
+
+
 class Playback:
     def __init__(self, hello: Hello, receiver: ProgressiveReceiver,
                  sink: Callable[[Any, int], None] | None = None, *,
@@ -83,12 +128,48 @@ class Playback:
         self.codec_bytes = self.container_bytes = self.duplicate_bytes = self.late_bytes = 0
         self.used_playback_bytes_by_unit: dict[int, int] = {}
         self.eos = False
+        self.service_tracker = DecodeServiceTracker()
+
+    def render_decode_ms(self, stage: int | None = None, *, p95: bool = False) -> float:
+        return self.service_tracker.render_ms(stage, p95=p95)
+
+    def _is_multi_session_progressive(self) -> bool:
+        caps = self.receiver.capabilities
+        return (not caps.incremental_entropy_decode) and caps.layers > 1
+
+    def _effective_lazy_lead_s(self, state: UnitState, target: int) -> float:
+        base_lead = self.lazy_render_lead_s or 0.0
+        if not self._is_multi_session_progressive() or not self.service_tracker.has_render_samples():
+            return base_lead
+        c_p95_s = self.service_tracker.render_ms(target, p95=True) / 1000.0
+        if c_p95_s <= 0.005:
+            return base_lead
+        d = state.descriptor
+        chunk_dur_s = max(1e-4, d.valid_frames / float(self.hello.fps))
+        queued_ahead = sum(
+            1
+            for other in self.receiver.states.values()
+            if other.frames is None
+            and not other.display_frozen
+            and other.descriptor.frame_ids[0] <= d.frame_ids[0]
+        )
+        if self.hello.mode == "vod":
+            # Only tighten VOD lazy-render lead below base_lead when GPU has real-time headroom
+            # (rho < 0.75); otherwise preserve full pre-render headroom so VOD playout never stalls.
+            if c_p95_s >= 0.75 * chunk_dur_s:
+                return base_lead
+            needed = c_p95_s * (2.0 + 0.85 * max(0, queued_ahead - 1)) + 0.12
+            return min(base_lead, max(0.35, needed))
+        needed = c_p95_s * (1.30 + 0.35 * max(0, queued_ahead - 1)) + 0.04
+        return min(max(base_lead, 0.35), max(0.18, needed))
 
     def nominal(self, frame: int) -> float:
         return self.hello.delay_ms / 1000 + (self.hello.pts_us[frame] - self.hello.pts_us[0]) / 1e6
 
-    def next_wakeup(self) -> float:
-        wakeup = min(self._display_wakeup(), self._lazy_render_wakeup())
+    def next_wakeup(self, now: float | None = None) -> float:
+        display_at = self._display_wakeup()
+        lazy_at = self._lazy_render_wakeup(now=now)
+        wakeup = min(display_at, lazy_at)
         state = next(iter(self.receiver.states.values()), None)
         if state is None or self.receiver.in_flight is not None or not state.display_frozen:
             return wakeup
@@ -99,7 +180,7 @@ class Playback:
             return d.full_stage
         return min(d.full_stage, self.max_useful_stage)
 
-    def _lazy_render_wakeup(self) -> float:
+    def _lazy_render_wakeup(self, *, now: float | None = None) -> float:
         lead = self.lazy_render_lead_s if self.lazy_render_lead_s is not None else self.partial_prefix_lead_s
         if lead is None or self.receiver.in_flight is not None:
             return inf
@@ -132,9 +213,16 @@ class Playback:
                         and state.descriptor.reference_stage > 0
                         and target < state.descriptor.reference_stage
                     )
-                    else lead
+                    else (
+                        self._effective_lazy_lead_s(state, target)
+                        if self.lazy_render_lead_s is not None
+                        else lead
+                    )
                 )
-                wakeup = min(wakeup, due - eff_lead)
+                cand = due - eff_lead
+                if now is not None and cand <= now:
+                    continue
+                wakeup = min(wakeup, cand)
         return wakeup
 
     def _display_wakeup(self) -> float:
@@ -224,10 +312,24 @@ class Playback:
                 continue
             if target > state.decoded_stage or (render and state.frames is None):
                 job = rx.prepare_decode(unit, target, render=render)
+                eligible_at = self._decode_eligible_at(state, target, job.render, now)
                 self.log("DECODE_START", now, unit=unit, stage=target, render=job.render,
-                         decode_queue_ms=max(0.0, now - state.prefix_ready_at) * 1000)
+                         decode_queue_ms=max(0.0, now - state.prefix_ready_at) * 1000,
+                         lazy_hold_ms=max(0.0, eligible_at - state.prefix_ready_at) * 1000,
+                         gpu_busy_queue_ms=max(0.0, now - eligible_at) * 1000)
                 return job
         return None
+
+    def _decode_eligible_at(self, state: UnitState, target: int, render: bool, now: float) -> float:
+        ready_at = state.prefix_ready_at
+        if not render or self.lazy_render_lead_s is None:
+            return ready_at
+        d = state.descriptor
+        if self.receiver.capabilities.incremental_entropy_decode and target >= self._effective_full_stage(d):
+            return ready_at
+        due = self.nominal(d.frame_ids[0]) + self.stall_seconds
+        release_at = due - self._effective_lazy_lead_s(state, target)
+        return min(now, max(ready_at, release_at))
 
     def _lazy_render(self, state: UnitState, target: int, now: float) -> bool | None:
         d = state.descriptor
@@ -255,17 +357,41 @@ class Playback:
                 return True if (target > state.decoded_stage or state.frames is None) else None
             return None
         needs_ref = bool(d.reference_stage) and not state.reference_committed
+        eff_lead = self._effective_lazy_lead_s(state, target)
+        if self._is_multi_session_progressive():
+            c_p50_s = self.service_tracker.render_ms(target, p95=False) / 1000.0
+            c_p95_s = self.service_tracker.render_ms(target, p95=True) / 1000.0
+            # Live dead-frame guard: if even the last frame in the chunk will expire before
+            # rendering can finish, downgrade to fast commit_only so the Base-Anchor chain stays intact.
+            if self.hello.mode == "live" and state.frames is None and c_p50_s > 0.005:
+                last_due = self.nominal(d.frame_ids[-1]) + self.stall_seconds
+                if now + 0.80 * c_p50_s > last_due:
+                    return False if (needs_ref and target >= d.reference_stage) else None
+            # Re-render protection: never re-render an already-rendered chunk if another undisplayed
+            # chunk needs commit/render, or if re-rendering risks missing the playback deadline.
+            if state.frames is not None:
+                other_pending = any(
+                    uid != d.unit_id
+                    and other.frames is None
+                    and not other.display_frozen
+                    and other.received_stage >= 1
+                    for uid, other in self.receiver.states.items()
+                )
+                min_rerender_slack = (1.35 * c_p95_s + 0.04) if self.hello.mode == "live" else (c_p95_s + 0.05)
+                if other_pending or (c_p95_s > 0.005 and (due - now) <= min_rerender_slack):
+                    return None
         fuse_commit_render = (
             self.hello.mode == "live"
             and needs_ref
             and target >= d.reference_stage
-            and (d.reference_stage >= 5 or (due - now) <= 0.045)
+            and (d.reference_stage >= 5 or (due - now) <= (eff_lead if self._is_multi_session_progressive() else 0.045))
         )
         if (
-            (self.receiver.capabilities.incremental_entropy_decode and target >= effective_full)
+            ((self.receiver.capabilities.incremental_entropy_decode or (self._is_multi_session_progressive() and state.frames is None))
+             and target >= effective_full)
             or next_unit_started
             or fuse_commit_render
-            or (due - now) <= (self.lazy_render_lead_s or 0.0) + 1e-9
+            or (due - now) <= eff_lead + 1e-9
         ):
             return True if (target > state.decoded_stage or state.frames is None) else None
         return False if (needs_ref and target >= d.reference_stage) else None
@@ -297,6 +423,7 @@ class Playback:
         unit = self.receiver.states[result.unit_id]
         before = unit.reference_committed
         self.receiver.finish_decode(job, result)
+        self.service_tracker.record(result.stage, render=job.render, elapsed_ms=result.cost.elapsed_ms)
         self.decode_finish[result.unit_id] = now
         self._ack(unit)
         if unit.reference_committed and not before:

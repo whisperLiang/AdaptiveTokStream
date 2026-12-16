@@ -366,3 +366,94 @@ def test_sf_adaptok_redecode_reference_stability_and_intra_recovery(
     tx.close()
     rx_inc.close()
     rx_direct.close()
+
+
+def test_sf_decode_session_incremental_parsing_state_reuse_and_stage_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    ckpt = _install_fake_sf(monkeypatch, tmp_path)
+    backend = SFAdapTokBackend("adaptive", ckpt, "cpu")
+    tx = backend.create_encoder()
+    dec = backend.create_decoder()
+    rgb = np.arange(8, dtype=np.uint8)[:, None, None, None] + np.zeros((8, 3, 128, 256), np.uint8)
+    pts = tuple(i * 33_333 for i in range(8))
+
+    # Full 7-stage unit: commit_only(S1) -> render(S4) -> incremental delta(S7)
+    u0 = tx.encode(FrameBatch(rgb[0:4], (0, 1, 2, 3), pts[0:4]))
+    d0 = u0.descriptor
+    r1 = dec.decode_fragment(d0, 0, u0.prefix(1), 1, render=False)
+    assert r1.frames is None and r1.reference_committed
+    assert dec.last_parsed_layers == 1 and not dec.last_reused_reference
+
+    # Calling render=True at S4 with offset=0 must parse only layers 2..4 and reuse Base-Anchor
+    r4 = dec.decode_fragment(d0, 0, u0.prefix(4), 4, render=True)
+    assert r4.frames is not None and r4.reference_committed
+    assert dec.last_parsed_layers == 3 and dec.last_reused_reference
+
+    # Calling render=True at S7 with incremental delta offset=end(4) must parse only layers 5..7
+    off4 = d0.end_offset(4)
+    r7 = dec.decode_fragment(d0, off4, u0.payload[off4:], 7, render=True)
+    assert r7.frames is not None and dec.last_parsed_layers == 3 and dec.last_reused_reference
+
+    dec.retire(d0.unit_id)
+    assert d0.unit_id not in dec._sessions  # type: ignore[attr-defined]
+
+    # Stage-capped encoding (max_stage=5) must produce valid 5-tier SFT1 accepted by check_unit
+    u1_cap = tx.encode(FrameBatch(rgb[4:8], (4, 5, 6, 7), pts[4:8]), max_stage=5)
+    assert u1_cap.descriptor.full_stage == 5
+    backend.capabilities.check_unit(u1_cap.descriptor)
+    r5 = dec.decode_fragment(u1_cap.descriptor, 0, u1_cap.payload, 5, render=True)
+    assert r5.frames is not None and dec.reference_digest() == tx.reference_digest()
+    tx.close()
+    dec.close()
+
+
+def test_sf_12tier_anchor_preserving_nested_roundtrip_and_stage_a_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    ckpt = _install_fake_sf(monkeypatch, tmp_path)
+    # Verify anchor-preserving nested schedule locks all 7 anchor budgets identically
+    b7 = SFAdapTokBackend("adaptive", ckpt, "cpu", layers=7)
+    b12 = SFAdapTokBackend("adaptive", ckpt, "cpu", layers=12)
+    assert b12.capabilities.layers == 12 and b12.stage_a_max_stage == 8
+    tx7, tx12 = b7.create_encoder(), b12.create_encoder()
+    dec12 = b12.create_decoder()
+
+    rgb = np.arange(8, dtype=np.uint8)[:, None, None, None] + np.zeros((8, 3, 128, 256), np.uint8)
+    pts = tuple(i * 33_333 for i in range(8))
+    u7 = tx7.encode(FrameBatch(rgb[0:4], (0, 1, 2, 3), pts[0:4]))
+    u12 = tx12.encode(FrameBatch(rgb[0:4], (0, 1, 2, 3), pts[0:4]))
+    assert u12.descriptor.full_stage == 12
+    assert tx12.reference_digest() == tx7.reference_digest()
+
+    # Check every one of the 7 original anchors inside the 12-tier stream matches 7-tier slices exactly
+    anchor_map = {sf_mod.FINE_TIER_TOKENS.index(t) + 1: i + 1 for i, t in enumerate(TIER_TOKENS)}
+    for st12, st7 in anchor_map.items():
+        tok7, sl7 = deserialize_sf_layers(
+            u7.prefix(st7), u7.descriptor.prefixes[:st7], 2, 256, 128, 4,
+            adaptive=True, intra=True, total_tiers=7, tier_slices=TIER_SLICES,
+        )
+        tok12, sl12 = deserialize_sf_layers(
+            u12.prefix(st12), u12.descriptor.prefixes[:st12], 2, 256, 128, 4,
+            adaptive=True, intra=True, total_tiers=12, tier_slices=sf_mod.FINE_TIER_SLICES,
+        )
+        np.testing.assert_array_equal(sl12, sl7)
+        np.testing.assert_array_equal(tok12, tok7)
+
+    # Incremental decode on 12-tier stream: commit S1 -> render S7 (192 tok) -> render S12 (768 tok)
+    dec12.decode_fragment(u12.descriptor, 0, u12.prefix(1), 1, render=False)
+    r7 = dec12.decode_fragment(u12.descriptor, 0, u12.prefix(7), 7, render=True)
+    assert r7.frames is not None and dec12.last_reused_reference
+    r12 = dec12.decode_fragment(u12.descriptor, 0, u12.payload, 12, render=True)
+    assert r12.frames is not None and dec12.reference_digest() == tx12.reference_digest()
+    dec12.retire(u12.descriptor.unit_id)
+
+    # Live Stage-A capped 8-tier encoding (max_stage=8 -> 16..256 tok)
+    u12_cap = tx12.encode(FrameBatch(rgb[4:8], (4, 5, 6, 7), pts[4:8]), max_stage=8)
+    assert u12_cap.descriptor.full_stage == 8
+    b12.capabilities.check_unit(u12_cap.descriptor)
+    r8 = dec12.decode_fragment(u12_cap.descriptor, 0, u12_cap.payload, 8, render=True)
+    assert r8.frames is not None and dec12.reference_digest() == tx12.reference_digest()
+    tx7.close()
+    tx12.close()
+    dec12.close()

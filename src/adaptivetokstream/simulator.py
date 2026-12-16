@@ -204,7 +204,8 @@ class Simulation:
         elif event.kind == "DECODE_DONE":
             job, result = event.value
             self.play.decoded(job, result, self.now)
-            self.feedback.decode_ms = result.cost.elapsed_ms
+            if job.render or self.feedback.decode_ms <= 0.0:
+                self.feedback.decode_ms = self.play.render_decode_ms() or result.cost.elapsed_ms
         else:
             self._clear_timer(event.kind)
 
@@ -313,8 +314,19 @@ class Simulation:
                           encode_queue_ms=max(0, self.now - last_capture) * 1000)
             began = time.perf_counter()
             assert self.encoder is not None
+            stage_cap = (
+                self.tx.choose_live_max_stage(
+                    frame, len(frames.frame_ids), intra=intra, now=self.now,
+                    available=self.forward.available_at,
+                    stage_a_cap=getattr(self.encoder, "stage_a_max_stage", 5),
+                )
+                if getattr(self.encoder, "supports_stage_cap", False)
+                else None
+            )
             if dyn_ref:
                 packet = self.encoder.encode(frames, qp=qp, force_intra=intra, reference_stage=ref_stage)
+            elif stage_cap is not None:
+                packet = self.encoder.encode(frames, qp=qp, force_intra=intra, max_stage=stage_cap)
             else:
                 packet = self.encoder.encode(frames, qp=qp, force_intra=intra)
             elapsed = time.perf_counter() - began
@@ -344,7 +356,7 @@ class Simulation:
             self.push(self.now + result.cost.elapsed_ms / 1000, "DECODE_DONE", (job, result))
 
     def _playback_timer(self) -> None:
-        at = self.play.next_wakeup()
+        at = self.play.next_wakeup(self.now)
         if at != float("inf") and at > self.now and at != self.wake_at:
             self.wake_at = at
             self.push(at, "PLAYBACK")

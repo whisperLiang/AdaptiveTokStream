@@ -43,12 +43,15 @@ class _Spec:
 
 
 def _sf_adaptok_capabilities(config: BackendConfig) -> CodecCapabilities:
-    if config.layers is not None or config.reference_stage is not None:
-        raise ValueError("SF-AdapTok uses seven progressive tiers with locked Stage-1 Base-Anchor")
+    layers = 7 if config.layers is None else config.layers
+    if type(layers) is not int or layers not in (7, 12):
+        raise ValueError("SF-AdapTok supports 7 (standard) or 12 (fine nested) progressive tiers")
+    if config.reference_stage is not None:
+        raise ValueError("SF-AdapTok uses a locked Stage-1 Base-Anchor")
     if config.variant not in SF_VARIANTS:
         raise ValueError("SF-AdapTok variant must be adaptive or uniform")
     require_int(config.tile_batch_size, 1, 135, "tile batch size")
-    return CodecCapabilities(4, 7, reference_stage=1, intra_frames_per_unit=4, intra_layers=7)
+    return CodecCapabilities(4, layers, reference_stage=1, intra_frames_per_unit=4, intra_layers=layers)
 
 
 def _adaptok_capabilities(config: BackendConfig, *, atomic: bool = False) -> CodecCapabilities:
@@ -142,7 +145,9 @@ def build_backend(config: BackendConfig) -> ProgressiveBackend:
 def _sf_adaptok(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:
     from .sf_adaptok import SFAdapTokBackend
 
-    return SFAdapTokBackend(config.variant or "adaptive", checkpoint, config.device)
+    return SFAdapTokBackend(
+        config.variant or "adaptive", checkpoint, config.device, layers=caps.layers,
+    )
 
 
 def _adaptok(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:

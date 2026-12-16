@@ -133,7 +133,13 @@ class CodecCapabilities:
             if (self.incremental_entropy_decode and not intra and reference > 1)
             else descriptor.reference_stage == reference
         )
-        if descriptor.full_stage != layers or not valid_ref:
+        valid_layers = (
+            reference <= descriptor.full_stage <= layers
+            if (self.strict_byte_prefix and not self.supports_qp and layers > 1
+                and descriptor.codec.backend == "sf_adaptok")
+            else descriptor.full_stage == layers
+        )
+        if not valid_layers or not valid_ref:
             raise ValueError("unit layers or reference stage differ from the negotiated codec")
         self.check_qp(descriptor.qp)
 

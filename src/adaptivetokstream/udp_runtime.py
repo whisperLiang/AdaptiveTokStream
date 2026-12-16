@@ -386,12 +386,12 @@ class UdpReceiverRuntime:
     def _decoded(self, playback: Playback, result: DecodeResult, now: float) -> None:
         job = self.receiver.in_flight
         assert job is not None
-        if not job.descriptor.is_intra:
-            ms = result.cost.elapsed_ms
+        playback.decoded(job, result, now)
+        if not job.descriptor.is_intra and (job.render or self.feedback.decode_ms <= 0.0):
+            ms = playback.render_decode_ms() or result.cost.elapsed_ms
             self.feedback.decode_ms = (
                 ms if self.feedback.decode_ms <= 0.0 else 0.7 * self.feedback.decode_ms + 0.3 * ms
             )
-        playback.decoded(job, result, now)
 
 
 class UdpSenderRuntime:
@@ -808,7 +808,8 @@ class UdpSenderRuntime:
                 return
             unit = self.encode.result()
             self.tx.offer(unit, now=now)
-            d = unit.descriptor
+            pending_u = self.tx.pending.get(unit.descriptor.unit_id)
+            d = pending_u.unit.descriptor if pending_u is not None else unit.descriptor
             ref_s = 1 if d.is_intra else max(1, d.reference_stage)
             base_b = d.end_offset(ref_s)
             timing = self._inflight_encode_timing or {}
@@ -856,9 +857,21 @@ class UdpSenderRuntime:
                 "t_capture": self.media_times[frame],
                 "capture_wait_ms": (frames.pts_us[-1] - frames.pts_us[0]) / 1000,
             })
+            stage_cap = (
+                self.tx.choose_live_max_stage(
+                    frame, len(frames.frame_ids), intra=intra, now=now, available=available,
+                    stage_a_cap=getattr(self.encoder, "stage_a_max_stage", 5),
+                )
+                if getattr(self.encoder, "supports_stage_cap", False)
+                else None
+            )
             if dyn_ref:
                 self.encode = pool.submit(
                     self.encoder.encode, frames, qp=qp, force_intra=intra, reference_stage=ref_stage
+                )
+            elif stage_cap is not None:
+                self.encode = pool.submit(
+                    self.encoder.encode, frames, qp=qp, force_intra=intra, max_stage=stage_cap
                 )
             else:
                 self.encode = pool.submit(self.encoder.encode, frames, qp=qp, force_intra=intra)

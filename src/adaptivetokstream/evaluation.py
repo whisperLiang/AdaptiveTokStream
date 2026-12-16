@@ -148,11 +148,16 @@ def diagnostic_telemetry(
                 enh_bytes += nbytes
     total_enq = max(1, base_bytes + enh_bytes)
 
-    decode_queue_ms = [
-        float(ev["decode_queue_ms"])
-        for ev in report.get("events", [])
-        if ev.get("kind") == "DECODE_START" and "decode_queue_ms" in ev
+    decode_starts = [ev for ev in report.get("events", []) if ev.get("kind") == "DECODE_START"]
+    decode_queue_ms = [float(ev["decode_queue_ms"]) for ev in decode_starts if "decode_queue_ms" in ev]
+    lazy_hold_ms = [float(ev["lazy_hold_ms"]) for ev in decode_starts if "lazy_hold_ms" in ev]
+    gpu_busy_queue_ms = [
+        float(ev["gpu_busy_queue_ms"]) for ev in decode_starts if "gpu_busy_queue_ms" in ev
     ]
+    render_units = [ev.get("unit") for ev in decode_starts if ev.get("render")]
+    commit_units = [ev.get("unit") for ev in decode_starts if not ev.get("render")]
+    unique_rendered = len({u for u in render_units if u is not None})
+    unique_committed = len({u for u in commit_units if u is not None})
     # Estimate reference wait from PACKET_ARRIVED -> DECODE_START on units with dependency
     first_ready: dict[int, float] = {}
     ref_waits_ms: list[float] = []
@@ -183,6 +188,11 @@ def diagnostic_telemetry(
         "reference_wait_ms_p95": round(float(np.percentile(ref_waits_ms, 95)), 2) if ref_waits_ms else 0.0,
         "gpu_decode_queue_ms_mean": round(float(np.mean(decode_queue_ms)), 2) if decode_queue_ms else 0.0,
         "gpu_decode_queue_ms_p95": round(float(np.percentile(decode_queue_ms, 95)), 2) if decode_queue_ms else 0.0,
+        "lazy_hold_ms_mean": round(float(np.mean(lazy_hold_ms)), 2) if lazy_hold_ms else 0.0,
+        "gpu_busy_queue_ms_mean": round(float(np.mean(gpu_busy_queue_ms)), 2) if gpu_busy_queue_ms else 0.0,
+        "gpu_busy_queue_ms_p95": round(float(np.percentile(gpu_busy_queue_ms, 95)), 2) if gpu_busy_queue_ms else 0.0,
+        "renders_per_unit_mean": round(len(render_units) / unique_rendered, 3) if unique_rendered else 0.0,
+        "commits_per_unit_mean": round(len(commit_units) / unique_committed, 3) if unique_committed else 0.0,
         "displayed_stage_histogram": hist_frac,
     }
 

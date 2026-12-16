@@ -162,6 +162,7 @@ class AdaptiveScheduler:
         allow_dynamic_ref: bool = False,
         allocation: EncodingBudget | None = None,
         progressive_opt_qp: bool = False,
+        compact_ld: bool = False,
     ) -> tuple[int | None, int]:
         if not caps.supports_qp:
             caps.check_qp(fixed)
@@ -201,6 +202,7 @@ class AdaptiveScheduler:
             full=self.policy in (Policy.QP_ONLY, Policy.FULL_ONLY),
             allow_dynamic_ref=allow_dynamic_ref and not unit_intra and self.policy is not Policy.STAGE5_ONLY,
             complexity_scale=state.complexity_scale,
+            compact_ld=compact_ld,
         )
 
     def predict_reference(
@@ -320,6 +322,44 @@ class AdaptiveScheduler:
             return self._beam(views, state, start)
         return self._greedy(views, state, start)
 
+    def _stage_decode_s(self, d: UnitDescriptor, stage: int, state: SendState) -> float:
+        est = self.quality.estimate(d, stage, content=self.policy.content)
+        ms = est.decode_ms if est.decode_ms > 0 else state.observed_decode_ms
+        if state.observed_decode_ms > 0 and est.decode_ms > 0:
+            # Blend offline prior with online measured render time so runtime acceleration
+            # or hardware contention updates scheduling feasibility accurately.
+            base_est = self.quality.estimate(d, max(1, d.reference_stage), content=self.policy.content)
+            ratio = (est.decode_ms / base_est.decode_ms) if base_est.decode_ms > 0 else 1.0
+            scaled_obs = state.observed_decode_ms * max(0.75, min(1.5, ratio))
+            ms = 0.5 * est.decode_ms + 0.5 * scaled_obs
+        return max(0.0, ms) / 1000.0
+
+    def _incremental_gpu_cost_s(
+        self,
+        v: UnitView,
+        cur_stage: int,
+        nxt_stage: int,
+        state: SendState,
+        freeze_lead_s: float,
+    ) -> tuple[float, bool]:
+        """Unified state-aware GPU cost model separating pre-render replacement from re-render."""
+        d = v.descriptor
+        if state.now >= v.deadline - freeze_lead_s:
+            return float("inf"), False
+        already_rendered = (
+            v.decoded_stage > d.reference_stage
+            or (v.decoded_stage > 0 and state.now >= v.deadline - freeze_lead_s)
+        )
+        cur_dec = self._stage_decode_s(d, cur_stage, state)
+        nxt_dec = self._stage_decode_s(d, nxt_stage, state)
+        if already_rendered:
+            # Re-rendering an already displayed/rendered unit pays a full target-stage decode.
+            return nxt_dec, True
+        if cur_stage <= 0:
+            return nxt_dec, False
+        # Upgrading an unrendered queued prefix replaces its planned render in-place.
+        return max(0.0, nxt_dec - cur_dec), False
+
     def _waterfill(self, views: tuple[UnitView, ...], state: SendState, start: float) -> Decision | None:
         """Two-watermark VOD progressive scheduler with single-session awareness.
 
@@ -402,8 +442,8 @@ class AdaptiveScheduler:
         next_base_deadline = next((v.deadline for v in views if self._needs_base(v)), None)
         base_reserve_s = self.safe_buffer_s * 0.5
 
-        # Phase 2: Enhancement water-filling — pick single next-stage increment maximizing dU / dBytes
-        # without triggering redundant re-decodes or exceeding link/GPU decode budgets.
+        # Phase 2: Dual-resource enhancement water-filling — maximize marginal quality per weighted
+        # network + GPU resource cost without triggering redundant re-renders or GPU backlog.
         eff_gp = (
             min(state.goodput, state.harmonic_goodput)
             if state.harmonic_goodput > 0 else state.goodput
@@ -413,7 +453,9 @@ class AdaptiveScheduler:
         undec_prefix_s: dict[int, float] = {}
         running_dec_s = 0.0
         first_undec_due: float | None = None
+        sample_chunk_dur = 4.0 / fps
         for u in views:
+            sample_chunk_dur = max(1e-4, u.descriptor.valid_frames / fps)
             if self._needs_base(u):
                 continue
             needs_render = u.decoded_stage == 0 or (
@@ -423,23 +465,36 @@ class AdaptiveScheduler:
                 if first_undec_due is None:
                     first_undec_due = u.deadline
                 u_stg = max(1, u.descriptor.stage_for_bytes(u.queued_offset))
-                u_est = self.quality.estimate(u.descriptor, u_stg, content=True)
-                u_dec = (u_est.decode_ms if u_est.decode_ms > 0 else state.observed_decode_ms) / 1000.0
-                running_dec_s += u_dec
+                running_dec_s += self._stage_decode_s(u.descriptor, u_stg, state)
             undec_prefix_s[u.descriptor.unit_id] = running_dec_s
+
+        # Dual-resource shadow prices (network pressure lambda_n vs GPU utilization pressure lambda_g).
+        obs_dec_s = (
+            state.observed_decode_ms / 1000.0
+            if state.observed_decode_ms > 0
+            else (running_dec_s / max(1, len(undec_prefix_s)) if undec_prefix_s else 0.10)
+        )
+        gpu_rho = obs_dec_s / max(1e-4, sample_chunk_dur)
+        lambda_n = 1.0 + max(0.0, self.safe_buffer_s / max(0.5, buffered_base_s) - 1.0)
+        lambda_g = (
+            0.15
+            if gpu_rho <= 0.65
+            else 0.15 + 2.5 * ((gpu_rho - 0.65) / 0.35) ** 2
+        )
 
         best_dec: Decision | None = None
         best_key: tuple[float, float, float] = (-1.0, -1.0, 0.0)
         for v in views:
-            already_rendered = (
-                v.decoded_stage > v.descriptor.reference_stage
-                or (v.decoded_stage > 0 and state.now >= v.deadline - freeze_lead_s)
-            )
-            if self._needs_base(v) or already_rendered or state.now >= v.deadline - freeze_lead_s:
+            if self._needs_base(v):
                 continue
             d = v.descriptor
             existing = d.stage_for_bytes(v.queued_offset)
             if existing >= d.full_stage:
+                continue
+            delta_gpu_s, is_rerender = self._incremental_gpu_cost_s(
+                v, existing, existing + 1, state, freeze_lead_s,
+            )
+            if is_rerender or delta_gpu_s == float("inf"):
                 continue
             nxt = self._cost(v, existing + 1, start, state.decoder_available, state)
             delta_wire = data_wire_bytes(d.end_offset(existing + 1) - v.queued_offset)
@@ -454,19 +509,17 @@ class AdaptiveScheduler:
             if target_rate > rate_cap:
                 continue
             cur_est = self.quality.estimate(d, existing, content=True)
-            nxt_est = self.quality.estimate(d, existing + 1, content=True)
-            cur_dec = (cur_est.decode_ms if cur_est.decode_ms > 0 else state.observed_decode_ms) / 1000.0
-            nxt_dec = (nxt_est.decode_ms if nxt_est.decode_ms > 0 else state.observed_decode_ms) / 1000.0
             gpu_start = max(
                 state.now,
                 (first_undec_due - vod_lead_s) if first_undec_due is not None else state.now,
             )
-            cum_gpu_finish = gpu_start + undec_prefix_s.get(d.unit_id, 0.0) + max(0.0, nxt_dec - cur_dec)
+            cum_gpu_finish = gpu_start + undec_prefix_s.get(d.unit_id, 0.0) + delta_gpu_s
             if cum_gpu_finish > v.deadline - guard_s:
                 continue
             gain = max(0.0, nxt.utility - cur_est.utility)
-            delta_bytes = max(1, nxt.stop - nxt.offset)
-            key = (gain / delta_bytes, gain, -v.deadline)
+            net_time_s = delta_wire / max(1.0, eff_gp)
+            weighted_cost = max(1e-9, lambda_n * net_time_s + lambda_g * delta_gpu_s)
+            key = (gain / weighted_cost, gain, -v.deadline)
             if key > best_key:
                 best_key = key
                 best_dec = nxt
@@ -542,7 +595,18 @@ class AdaptiveScheduler:
             + tuple(v for v in views if not self._needs_base(v))
             if self.policy.stage_stepping else views
         )
+        # For non-incremental multi-session progressive codecs (e.g. SF-AdapTok in Live mode),
+        # avoid sending enhancements for units that are already rendered/too close to deadline
+        # so we don't trigger redundant full re-renders on a busy GPU.
+        multi_prog = any(
+            v.descriptor.codec.backend == "sf_adaptok" for v in views
+        )
         for view in ordered:
+            if multi_prog and not self.vod and not self._needs_base(view):
+                d = view.descriptor
+                est_dec_s = self._stage_decode_s(d, max(1, d.stage_for_bytes(view.queued_offset)), state)
+                if view.decoded_stage > d.reference_stage or state.now >= view.deadline - max(0.18, 1.35 * est_dec_s + 0.04):
+                    continue
             options = self._options(view, state, start, state.decoder_available)
             if not options:
                 continue
