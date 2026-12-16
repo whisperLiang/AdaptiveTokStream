@@ -66,6 +66,8 @@ def _summarize_group(rows: list[dict[str, Any]], primary: str) -> dict[str, Any]
             "mean_psnr_db": round(float(np.mean([r["mean_psnr_db"] for r in sub])), 3),
             "ms_ssim_mean": round(float(np.mean([r["ms_ssim"] for r in sub])), 4),
             "lpips_mean": round(float(np.mean([r["lpips"] for r in sub])), 4),
+            "dists_mean": round(float(np.mean([r.get("dists", float("nan")) for r in sub])), 4),
+            "swift_qoe_perceptual_mean": round(float(np.mean([r.get("swift_qoe_perceptual", float("nan")) for r in sub])), 4),
             "fps_mean": round(float(np.mean([r["playback_fps"] for r in sub])), 2),
             "rebuffer_ratio_mean": round(float(np.mean([r.get("rebuffer_ratio", 0.0) for r in sub])), 4),
             "stall_mean_s": round(float(np.mean([r.get("stall_s", 0.0) for r in sub])), 3),
@@ -111,6 +113,7 @@ def _load_live_unified_rows(
     method_prefix: str,
     shared_cal: dict[str, Any],
     sla_ms: float,
+    allowed_videos: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     runs_dir = suite_dir / "runs"
     if not runs_dir.is_dir():
@@ -119,6 +122,8 @@ def _load_live_unified_rows(
     for sj in sorted(runs_dir.rglob("summary.json")):
         doc = json.loads(sj.read_text())
         row = dict(doc["row"])
+        if allowed_videos is not None and row.get("video") not in allowed_videos:
+            continue
         stats = doc["stats"]
         row["live_qoe_native"] = float(row.get("live_qoe", 0.0))
         row["live_qoe"] = float(live_display_qoe(stats, shared_cal, target_sla_ms=sla_ms))
@@ -147,7 +152,7 @@ def main() -> None:
     for panel in ("N1_broadband", "N2_mobile", "N3_stress"):
         rows: list[dict[str, Any]] = []
         rows.extend(_load_csv_rows(args.paper_v2 / f"shvc_grad_{panel}/external_vod_summary.csv"))
-        for tag in ("sf_scale_7k", "pht_hts_protected", "pht_ld_protected"):
+        for tag in ("sf_scale_7k", "sf_opt_l7", "sf_opt_l12", "pht_hts_protected", "pht_ld_protected"):
             rows.extend(_load_csv_rows(
                 args.scale_dir / f"shakendry_{tag}_v3_{panel}/summary.csv", tag, "vod_waterfill",
             ))
@@ -166,7 +171,7 @@ def main() -> None:
             r for r in _load_csv_rows(args.paper_v2 / f"uvg7_external_vod_{full_panel}/external_vod_summary.csv")
             if r["trace"] in allowed_traces
         ]
-        for tag in ("sf_scale_7k", "pht_hts_protected", "pht_ld_protected"):
+        for tag in ("sf_scale_7k", "sf_opt_l12", "pht_hts_protected", "pht_ld_protected"):
             rows.extend(_load_csv_rows(args.scale_dir / f"uvg7_{tag}_v3_{spanel}/summary.csv", tag, "vod_waterfill"))
         rows.extend(_load_csv_rows(args.scale_dir / f"swift_restored_track_a/uvg7_{spanel}.csv"))
         if rows:
@@ -179,6 +184,8 @@ def main() -> None:
     live_rows: list[dict[str, Any]] = []
     for tag, pol in (
         ("sf_scale_7k", "prefix_only"),
+        ("sf_opt_l7", "prefix_only"),
+        ("sf_opt_l12", "prefix_only"),
         ("pht_hts_protected", "deadline_mpc"),
     ):
         live_rows.extend(_load_csv_rows(args.scale_dir / f"live_d500_{tag}/summary.csv", tag, pol))
@@ -190,11 +197,13 @@ def main() -> None:
 
     # 4. Paper Live SLA benchmark (150 / 250 / 500 ms across Beauty + ShakeNDry x 4 probes, unified QoE ruler)
     shared_cal = json.loads((args.scale_dir / "cal_pht_hts_protected/qoe_calibration.json").read_bytes())
+    paper_live_vids = {"Beauty", "ShakeNDry"}
     for sla in (150, 250, 500):
         sla_key = f"d{sla}"
         s_rows: list[dict[str, Any]] = []
         s_rows.extend(_load_live_unified_rows(args.scale_dir / f"live_paper_pht_hts_protected_v3_{sla_key}", "pht_hts_protected", shared_cal, float(sla)))
         s_rows.extend(_load_live_unified_rows(args.scale_dir / f"live_paper_pht_ld_protected_v3_{sla_key}", "pht_ld_protected", shared_cal, float(sla)))
+        s_rows.extend(_load_live_unified_rows(args.scale_dir / f"live_{sla_key}_sf_opt_l12", "sf_opt_l12", shared_cal, float(sla), allowed_videos=paper_live_vids))
         if s_rows:
             grp = _summarize_group(s_rows, "live_qoe")
             doc["paper_live_sla"][sla_key] = grp
