@@ -1,14 +1,17 @@
-"""Full 198-block (594-run) 3-way paired evaluation (A/B/C) for converged PHT_v3_k5_Overlap.
+"""Full 198-block 6-method paired evaluation for converged PHT_v3_k5_Overlap and all baselines.
 
 Evaluates on the canonical 198 blocks (artifacts/rtc_eval_v3_overlap/canonical_198_blocks.json):
   - main24    (24 traces x 3 videos = 72 blocks)
   - holdout24 (24 traces x 3 videos = 72 blocks)
   - exp5      (6 loss profiles x 3 videos x 3 seeds = 54 blocks)
 
-Methods (randomized order within each block):
-  A: Native_Dynamic_QP_Plus  (strong Dense-QP 8..63 + symmetric XOR-FEC baseline)
-  B: PHT_v3_k5_Atomic        (k_ref=5, S5, compact_ld=True, overlap_pre_decode=False)
-  C: PHT_v3_k5_Overlap       (B + P0 single-shot overlapped pre-decode; converged main method)
+Methods:
+  - Native_Dynamic_QP_Plus  (strong Dense-QP 8..63 + symmetric XOR-FEC neural baseline)
+  - PHT_v3_k5_Atomic        (k_ref=5, S5, compact_ld=True, w/o Overlap ablation)
+  - PHT_v3_k5_Overlap       (converged main method: compact_ld + P0 single-shot overlap)
+  - PHT_v3_FullOnly         (8-layer full progressive baseline, w/o truncation/overlap)
+  - H264_WebRTC_GCC         (traditional WebRTC GCC + low-latency x264 baseline)
+  - H264_MAE_Style          (MAE-NSDI-26 style real-time H.264 baseline)
 """
 
 from __future__ import annotations
@@ -45,11 +48,17 @@ METHODS = (
     "Native_Dynamic_QP_Plus",
     "PHT_v3_k5_Atomic",
     "PHT_v3_k5_Overlap",
+    "PHT_v3_FullOnly",
+    "H264_WebRTC_GCC",
+    "H264_MAE_Style",
 )
 PAIRS = (
-    ("B-A (compact_ld k5 vs Native+)", "PHT_v3_k5_Atomic", "Native_Dynamic_QP_Plus"),
-    ("C-B (pure P0 overlap gain)", "PHT_v3_k5_Overlap", "PHT_v3_k5_Atomic"),
-    ("C-A (P0 Overlap vs Native+)", "PHT_v3_k5_Overlap", "Native_Dynamic_QP_Plus"),
+    ("C-A (Overlap vs Native+)", "PHT_v3_k5_Overlap", "Native_Dynamic_QP_Plus"),
+    ("C-B (pure P0 vs k5_Atomic)", "PHT_v3_k5_Overlap", "PHT_v3_k5_Atomic"),
+    ("C-Full (Overlap vs FullOnly)", "PHT_v3_k5_Overlap", "PHT_v3_FullOnly"),
+    ("C-GCC (Overlap vs H264_GCC)", "PHT_v3_k5_Overlap", "H264_WebRTC_GCC"),
+    ("C-MAE (Overlap vs H264_MAE)", "PHT_v3_k5_Overlap", "H264_MAE_Style"),
+    ("B-A (compact_ld vs Native+)", "PHT_v3_k5_Atomic", "Native_Dynamic_QP_Plus"),
 )
 
 
@@ -90,7 +99,7 @@ def build_jobs_for_split(split: str, blocks: list[dict[str, Any]], seed: int) ->
             j["split"] = split
             j["method"] = m
             j["runner"] = spec["runner"]
-            j["codec_key"] = spec["codec_key"]
+            j["codec_key"] = spec.get("codec_key", spec.get("h264_kind"))
             jobs.append(j)
     return jobs
 
@@ -100,8 +109,18 @@ def extract_metrics(folder: Path) -> dict[str, Any]:
     tx = json.loads((folder / "sender/sender.json").read_bytes())
     rx = json.loads((folder / "receiver/receiver.json").read_bytes())
     ut = tx.get("unit_timings", [])
-    enc_p = [(u["t_encode_end"] - u["t_encode_start"]) * 1000.0 for u in ut if u["frame"] > 0]
-    qps = [float(u["qp"]) for u in ut if u["frame"] > 0 and u.get("qp") is not None]
+    enc_p = [
+        (u["t_encode_end"] - u["t_encode_start"]) * 1000.0
+        for u in ut
+        if int(u.get("frame", u.get("fid", 0))) > 0
+        and u.get("t_encode_end") is not None
+        and u.get("t_encode_start") is not None
+    ]
+    qps = [
+        float(u["qp"])
+        for u in ut
+        if int(u.get("frame", u.get("fid", 0))) > 0 and u.get("qp") is not None
+    ]
 
     events = rx.get("events", [])
     pass1_units: set[int] = set()
@@ -137,16 +156,17 @@ def extract_metrics(folder: Path) -> dict[str, Any]:
     # P-frames in playback have frame > 0 and reference_stage > 0; check unit_timings intra heuristic too.
     intra_frames = {0}
     for u in ut:
-        if u["frame"] > 0 and int(u.get("base_bytes", 0)) > 15_000 and int(u.get("opt_bytes", 0)) == 0:
-            intra_frames.add(int(u["frame"]))
+        fid = int(u.get("frame", u.get("fid", 0)))
+        if fid > 0 and int(u.get("base_bytes", 0)) > 15_000 and int(u.get("opt_bytes", 0)) == 0:
+            intra_frames.add(fid)
     pb_p = [
         r for r in pb
-        if int(r["frame"]) not in intra_frames and int(r.get("reference_stage", 0)) > 0
+        if int(r.get("frame", -1)) not in intra_frames and int(r.get("reference_stage", 0)) > 0
     ]
     k1_cnt = sum(1 for r in pb_p if int(r["reference_stage"]) == 1)
     degraded_ontime = sum(
         1 for r in pb
-        if int(r["frame"]) not in intra_frames and not r.get("missed") and 0 < int(r.get("stage", 0)) < 5
+        if int(r.get("frame", -1)) not in intra_frames and not r.get("missed") and 0 < int(r.get("stage", 0)) < 5
     )
     rendered_p = len(pass2_ms) + len(single_ms)
     return {
@@ -155,7 +175,7 @@ def extract_metrics(folder: Path) -> dict[str, Any]:
         "fps": float(s["playback_fps"]),
         "dmr": float(s["deadline_miss_rate"]),
         "sr": float(s["stall_ratio"]),
-        "smooth_db": float(s.get("smoothness_db", 0.0)),
+        "smooth_db": float(s.get("mean_quality_change_db", 0.0)),
         "age95": float(s["l_e2e_age_p95_ms"]) if s.get("l_e2e_age_p95_ms") is not None else None,
         "wire_kb": round(float(tx.get("udp_wire_bytes_sent", 0)) / 1000.0, 1),
         "rtx_pkts": int(tx.get("udp_retrans_packets", 0)),
@@ -284,52 +304,79 @@ def _mean_enc_p_ms(folder: Path) -> float:
     if not tx_path.is_file():
         return 0.0
     tx = json.loads(tx_path.read_bytes())
-    ep = [(u["t_encode_end"] - u["t_encode_start"]) * 1000.0 for u in tx.get("unit_timings", []) if u["frame"] > 0]
+    ep = [
+        (u["t_encode_end"] - u["t_encode_start"]) * 1000.0
+        for u in tx.get("unit_timings", [])
+        if int(u.get("frame", u.get("fid", 0))) > 0
+        and u.get("t_encode_end") is not None
+        and u.get("t_encode_start") is not None
+    ]
     return float(np.mean(ep)) if ep else 0.0
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    parser.add_argument("--splits", nargs="+", default=["main24", "holdout24", "exp5"])
-    parser.add_argument("--max-clean-enc-ms", type=float, default=27.5)
-    args = parser.parse_args()
-
-    out_root: Path = args.out
-    out_root.mkdir(parents=True, exist_ok=True)
-    cohort = json.loads(p2v.COHORT_MANIFEST.read_bytes())["streaming_test"]
-    video_map = {r["name"]: r["path"] for r in cohort if r["name"] in VIDEOS}
-    videos = {k: suite.read_prepared(Path(p)) for k, p in video_map.items()}
-    cal_manifest = json.loads(p2v.FROZEN_CAL_MANIFEST.read_bytes())
-
-    split_blocks: dict[str, list[dict[str, Any]]] = {}
-    all_jobs: list[dict[str, Any]] = []
-    for idx_s, split in enumerate(args.splits):
-        blocks = load_canonical_blocks(split)
-        split_blocks[split] = blocks
-        all_jobs.extend(build_jobs_for_split(split, blocks, seed=20261216 + idx_s))
-
-    todo = [j for j in all_jobs if not (out_root / j["split"] / j["group"] / j["method"] / "summary.json").is_file()]
-    print(f"[v3_overlap full eval] splits={args.splits} total_runs={len(all_jobs)} remaining={len(todo)}", flush=True)
-
+def execute_todo_jobs(
+    todo: list[dict[str, Any]],
+    *,
+    folder_fn,
+    videos: dict[str, Any],
+    cal_manifest: dict[str, Any],
+    max_clean_enc_ms: float = 27.5,
+    prefix: str = "v3ov-",
+) -> None:
+    """Run CPU-only baselines immediately (no GPU wait), then GPU neural jobs with GPU-contention guard."""
+    if not todo:
+        return
+    cpu_todo = [j for j in todo if j["runner"] != "neural"]
+    gpu_todo = [j for j in todo if j["runner"] == "neural"]
     t0 = time.monotonic()
-    if todo:
-        _wait_gpu_clear(set())
-        with ExitStack() as stack:
-            scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="v3ov-", dir="/dev/shm")))
-            common.REF_YUV_CACHE = scratch
-            refs = {k: common.cached_ref_yuv(v, k) for k, v in videos.items()}
+    total = len(todo)
+    done = 0
+
+    with ExitStack() as stack:
+        scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=prefix, dir="/dev/shm")))
+        common.REF_YUV_CACHE = scratch
+        refs = {k: common.cached_ref_yuv(v, k) for k, v in videos.items()}
+        pool = stack.enter_context(concurrent.futures.ThreadPoolExecutor(max_workers=2))
+        pending: list[concurrent.futures.Future] = []
+
+        # Phase 1: CPU-only baselines (H.264 WebRTC GCC / MAE Style) — zero GPU dependency
+        if cpu_todo:
+            print(f"[CPU-phase] running {len(cpu_todo)} H.264 baseline runs (no GPU required)", flush=True)
+            for job in cpu_todo:
+                done += 1
+                folder = folder_fn(job)
+                if done == 1 or done % 24 == 0 or done == len(cpu_todo):
+                    el = time.monotonic() - t0
+                    eta_m = (el / max(1, done)) * (total - done) / 60.0
+                    print(
+                        time.strftime("%H:%M:%S"),
+                        f"[CPU {done:3d}/{total} {el/60:5.1f}m ETA {eta_m:5.1f}m]",
+                        job["split"],
+                        job["group"],
+                        job["method"],
+                        flush=True,
+                    )
+                p2v.run_one_session(folder, job, scratch)
+                pending.append(
+                    pool.submit(p2v.score_session, folder, videos[job["video"]], refs[job["video"]], cal_manifest)
+                )
+                if len(pending) >= 3:
+                    pending.pop(0).result()
+            for fut in pending:
+                fut.result()
+            pending.clear()
+
+        # Phase 2: GPU neural runs with automatic foreign-PID pause + enc_p_ms contention guard
+        if gpu_todo:
+            print(f"[GPU-phase] waiting for idle GPU for {len(gpu_todo)} neural runs...", flush=True)
+            _wait_gpu_clear(set())
             pre_pids = _gpu_compute_pids()
-            p2v.start_neural_workers(stack, scratch, active_codec_keys={j["codec_key"] for j in todo})
+            p2v.start_neural_workers(stack, scratch, active_codec_keys={j["codec_key"] for j in gpu_todo})
             own_pids = _gpu_compute_pids() - pre_pids
             print(f"[GPU-guard] registered own neural worker GPU PIDs: {sorted(own_pids)}", flush=True)
-            pool = stack.enter_context(concurrent.futures.ThreadPoolExecutor(max_workers=2))
-            pending: list[concurrent.futures.Future] = []
-            idx = 0
-            # Group remaining jobs by (split, group) so a contended block can be cleanly retried atomically
             block_groups: list[list[dict[str, Any]]] = []
             by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
-            for job in todo:
+            for job in gpu_todo:
                 key = (job["split"], job["group"])
                 if key not in by_key:
                     by_key[key] = []
@@ -341,19 +388,18 @@ def main() -> int:
                     _wait_gpu_clear(own_pids)
                     enc_readings: list[float] = []
                     for job in grp_jobs:
-                        idx_disp = idx + 1 if attempt == 0 else idx
-                        folder = out_root / job["split"] / job["group"] / job["method"]
+                        idx_disp = done + 1 if attempt == 0 else done
+                        folder = folder_fn(job)
                         if attempt > 0 and folder.exists():
                             shutil.rmtree(folder)
                         if attempt == 0:
-                            idx += 1
-                        if idx_disp == 1 or idx_disp % 24 == 0 or idx_disp == len(todo):
+                            done += 1
+                        if idx_disp == len(cpu_todo) + 1 or idx_disp % 24 == 0 or idx_disp == total:
                             el = time.monotonic() - t0
-                            rate = el / max(1, idx)
-                            eta_m = rate * (len(todo) - idx) / 60.0
+                            eta_m = (el / max(1, done)) * (total - done) / 60.0
                             print(
                                 time.strftime("%H:%M:%S"),
-                                f"[{idx_disp:3d}/{len(todo)} {el/60:5.1f}m ETA {eta_m:5.1f}m]",
+                                f"[GPU {idx_disp:3d}/{total} {el/60:5.1f}m ETA {eta_m:5.1f}m]",
                                 job["split"],
                                 job["group"],
                                 job["method"],
@@ -368,7 +414,7 @@ def main() -> int:
                         )
                         if len(pending) >= 3:
                             pending.pop(0).result()
-                    if max(enc_readings, default=0.0) <= args.max_clean_enc_ms:
+                    if max(enc_readings, default=0.0) <= max_clean_enc_ms:
                         break
                     for fut in pending:
                         fut.result()
@@ -376,12 +422,51 @@ def main() -> int:
                     print(
                         time.strftime("%H:%M:%S"),
                         f"[GPU-guard] RETRY block {grp_jobs[0]['split']}/{grp_jobs[0]['group']}: "
-                        f"enc_p_ms={[round(x, 1) for x in enc_readings]} > {args.max_clean_enc_ms}ms",
+                        f"enc_p_ms={[round(x, 1) for x in enc_readings]} > {max_clean_enc_ms}ms",
                         flush=True,
                     )
                     time.sleep(15.0)
             for fut in pending:
                 fut.result()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--splits", nargs="+", default=["main24", "holdout24", "exp5"])
+    parser.add_argument("--methods", nargs="+", default=None)
+    parser.add_argument("--max-clean-enc-ms", type=float, default=27.5)
+    args = parser.parse_args()
+
+    out_root: Path = args.out
+    out_root.mkdir(parents=True, exist_ok=True)
+    cohort = json.loads(p2v.COHORT_MANIFEST.read_bytes())["streaming_test"]
+    video_map = {r["name"]: r["path"] for r in cohort if r["name"] in VIDEOS}
+    videos = {k: suite.read_prepared(Path(p)) for k, p in video_map.items()}
+    cal_manifest = json.loads(p2v.FROZEN_CAL_MANIFEST.read_bytes())
+
+    split_blocks: dict[str, list[dict[str, Any]]] = {}
+    all_jobs: list[dict[str, Any]] = []
+    allowed_methods = set(args.methods) if args.methods else set(METHODS)
+    for idx_s, split in enumerate(args.splits):
+        blocks = load_canonical_blocks(split)
+        split_blocks[split] = blocks
+        all_jobs.extend(j for j in build_jobs_for_split(split, blocks, seed=20261216 + idx_s) if j["method"] in allowed_methods)
+
+    todo = [j for j in all_jobs if not (out_root / j["split"] / j["group"] / j["method"] / "summary.json").is_file()]
+    print(f"[v3_overlap full eval] splits={args.splits} total_runs={len(all_jobs)} remaining={len(todo)}", flush=True)
+
+    execute_todo_jobs(
+        todo,
+        folder_fn=lambda j: out_root / j["split"] / j["group"] / j["method"],
+        videos=videos,
+        cal_manifest=cal_manifest,
+        max_clean_enc_ms=args.max_clean_enc_ms,
+        prefix="v3ov-",
+    )
+    if args.methods and set(args.methods) != set(METHODS):
+        print("[v3_overlap] partial --methods run complete; skipping full 6-method summary.", flush=True)
+        return 0
 
     # Collect and summarize each split + combined 48-trace real panel
     all_summaries: dict[str, Any] = {}

@@ -8,6 +8,7 @@ artifacts/
 mutants/
 *.egg-info/
 .ruff_cache/
+third_party/grace/
 
 # High-resolution raster exports are reproducible with scripts/plot_unified.py.
 /results/unified/figures/*.tiff

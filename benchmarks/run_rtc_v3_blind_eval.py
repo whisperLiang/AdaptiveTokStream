@@ -11,15 +11,11 @@ Disjointness guarantees (cryptographically verified before execution):
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import json
 import random
-import shutil
 import sys
-import tempfile
 import time
 from collections import defaultdict
-from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +27,6 @@ for p in (str(ROOT), str(ROOT / "src")):
         sys.path.insert(0, p)
 
 from adaptivetokstream.network import BandwidthTrace
-from benchmarks import dynamic_eval_common as common
 from benchmarks import run_level2_kernel_tcp_suite as suite
 from benchmarks import run_rtc_phase2_verify as p2v
 from benchmarks.build_dynamic_network_suite import (
@@ -46,10 +41,8 @@ from benchmarks.build_dynamic_network_suite import (
 from benchmarks.run_rtc_v3_overlap_eval import (
     METHODS,
     PAIRS,
-    _gpu_compute_pids,
-    _mean_enc_p_ms,
-    _wait_gpu_clear,
     boot_ci,
+    execute_todo_jobs,
     extract_metrics,
     summarize_blocks,
 )
@@ -184,6 +177,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--manifest-only", action="store_true")
+    parser.add_argument("--methods", nargs="+", default=None)
     parser.add_argument("--max-clean-enc-ms", type=float, default=27.5)
     args = parser.parse_args()
 
@@ -240,88 +234,34 @@ def main() -> int:
     order = list(blocks)
     rng.shuffle(order)
     all_jobs: list[dict[str, Any]] = []
+    allowed_methods = set(args.methods) if args.methods else set(METHODS)
     for b in order:
         mlist = list(METHODS)
         rng.shuffle(mlist)
         for m in mlist:
+            if m not in allowed_methods:
+                continue
             spec = p2v.METHOD_SPECS[m]
             j = dict(b)
             j["method"] = m
             j["runner"] = spec["runner"]
-            j["codec_key"] = spec["codec_key"]
+            j["codec_key"] = spec.get("codec_key", spec.get("h264_kind"))
             all_jobs.append(j)
 
     todo = [j for j in all_jobs if not (out_root / "runs" / j["group"] / j["method"] / "summary.json").is_file()]
     print(f"[blind24 eval] total_runs={len(all_jobs)} remaining={len(todo)}", flush=True)
 
-    t0 = time.monotonic()
-    if todo:
-        _wait_gpu_clear(set())
-        with ExitStack() as stack:
-            scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="v3bl-", dir="/dev/shm")))
-            common.REF_YUV_CACHE = scratch
-            refs = {k: common.cached_ref_yuv(v, k) for k, v in videos.items()}
-            pre_pids = _gpu_compute_pids()
-            p2v.start_neural_workers(stack, scratch, active_codec_keys={j["codec_key"] for j in todo})
-            own_pids = _gpu_compute_pids() - pre_pids
-            print(f"[GPU-guard] registered own neural worker GPU PIDs: {sorted(own_pids)}", flush=True)
-            pool = stack.enter_context(concurrent.futures.ThreadPoolExecutor(max_workers=2))
-            pending: list[concurrent.futures.Future] = []
-            idx = 0
-            block_groups: list[list[dict[str, Any]]] = []
-            by_key: dict[str, list[dict[str, Any]]] = {}
-            for job in todo:
-                key = job["group"]
-                if key not in by_key:
-                    by_key[key] = []
-                    block_groups.append(by_key[key])
-                by_key[key].append(job)
-
-            for grp_jobs in block_groups:
-                for attempt in range(4):
-                    _wait_gpu_clear(own_pids)
-                    enc_readings: list[float] = []
-                    for job in grp_jobs:
-                        idx_disp = idx + 1 if attempt == 0 else idx
-                        folder = out_root / "runs" / job["group"] / job["method"]
-                        if attempt > 0 and folder.exists():
-                            shutil.rmtree(folder)
-                        if attempt == 0:
-                            idx += 1
-                        if idx_disp == 1 or idx_disp % 24 == 0 or idx_disp == len(todo):
-                            el = time.monotonic() - t0
-                            rate = el / max(1, idx)
-                            eta_m = rate * (len(todo) - idx) / 60.0
-                            print(
-                                time.strftime("%H:%M:%S"),
-                                f"[{idx_disp:3d}/{len(todo)} {el/60:5.1f}m ETA {eta_m:5.1f}m]",
-                                job["group"],
-                                job["method"],
-                                flush=True,
-                            )
-                        p2v.run_one_session(folder, job, scratch)
-                        enc_readings.append(_mean_enc_p_ms(folder))
-                        pending.append(
-                            pool.submit(
-                                p2v.score_session, folder, videos[job["video"]], refs[job["video"]], cal_manifest
-                            )
-                        )
-                        if len(pending) >= 3:
-                            pending.pop(0).result()
-                    if max(enc_readings, default=0.0) <= args.max_clean_enc_ms:
-                        break
-                    for fut in pending:
-                        fut.result()
-                    pending.clear()
-                    print(
-                        time.strftime("%H:%M:%S"),
-                        f"[GPU-guard] RETRY blind block {grp_jobs[0]['group']}: "
-                        f"enc_p_ms={[round(x, 1) for x in enc_readings]} > {args.max_clean_enc_ms}ms",
-                        flush=True,
-                    )
-                    time.sleep(15.0)
-            for fut in pending:
-                fut.result()
+    execute_todo_jobs(
+        todo,
+        folder_fn=lambda j: out_root / "runs" / j["group"] / j["method"],
+        videos=videos,
+        cal_manifest=cal_manifest,
+        max_clean_enc_ms=args.max_clean_enc_ms,
+        prefix="v3bl-",
+    )
+    if args.methods and set(args.methods) != set(METHODS):
+        print("[blind24] partial --methods run complete; skipping full 6-method summary.", flush=True)
+        return 0
 
     # Collect & summarize full blind24 results
     recs: list[dict[str, Any]] = []
