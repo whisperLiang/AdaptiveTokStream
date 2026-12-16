@@ -123,8 +123,6 @@ class StreamSender:
         self._kernel_last_retrans: int = 0
         self._kernel_last_retrans_at: float = -1e9
         self._kernel_last_queue_cong_at: float = -1e9
-        self._adaptive_k1_until: float = -1e9
-        self._last_intra_frame: int = -1000
         self._last_encoded_qp: int | None = None
         self._last_inter_bytes: float | None = None
         self.complexity_scale: float = 1.0
@@ -576,90 +574,25 @@ class StreamSender:
         )
         prediction = None
         full_ref = self.hello.capabilities.reference_stage
-        if intra:
-            self._last_intra_frame = first
-        if (
-            self.config.streaming.adaptive_kref
-            and self.config.streaming.qp is None
-            and not intra
-            and allow_dynamic_ref
-            and full_ref > 1
-        ):
-            loss_ewma = float(self.last_tcp.get("loss_ewma", 0.0))
-            rtt_ms = float(self.last_tcp.get("rtt_ms", self.live_rtt_ms or self.config.network.rtt_ms))
-            min_rtt_ms = float(self.last_tcp.get("min_rtt_ms", rtt_ms))
-            rttvar_ms = float(self.last_tcp.get("rttvar_ms", 0.0))
-            idle_rttvar = float(self.last_tcp.get("idle_rttvar_ms", rttvar_ms))
-            jitter_allow = min(rttvar_ms, max(8.0, 1.8 * idle_rttvar))
-            q_ms = max(0.0, rtt_ms - (min_rtt_ms + 1.8 * jitter_allow))
-            delay_s = max(0.05, self.hello.delay_ms / 1000.0)
-
-            # 1. Causal drain-slack margin m_t & real bottleneck queueing above idle link jitter.
-            # Suppress only the self-induced slack_tight false alarm during the 6-frame post-Intra
-            # encode-stall catch-up window (real queue_cliff and loss_risk remain active).
-            drain_s = state.unconfirmed_bytes / max(1e4, state.goodput)
-            drain_slack_s = allocation.slack_s - drain_s
-            in_intra_recovery = 0 < (first - self._last_intra_frame) <= 6
-            slack_tight = (not in_intra_recovery) and (drain_slack_s < min(0.045, 0.32 * delay_s))
-            queue_cliff = q_ms > max(16.0, 2.5 * max(idle_rttvar, 4.0))
-
-            # 2. Severe burst-loss reference-survival risk (G_survival > C_ref):
-            # Moderate random loss (e.g. 3-5%) is already recovered in 0-RTT by symmetric XOR-FEC on k_ref=5;
-            # only pay the ~3 VMAF k_ref=1 tax when multi-packet frames face FEC-defeating bursts
-            # (active NACK retransmissions combined with heavy loss >= 10% or eroding deadline slack).
-            recent_rtx = self._kernel_last_retrans > 0 and (now - self._kernel_last_retrans_at) <= 0.20
-            est_frame_b = min(allocation.sustained_budget_bytes, max(allocation.budget_bytes, 0.0))
-            if self._last_inter_bytes is not None:
-                est_frame_b = min(est_frame_b, self._last_inter_bytes)
-            multi_pkt_frame = est_frame_b > 2.5 * 1140.0
-            loss_risk = multi_pkt_frame and recent_rtx and (
-                loss_ewma >= 0.10
-                or drain_slack_s < min(0.075, 0.50 * delay_s)
+        plan = self.scheduler.choose_encoding_plan(
+            self.hello.capabilities, self.config.streaming.qp, intra=intra, count=count,
+            state=state, deadline=deadline, duration=duration, allow_dynamic_ref=allow_dynamic_ref,
+            allocation=allocation,
+            progressive_opt_qp=(
+                self.config.streaming.cancel_post_encode_opt
+                and self.hello.capabilities.reference_stage == 1
+            ),
+            compact_ld=self.config.streaming.compact_ld,
+        )
+        qp, original_ref = plan
+        if (self.config.streaming.joint_reference and not intra and allow_dynamic_ref
+                and qp is not None and 0 < original_ref < full_ref):
+            prediction = self.scheduler.predict_reference(
+                qp, original_ref, full_ref, state, deadline=deadline,
+                encode_s=self._inter_encode_s, compact=self.config.streaming.compact_ld,
             )
-
-            stress_now = slack_tight or queue_cliff or loss_risk
-            if stress_now:
-                self._adaptive_k1_until = max(self._adaptive_k1_until, now + 0.18)
-            volatile_or_stressed = stress_now or now < self._adaptive_k1_until
-            severely_congested = (
-                self.kernel_congestion_alpha >= 0.65
-                or loss_ewma >= 0.04
-                or allocation.budget_bytes <= 0.0
-            )
-            plan = self.scheduler.prior.choose_adaptive_kref_plan(
-                count=count,
-                budget_bytes=allocation.budget_bytes,
-                sustained_budget_bytes=allocation.sustained_budget_bytes,
-                optimistic_budget_bytes=max(0.0, duration * state.goodput),
-                candidates=self.hello.capabilities.qp_candidates,
-                full_reference_stage=full_ref,
-                max_stage=self.config.streaming.max_useful_stage,
-                complexity_scale=state.complexity_scale,
-                volatile_or_stressed=volatile_or_stressed,
-                severely_congested=severely_congested,
-                compact_ld=self.config.streaming.compact_ld,
-            )
-            qp, original_ref = plan
-        else:
-            plan = self.scheduler.choose_encoding_plan(
-                self.hello.capabilities, self.config.streaming.qp, intra=intra, count=count,
-                state=state, deadline=deadline, duration=duration, allow_dynamic_ref=allow_dynamic_ref,
-                allocation=allocation,
-                progressive_opt_qp=(
-                    self.config.streaming.cancel_post_encode_opt
-                    and self.hello.capabilities.reference_stage == 1
-                ),
-                compact_ld=self.config.streaming.compact_ld,
-            )
-            qp, original_ref = plan
-            if (self.config.streaming.joint_reference and not intra and allow_dynamic_ref
-                    and qp is not None and 0 < original_ref < full_ref):
-                prediction = self.scheduler.predict_reference(
-                    qp, original_ref, full_ref, state, deadline=deadline,
-                    encode_s=self._inter_encode_s, compact=self.config.streaming.compact_ld,
-                )
-                if prediction is not None:
-                    plan = qp, prediction.reference
+            if prediction is not None:
+                plan = qp, prediction.reference
         if (
             not intra
             and self.config.streaming.qp is None

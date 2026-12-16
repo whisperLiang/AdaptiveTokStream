@@ -28,9 +28,9 @@ def _suite_names(suite: str) -> dict[str, str]:
             "k1_s8": "pht_ld_v3_kref1_s8",
             "k5_s5": "pht_ld_v3_kref5_s5",
             "k5_s8": "pht_ld_v3_kref5_s8",
-            "ats_m": "ATS_PHT_v3_Adaptive",
+            "ats_m": "PHT_v3_k5_Overlap",
             "full_m": "PHT_v3_FullOnly",
-            "prog_m": "PHT_v3_Progressive",
+            "prog_m": "PHT_v3_k5_Atomic",
             "locked_sc": "cliff_10to2_150ms_p1",
             "locked_sc2": "cliff_5to0p8_150ms_p1",
         }

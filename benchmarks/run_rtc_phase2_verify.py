@@ -141,24 +141,13 @@ METHOD_SPECS = {
         "cancel_post_encode_opt": True,
         "qp": None,
     },
-    "ATS_PHT_v2_Adaptive": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v2_kref5",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "adaptive_kref": True,
-        "max_useful_stage": 5,
-        "compact_ld": False,
-        "selective_prefix_split": True,
-        "cancel_post_encode_opt": True,
-        "qp": None,
-    },
     "PHT_v3_FullOnly": {
         "runner": "neural",
         "codec_key": "pht_ld_v3_kref5",
         "policy": "full_only",
         "joint_reference": False,
-        "compact_ld": False,
+        "compact_ld": True,
+        "overlap_pre_decode": False,
         "selective_prefix_split": False,
         "cancel_post_encode_opt": False,
         "qp": None,
@@ -168,48 +157,21 @@ METHOD_SPECS = {
         "codec_key": "pht_ld_v3_kref5",
         "policy": "stage5_only",
         "joint_reference": False,
-        "compact_ld": False,
+        "compact_ld": True,
+        "overlap_pre_decode": False,
         "selective_prefix_split": False,
         "cancel_post_encode_opt": False,
         "qp": None,
     },
-    "PHT_v3_AdaptiveRef_Atomic": {
+    "PHT_v3_k5_Overlap": {
         "runner": "neural",
         "codec_key": "pht_ld_v3_kref5",
-        "policy": "deadline_mpc",
+        "policy": "stage5_only",
         "joint_reference": False,
-        "adaptive_kref": True,
-        "max_useful_stage": 5,
-        "compact_ld": False,
+        "compact_ld": True,
+        "overlap_pre_decode": True,
         "selective_prefix_split": False,
         "cancel_post_encode_opt": False,
-        "qp": None,
-    },
-    "PHT_v3_AdaptiveRef_UEP": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v3_kref5",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "adaptive_kref": True,
-        "max_useful_stage": 5,
-        "compact_ld": False,
-        "selective_prefix_split": True,
-        "cancel_post_encode_opt": False,
-        "qp": None,
-    },
-    "PHT_v3_Progressive": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v3_kref5",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "adaptive_kref": True,
-        "max_useful_stage": 5,
-        "compact_ld": False,
-        "selective_prefix_split": True,
-        "cancel_post_encode_opt": True,
-        "defer_periodic_intra": False,
-        "live_catch_up": False,
-        "immediate_retire": False,
         "qp": None,
     },
     "ATS_PHT_v3_kref1": {
@@ -217,18 +179,6 @@ METHOD_SPECS = {
         "codec_key": "pht_ld_v3_kref1",
         "policy": "deadline_mpc",
         "joint_reference": False,
-        "max_useful_stage": 5,
-        "compact_ld": False,
-        "selective_prefix_split": True,
-        "cancel_post_encode_opt": True,
-        "qp": None,
-    },
-    "ATS_PHT_v3_Adaptive": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v3_kref5",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "adaptive_kref": True,
         "max_useful_stage": 5,
         "compact_ld": False,
         "selective_prefix_split": True,
@@ -343,7 +293,7 @@ LOCKED_QP_SCENARIOS = {
     "cliff_5to0p8_150ms_p1",
 }
 CORE_NEURAL_METHODS = ("Native_Dynamic_QP_Plus", "PHT_v2_FullOnly", "ATS_PHT_v2_kref1")
-CORE_NEURAL_METHODS_V3 = ("Native_Dynamic_QP_Plus", "PHT_v3_FullOnly", "ATS_PHT_v3_Adaptive", "ATS_PHT_v3_kref1")
+CORE_NEURAL_METHODS_V3 = ("Native_Dynamic_QP_Plus", "PHT_v3_k5_Atomic", "PHT_v3_k5_Overlap")
 EXP2_V3_METHODS = (*CORE_NEURAL_METHODS_V3, "H264_WebRTC_GCC", "H264_MAE_Style")
 LOCKED_QP_METHODS_V3 = ("LockedQP48_FullOnly_v3", "LockedQP48_ATS_v3_kref1")
 
@@ -556,7 +506,7 @@ def build_config(job: dict[str, Any]):
             selective_prefix_split=spec["selective_prefix_split"],
             defer_periodic_intra=bool(job.get("defer_periodic_intra", spec.get("defer_periodic_intra", True))),
             cancel_post_encode_opt=cancel_opt,
-            adaptive_kref=bool(spec.get("adaptive_kref", False)),
+            overlap_pre_decode=bool(spec.get("overlap_pre_decode", False)),
             max_useful_stage=spec.get("max_useful_stage"),
             live_catch_up=bool(job.get("live_catch_up", spec.get("live_catch_up", True))),
             immediate_retire=bool(job.get("immediate_retire", spec.get("immediate_retire", True))),
@@ -656,7 +606,7 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
         "native_ld": "Native_Dynamic_QP_Plus",
         "pht_ld_v2_kref5": "ATS_PHT_v2_kref5",
         "pht_ld_v2_kref1": "ATS_PHT_v2_kref1",
-        "pht_ld_v3_kref5": "ATS_PHT_v3_Adaptive",
+        "pht_ld_v3_kref5": "PHT_v3_k5_Overlap",
         "pht_ld_v3_kref1": "ATS_PHT_v3_kref1",
         "pht_ld_r1_kref1": "ATS_PHT_r1_kref1",
     }[codec_key]
@@ -923,9 +873,8 @@ def plot_cliff_5panel(
     video = "ReadySteadyGo"
     compare = [
         ("Native_Dynamic_QP_Plus", "#555555", "--"),
-        ("PHT_v3_FullOnly", "#1f77b4", "-."),
-        ("ATS_PHT_v3_Adaptive", "#2ca02c", "-"),
-        ("ATS_PHT_v3_kref1", "#ff7f0e", "-."),
+        ("PHT_v3_k5_Atomic", "#1f77b4", "-."),
+        ("PHT_v3_k5_Overlap", "#2ca02c", "-"),
         ("PHT_v2_FullOnly", "#1f77b4", "-."),
         ("ATS_PHT_v2_kref5", "#ff7f0e", "-."),
         ("ATS_PHT_v2_kref1", "#2ca02c", "-"),
@@ -1064,7 +1013,7 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
     deltas: dict[str, dict[str, Any]] = {}
     full_name = "PHT_v3_FullOnly" if profile == "exp2_v3" else "PHT_v2_FullOnly"
     cands = (
-        ("ATS_PHT_v3_Adaptive", "ATS_PHT_v3_kref1")
+        ("PHT_v3_k5_Overlap", "PHT_v3_k5_Atomic")
         if profile == "exp2_v3"
         else ("ATS_PHT_v2_kref1", "ATS_PHT_r1_kref1", "ATS_PHT_v2_kref5")
     )

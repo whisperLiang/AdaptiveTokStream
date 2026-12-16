@@ -101,7 +101,8 @@ class Playback:
                  partial_prefix_lead_s: float | None = None,
                  atomic_policy: str | None = None,
                  locked_stages: dict[int, int] | None = None,
-                 max_useful_stage: int | None = None):
+                 max_useful_stage: int | None = None,
+                 overlap_pre_decode: bool = False):
         self.hello = hello
         self.receiver = receiver
         self.sink = sink
@@ -110,7 +111,11 @@ class Playback:
         self.atomic_policy = atomic_policy
         self.locked_stages = locked_stages
         self.max_useful_stage = max_useful_stage
+        self.overlap_pre_decode = overlap_pre_decode
         self.decode_finish: dict[int, float] = {}
+        self._overlap_pass1_finish: dict[int, float] = {}
+        self._ref_ready_at: dict[int, float] = {}
+        self._effective_render_ms: deque[float] = deque(maxlen=32)
         self.next_frame = 0
         self.stall: float | None = None
         self.stall_seconds = 0.0
@@ -132,6 +137,24 @@ class Playback:
 
     def render_decode_ms(self, stage: int | None = None, *, p95: bool = False) -> float:
         return self.service_tracker.render_ms(stage, p95=p95)
+
+    def effective_render_decode_ms(self) -> float:
+        if not self._effective_render_ms:
+            return self.render_decode_ms()
+        ordered = sorted(self._effective_render_ms)
+        return ordered[len(ordered) // 2]
+
+    def _can_overlap_pre_decode(self, state: UnitState) -> bool:
+        d = state.descriptor
+        return (
+            self.overlap_pre_decode
+            and self.hello.mode == "live"
+            and self.receiver.capabilities.incremental_entropy_decode
+            and self.atomic_policy not in ("qp_only", "full_only", "atomic_stage")
+            and not d.is_intra
+            and d.reference_stage > 1
+            and state.decoded_stage == 0
+        )
 
     def _is_multi_session_progressive(self) -> bool:
         caps = self.receiver.capabilities
@@ -193,6 +216,15 @@ class Playback:
                 continue
             if self.lazy_render_lead_s is None and (
                 state.descriptor.reference_stage <= 0 or target >= state.descriptor.reference_stage
+            ):
+                continue
+            if (
+                self.overlap_pre_decode
+                and self.hello.mode == "live"
+                and self.receiver.capabilities.incremental_entropy_decode
+                and not state.descriptor.is_intra
+                and state.descriptor.reference_stage > 1
+                and target < state.descriptor.reference_stage
             ):
                 continue
             if (
@@ -263,6 +295,9 @@ class Playback:
             before = unit.descriptor.stage_for_bytes(previous)
             if arrived.received_stage > before:
                 unit.prefix_ready_at = now
+                ref_s = unit.descriptor.reference_stage
+                if ref_s > 0 and before < ref_s <= arrived.received_stage:
+                    self._ref_ready_at[packet.unit_id] = now
             self.container_bytes += (
                 unit.descriptor.container_bytes(arrived.received_stage)
                 - unit.descriptor.container_bytes(before)
@@ -284,6 +319,8 @@ class Playback:
         return records
 
     def _min_decodable_stage(self, state: UnitState) -> int:
+        if self._can_overlap_pre_decode(state):
+            return 1
         if state.display_frozen and state.descriptor.reference_stage > 0 and not state.reference_committed:
             return state.descriptor.reference_stage
         if self.atomic_policy in ("qp_only", "full_only"):
@@ -399,6 +436,19 @@ class Playback:
     def _should_render(self, state: UnitState, target: int, now: float) -> bool | None:
         if state.display_frozen:
             return False if target > state.decoded_stage else None
+        d = state.descriptor
+        if (
+            self.overlap_pre_decode
+            and self.hello.mode == "live"
+            and self.receiver.capabilities.incremental_entropy_decode
+            and not d.is_intra
+            and d.reference_stage > 1
+            and 0 < target < d.reference_stage
+        ):
+            # Single-shot overlapped pre-decode: run hyper + context + S1..target once with
+            # render=False while remaining mandatory stages are still on the wire, then wait
+            # cleanly for reference_stage with zero intermediate micro-pass churning.
+            return False if state.decoded_stage == 0 else None
         if self.lazy_render_lead_s is None:
             if (
                 self.partial_prefix_lead_s is not None
@@ -425,6 +475,16 @@ class Playback:
         self.receiver.finish_decode(job, result)
         self.service_tracker.record(result.stage, render=job.render, elapsed_ms=result.cost.elapsed_ms)
         self.decode_finish[result.unit_id] = now
+        if not job.descriptor.is_intra:
+            if not job.render and not result.reference_committed and job.descriptor.reference_stage > 1:
+                self._overlap_pass1_finish[result.unit_id] = now
+            elif job.render:
+                pass1_done = self._overlap_pass1_finish.pop(result.unit_id, None)
+                ref_ready = self._ref_ready_at.get(result.unit_id, unit.prefix_ready_at)
+                wait_after_ref_ms = (
+                    max(0.0, pass1_done - ref_ready) * 1000.0 if pass1_done is not None else 0.0
+                )
+                self._effective_render_ms.append(wait_after_ref_ms + result.cost.elapsed_ms)
         self._ack(unit)
         if unit.reference_committed and not before:
             self.urgent_ack = True
@@ -434,7 +494,7 @@ class Playback:
                 self.used_playback_bytes_by_unit[uid] = ref_end
             self.log("REFERENCE_COMMITTED", now, unit=result.unit_id,
                      stage=unit.descriptor.reference_stage, version=unit.descriptor.reference_version)
-        self.log("DECODE_DONE", now, unit=result.unit_id, stage=result.stage,
+        self.log("DECODE_DONE", now, unit=result.unit_id, stage=result.stage, render=job.render,
                  decode_ms=result.cost.elapsed_ms, entropy_ms=result.cost.entropy_ms,
                  reconstruction_ms=result.cost.reconstruction_ms, stitching_ms=result.cost.stitching_ms,
                  ipc_ms=result.cost.ipc_ms, ipc_bytes=result.cost.ipc_bytes,
@@ -543,6 +603,8 @@ class Playback:
                     or rx.max_bytes - rx.reserved < state.descriptor.full_size):
                 self.urgent_credit = True
             self._ack(state)
+            self._overlap_pass1_finish.pop(unit_id, None)
+            self._ref_ready_at.pop(unit_id, None)
             rx.retire(unit_id)
 
     def _releasable(self, state: UnitState, now: float) -> bool:

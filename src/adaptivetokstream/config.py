@@ -67,7 +67,7 @@ class StreamingConfig:
     selective_prefix_split: bool = False
     defer_periodic_intra: bool = False
     cancel_post_encode_opt: bool = False
-    adaptive_kref: bool = False
+    overlap_pre_decode: bool = False
     max_useful_stage: int | None = None
 
     def __post_init__(self) -> None:
@@ -86,7 +86,7 @@ class StreamingConfig:
                 or type(self.selective_prefix_split) is not bool
                 or type(self.defer_periodic_intra) is not bool
                 or type(self.cancel_post_encode_opt) is not bool
-                or type(self.adaptive_kref) is not bool):
+                or type(self.overlap_pre_decode) is not bool):
             raise TypeError("LD optimization switches must be booleans")
         if self.max_useful_stage is not None and (
             type(self.max_useful_stage) is not int or not 1 <= self.max_useful_stage <= 32
@@ -142,12 +142,16 @@ class Config:
                 raise ValueError("LD optimizations require live PHT-LD L8 with reference stage 1 or 5")
             if self.streaming.policy != "deadline_mpc":
                 raise ValueError("LD optimizations require deadline_mpc")
-        if self.streaming.adaptive_kref and (
-            self.streaming.mode != "live" or self.codec.backend != "pht_ld"
-            or caps.layers != 8 or caps.reference_stage != 5
-            or self.streaming.policy != "deadline_mpc"
+        if self.streaming.overlap_pre_decode and (
+            self.streaming.mode != "live"
+            or not caps.incremental_entropy_decode
+            or caps.reference_stage <= 1
+            or self.streaming.policy not in ("stage5_only", "deadline_mpc")
         ):
-            raise ValueError("adaptive_kref requires live PHT-LD L8 with reference_stage=5 and deadline_mpc")
+            raise ValueError(
+                "overlap_pre_decode requires live incremental-entropy backend with reference_stage > 1 "
+                "and stage5_only or deadline_mpc"
+            )
         if self.streaming.max_useful_stage is not None and not 1 <= self.streaming.max_useful_stage <= caps.layers:
             raise ValueError("max_useful_stage must be in [1, layers]")
         if self.streaming.policy == "stage5_only" and (

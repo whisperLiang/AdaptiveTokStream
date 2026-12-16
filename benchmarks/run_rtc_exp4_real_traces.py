@@ -50,12 +50,12 @@ def _suite_methods(suite_name: str) -> tuple[tuple[str, ...], tuple[str, ...], t
             "Native_Dynamic_QP",
             "Native_Dynamic_QP_Plus",
             "PHT_v3_FullOnly",
-            "PHT_v3_Progressive",
-            "ATS_PHT_v3_Adaptive",
+            "PHT_v3_k5_Atomic",
+            "PHT_v3_k5_Overlap",
         )
         main24 = (*core5, "H264_WebRTC_GCC", "H264_MAE_Style")
-        pareto = ("Native_Dynamic_QP_Plus", "PHT_v3_FullOnly", "ATS_PHT_v3_Adaptive", "H264_MAE_Style")
-        return core5, main24, pareto, "ATS_PHT_v3_Adaptive", "PHT_v3_FullOnly", "PHT_v3_Progressive"
+        pareto = ("Native_Dynamic_QP_Plus", "PHT_v3_k5_Atomic", "PHT_v3_k5_Overlap", "H264_MAE_Style")
+        return core5, main24, pareto, "PHT_v3_k5_Overlap", "PHT_v3_FullOnly", "PHT_v3_k5_Atomic"
     return CORE5_METHODS, MAIN24_METHODS, PARETO_METHODS, "ATS_PHT_v2_kref1", "PHT_v2_FullOnly", "PHT_v2_Progressive"
 
 SELECTED_WIFI_TRACES = (

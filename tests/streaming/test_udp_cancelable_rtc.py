@@ -785,126 +785,6 @@ def test_udp_receiver_reannounces_status_post_playback_after_last_status_interva
         sock_peer.close()
 
 
-def test_adaptive_kref_selects_kref5_calm_and_kref1_volatile_with_optimistic_qp() -> None:
-    rows = []
-    specs = {
-        (16, 1): [(1, 1825.0, 40.6), (5, 2458.0, 45.6), (8, 2497.0, 45.5)],
-        (32, 1): [(1, 4602.0, 55.7), (5, 7102.0, 68.0), (8, 7224.0, 68.0)],
-        (48, 1): [(1, 10607.0, 64.9), (5, 19353.0, 89.3), (8, 20373.0, 89.7)],
-        (63, 1): [(1, 19885.0, 66.5), (5, 43216.0, 98.9), (8, 48360.0, 99.3)],
-        (16, 5): [(1, 1759.0, 43.2), (5, 2374.0, 47.9), (8, 2414.0, 47.8)],
-        (32, 5): [(1, 4470.0, 58.4), (5, 6976.0, 71.1), (8, 7110.0, 71.0)],
-        (48, 5): [(1, 10425.0, 67.0), (5, 19593.0, 91.7), (8, 20836.0, 92.3)],
-        (63, 5): [(1, 19412.0, 68.6), (5, 43492.0, 99.3), (8, 49721.0, 99.7)],
-    }
-    for (qp, kr), stgs in specs.items():
-        for stg, wb, vmaf in stgs:
-            rows.append({
-                "intra": False, "qp": qp, "reference_stage": kr, "stage": stg,
-                "wire_bytes_per_frame": wb, "vmaf": vmaf, "decode_ms": 12.0,
-            })
-    prior = StagePriorEstimator(rows=rows, ref_tier_rows=rows)
-
-    # 1. Calm network -> selects k_ref=5 with QP=48 (matches Native budget rule)
-    assert prior.choose_adaptive_kref_plan(
-        count=1, budget_bytes=22_000.0, sustained_budget_bytes=22_000.0,
-        optimistic_budget_bytes=22_000.0, candidates=(16, 32, 48, 63),
-        full_reference_stage=5, max_stage=5, complexity_scale=1.0,
-        volatile_or_stressed=False, severely_congested=False,
-    ) == (48, 5)
-
-    # 2. Volatile/stressed network -> switches to k_ref=1 and avoids QP=48 overshoot
-    # (eff_budget=10KB -> s5=19.3KB exceeds 1.05*eff_budget, whereas QP=32 has s5=7.1KB <= 10.5KB)
-    assert prior.choose_adaptive_kref_plan(
-        count=1, budget_bytes=12_000.0, sustained_budget_bytes=10_000.0,
-        optimistic_budget_bytes=18_500.0, candidates=(16, 32, 48, 63),
-        full_reference_stage=5, max_stage=5, complexity_scale=1.0,
-        volatile_or_stressed=True, severely_congested=False,
-    ) == (32, 1)
-
-    # 3. Severely congested network -> strict survival cap (s5 <= 1.05 * 6000) selects QP=16, k_ref=1
-    assert prior.choose_adaptive_kref_plan(
-        count=1, budget_bytes=6_000.0, sustained_budget_bytes=6_000.0,
-        optimistic_budget_bytes=18_500.0, candidates=(16, 32, 48, 63),
-        full_reference_stage=5, max_stage=5, complexity_scale=1.0,
-        volatile_or_stressed=True, severely_congested=True,
-    ) == (16, 1)
-
-    # 4. Transient zero instant budget on a calm link keeps k_ref=5 if sustained >= min_k5_cost;
-    # ultra-low sustained (< 2374B) falls back to k_ref=1
-    assert prior.choose_adaptive_kref_plan(
-        count=1, budget_bytes=0.0, sustained_budget_bytes=5_000.0,
-        optimistic_budget_bytes=5_000.0, candidates=(16, 32, 48, 63),
-        full_reference_stage=5, max_stage=5, complexity_scale=1.0,
-        volatile_or_stressed=False, severely_congested=False,
-    ) == (16, 5)
-    assert prior.choose_adaptive_kref_plan(
-        count=1, budget_bytes=0.0, sustained_budget_bytes=2_000.0,
-        optimistic_budget_bytes=2_000.0, candidates=(16, 32, 48, 63),
-        full_reference_stage=5, max_stage=5, complexity_scale=1.0,
-        volatile_or_stressed=False, severely_congested=False,
-    ) == (16, 1)
-
-    # 5. StreamSender calm link with local w_b alpha=0.85 + netem jitter stays k_ref=5;
-    # genuine network queue spike (rtt=56, q_ms=29.7 > 20) latches k_ref=1 for 0.40s causal holdover
-    from fractions import Fraction
-
-    from adaptivetokstream.backends.contracts import FrameBatch
-    from adaptivetokstream.streaming import Pending
-
-    caps = CodecCapabilities(1, 8, 5, (16, 32, 48, 63), incremental_entropy_decode=True, max_active_decode_sessions=1)
-    ident = CodecIdentity("pht_ld", "drec", "a" * 40, ("b" * 64,), "fake-adapt")
-    pts = tuple(i * 33_333 for i in range(40))
-    hello = Hello(1, ident, caps, 16, 16, Fraction(30), pts, "live", 150)
-    cfg = Config(
-        BackendConfig("pht_ld", variant="drec", layers=8, reference_stage=5),
-        NetworkConfig(bandwidth_mbps=5.28, initial_estimate_mbps=5.28, rtt_ms=30.0, transport="udp", pacing="kernel"),
-        StreamingConfig(mode="live", policy="deadline_mpc", delay_ms=150, adaptive_kref=True, max_useful_stage=5),
-    )
-    sender = StreamSender(hello, cfg, AdaptiveScheduler(Policy.MPC, prior, prior, vod=False, max_useful_stage=5))
-    u0 = _FakeKRef1Backend().create_encoder().encode(
-        FrameBatch(np.zeros((1, 3, 16, 16), dtype=np.uint8), (0,), (0,)), qp=32, force_intra=True
-    )
-    sender.pending[0] = Pending(unit=u0, queued_offset=4000, sent_offset=4000, acked_offset=0)
-    sender.kernel_delivery_bps = 660_000.0
-    sender.kernel_min_rtt_ms = 26.3
-    sender.observe_kernel_telemetry(
-        {
-            "rtt_ms": 36.0, "min_rtt_ms": 26.3, "rttvar_ms": 2.0, "loss_ewma": 0.0,
-            "bytes_acked": 50_000, "delivery_rate_mbps": 5.28,
-        },
-        now=0.100,
-    )
-    sender.kernel_congestion_alpha = 0.85
-    assert sender.choose_encoding_plan(1, 1, intra=False, now=0.100, available=0.100, allow_dynamic_ref=True) == (32, 5)
-    # Genuine queuing delay (rtt=56 vs min=26.3, idle_rttvar=2.0 -> q_ms=15.3; rtt=62 -> q_ms=21.3 > 16ms)
-    # latches k_ref=1 for 0.18s fast-recovery causal holdover!
-    sender.last_tcp = {"rtt_ms": 62.0, "min_rtt_ms": 26.3, "rttvar_ms": 2.0, "idle_rttvar_ms": 2.0, "loss_ewma": 0.0}
-    assert sender.choose_encoding_plan(1, 1, intra=False, now=0.100, available=0.100, allow_dynamic_ref=True) == (32, 1)
-    assert abs(sender._adaptive_k1_until - 0.280) < 1e-9
-    # Calm again inside 0.18s holdover (now=0.200 < 0.280) -> still holds k_ref=1
-    sender.last_tcp = {"rtt_ms": 32.0, "min_rtt_ms": 26.3, "rttvar_ms": 2.0, "idle_rttvar_ms": 2.0, "loss_ewma": 0.0}
-    sender.kernel_congestion_alpha = 0.10
-    assert sender.choose_encoding_plan(6, 1, intra=False, now=0.200, available=0.200, allow_dynamic_ref=True) == (32, 1)
-    # After 0.18s holdover expires (now=0.350 > 0.280) -> cleanly returns to k_ref=5
-    assert sender.choose_encoding_plan(10, 1, intra=False, now=0.350, available=0.350, allow_dynamic_ref=True) == (32, 5)
-
-    # 6. FEC-aware burst-loss survival gate (G_survival > C_ref):
-    # Moderate 4.5% random loss with ample slack stays k_ref=5 (XOR-FEC handles it without -3 VMAF tax);
-    # severe burst loss (12% + active NACK) switches multi-packet frames (8000 B) to k_ref=1 + UEP
-    # while small 1-2 packet frames (1800 B) still stay k_ref=5!
-    sender.last_tcp = {"rtt_ms": 32.0, "min_rtt_ms": 30.0, "rttvar_ms": 2.0, "idle_rttvar_ms": 2.0, "loss_ewma": 0.045}
-    sender._last_inter_bytes = 8000.0
-    assert sender.choose_encoding_plan(12, 1, intra=False, now=0.450, available=0.450, allow_dynamic_ref=True)[1] == 5
-    sender.last_tcp = {"rtt_ms": 32.0, "min_rtt_ms": 30.0, "rttvar_ms": 2.0, "idle_rttvar_ms": 2.0, "loss_ewma": 0.12}
-    sender._kernel_last_retrans = 4
-    sender._kernel_last_retrans_at = 0.480
-    sender._last_inter_bytes = 1800.0
-    assert sender.choose_encoding_plan(13, 1, intra=False, now=0.500, available=0.500, allow_dynamic_ref=True)[1] == 5
-    sender._last_inter_bytes = 8000.0
-    assert sender.choose_encoding_plan(14, 1, intra=False, now=0.520, available=0.520, allow_dynamic_ref=True)[1] == 1
-
-
 def test_scheduler_max_useful_stage_caps_tail_stages() -> None:
     from adaptivetokstream.backends.contracts import FrameBatch
     from adaptivetokstream.scheduler import SendState, UnitView
@@ -1448,6 +1328,162 @@ def test_playback_lazy_render_fuses_at_max_useful_stage_and_waits_for_kref5_tail
     assert pb._should_render(rx.states[2], 4, now=due2 - 0.010) is None
     # Once mandatory S5 arrives, single-pass commit+render fires immediately.
     assert pb._should_render(rx.states[2], 5, now=due2 - 0.080) is True
+
+
+def test_compact_ld_prior_adjustment_accounts_for_67b_s5_saving() -> None:
+    rows = []
+    for qp, s1_b, s5_b, v1, v5 in [
+        (8, 520.0, 760.0, 35.0, 42.0),
+        (12, 620.0, 860.0, 39.0, 47.0),
+        (16, 760.0, 1020.0, 44.0, 53.0),
+    ]:
+        rows.append({
+            "intra": False, "qp": qp, "reference_stage": 5, "stage": 5,
+            "wire_bytes_per_frame": s5_b, "vmaf": v5, "decode_ms": 14.0,
+        })
+        rows.append({
+            "intra": False, "qp": qp, "reference_stage": 1, "stage": 1,
+            "wire_bytes_per_frame": s1_b, "vmaf": v1, "decode_ms": 14.0,
+        })
+        rows.append({
+            "intra": False, "qp": qp, "reference_stage": 1, "stage": 5,
+            "wire_bytes_per_frame": s5_b + 30.0, "vmaf": v5 - 2.5, "decode_ms": 14.0,
+        })
+    prior = StagePriorEstimator(rows=[r for r in rows if r["reference_stage"] == 5], ref_tier_rows=rows)
+    # Budget 800 B: native S5 QP12 costs 860 B (>800 -> picks QP8),
+    # whereas compact_ld saves 67 B -> 793 B (<=800 -> unlocks QP12!).
+    assert prior.choose_qp(
+        intra=False, count=1, budget_bytes=800.0, candidates=(8, 12, 16),
+        reference_stage=5, full=False, compact_ld=False,
+    ) == 8
+    assert prior.choose_qp(
+        intra=False, count=1, budget_bytes=800.0, candidates=(8, 12, 16),
+        reference_stage=5, full=False, compact_ld=True,
+    ) == 12
+
+
+def test_overlap_pre_decode_single_shot_stage5_only_and_deadline_mpc() -> None:
+    from fractions import Fraction
+
+    import numpy as np
+
+    from adaptivetokstream.backends.contracts import (
+        CodecIdentity,
+        DecodeCost,
+        DecodeResult,
+        ReferenceDependency,
+        UnitDescriptor,
+    )
+    from adaptivetokstream.playback import Playback
+    from adaptivetokstream.protocol import ProgressivePacket
+
+    class _FakeIncDec:
+        def __init__(self) -> None:
+            self.calls: list[tuple[int, int, int, bool]] = []
+
+        def decode_fragment(self, d, offset, payload, stage, *, render=True):
+            self.calls.append((d.unit_id, offset, stage, render))
+            frames = np.zeros((1, 3, 16, 16), dtype=np.float32) if render else None
+            committed = 0 < d.reference_stage <= stage
+            ms = 20.0 if (not render and stage < d.reference_stage) else (8.0 if offset > 0 else 25.0)
+            return DecodeResult(d.unit_id, stage, frames, committed, DecodeCost(ms, ms, 0.0))
+
+        def retire(self, _uid: int) -> None:
+            pass
+
+        def reset(self) -> None:
+            pass
+
+    ident = CodecIdentity("pht_ld", "drec", "0" * 40, ("0" * 64,), "cfg")
+    caps = CodecCapabilities(1, 8, 5, (32,), incremental_entropy_decode=True)
+    hello = Hello(1, ident, caps, 16, 16, Fraction(30), (0, 33_333, 66_666), "live", 150)
+    intra = UnitDescriptor(0, (0,), (0,), 16, 16, ident, (PrefixPoint(1, 10, 0),), 32, 0, 1, True, None)
+    prefixes = tuple(PrefixPoint(s, s * 10, 0) for s in range(1, 9))
+    u1 = UnitDescriptor(1, (1,), (33_333,), 16, 16, ident, prefixes, 32, 0, 5, False, ReferenceDependency(0, 0))
+    u2 = UnitDescriptor(2, (2,), (66_666,), 16, 16, ident, prefixes, 32, 0, 5, False, ReferenceDependency(1, 0))
+
+    for mode_kwargs in (
+        {"atomic_policy": "stage5_only", "lazy_render_lead_s": None, "partial_prefix_lead_s": 0.035},
+        {"atomic_policy": None, "lazy_render_lead_s": 0.032, "max_useful_stage": 5},
+    ):
+        dec = _FakeIncDec()
+        rx = ProgressiveReceiver(dec, ident, caps)
+        pb = Playback(hello, rx, overlap_pre_decode=True, **mode_kwargs)
+        pb.begin_unit(intra)
+        pb.receive(ProgressivePacket(1, 0, 0, b"a" * 10), now=0.001)
+        j0 = pb.decode_ready(0.001)
+        assert j0 is not None and j0.stage == 1 and j0.render is True
+        pb.decoded(j0, j0.run(dec), now=0.010)
+
+        # Unit 1: S1 arrives at 0.020 -> triggers single-shot Pass 1 (stage=1, offset=0, render=False)
+        pb.begin_unit(u1)
+        pb.receive(ProgressivePacket(1, 1, 0, b"b" * 10), now=0.020)
+        j1a = pb.decode_ready(0.020)
+        assert j1a is not None and (j1a.stage, j1a.offset, j1a.render) == (1, 0, False)
+        pb.decoded(j1a, j1a.run(dec), now=0.040)
+        assert rx.states[1].decoded_stage == 1 and not rx.states[1].reference_committed
+
+        # S2..S4 arrive -> must NOT trigger any intermediate micro-pass
+        for s in (2, 3, 4):
+            pb.receive(ProgressivePacket(1, 1, (s - 1) * 10, b"c" * 10), now=0.041 + 0.001 * s)
+            assert pb.decode_ready(0.041 + 0.001 * s) is None
+
+        # S5 arrives at 0.046 (after Pass 1 finished at 0.040) -> Pass 2 fires immediately!
+        pb.receive(ProgressivePacket(1, 1, 40, b"d" * 10), now=0.046)
+        j1b = pb.decode_ready(0.046)
+        assert j1b is not None and (j1b.stage, j1b.offset, j1b.render) == (5, 10, True)
+        pb.decoded(j1b, j1b.run(dec), now=0.054)
+        assert rx.states[1].decoded_stage == 5 and rx.states[1].reference_committed
+        # Effective post-S5 decode time is just Pass 2 (8 ms), since Pass 1 finished before S5 arrived.
+        assert abs(pb.effective_render_decode_ms() - 8.0) < 1e-6
+
+        # Unit 2: full S1..S5 arrives in one burst -> skips Pass 1 completely (single-pass decode)
+        pb.begin_unit(u2)
+        pb.receive(ProgressivePacket(1, 2, 0, b"e" * 50), now=0.060)
+        j2 = pb.decode_ready(0.060)
+        assert j2 is not None and (j2.stage, j2.offset, j2.render) == (5, 0, True)
+        pb.decoded(j2, j2.run(dec), now=0.085)
+
+    # Control: overlap_pre_decode=False under stage5_only must wait for S5
+    dec_ctrl = _FakeIncDec()
+    rx_ctrl = ProgressiveReceiver(dec_ctrl, ident, caps)
+    pb_ctrl = Playback(hello, rx_ctrl, atomic_policy="stage5_only", overlap_pre_decode=False)
+    pb_ctrl.begin_unit(intra)
+    pb_ctrl.receive(ProgressivePacket(1, 0, 0, b"a" * 10), now=0.001)
+    j0 = pb_ctrl.decode_ready(0.001)
+    assert j0 is not None
+    pb_ctrl.decoded(j0, j0.run(dec_ctrl), now=0.010)
+    pb_ctrl.begin_unit(u1)
+    pb_ctrl.receive(ProgressivePacket(1, 1, 0, b"b" * 40), now=0.020)
+    assert pb_ctrl.decode_ready(0.020) is None
+
+
+def test_config_validates_overlap_pre_decode_flag() -> None:
+    import pytest
+
+    from adaptivetokstream.backends.registry import BackendConfig
+    from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
+
+    # Valid converged Method C (stage5_only + compact_ld + overlap_pre_decode)
+    Config(
+        BackendConfig("pht_ld", "drec", 8, 5),
+        NetworkConfig(transport="udp"),
+        StreamingConfig(mode="live", policy="stage5_only", compact_ld=True, overlap_pre_decode=True),
+    ).validate()
+    with pytest.raises(ValueError, match="overlap_pre_decode"):
+        Config(
+            BackendConfig("pht_ld", "drec", 8, 5),
+            NetworkConfig(transport="udp"),
+            StreamingConfig(mode="live", policy="full_only", overlap_pre_decode=True),
+        ).validate()
+    with pytest.raises(ValueError, match="overlap_pre_decode"):
+        Config(
+            BackendConfig("native_ld", "drec", None, None),
+            NetworkConfig(transport="udp"),
+            StreamingConfig(mode="live", policy="qp_only", overlap_pre_decode=True),
+        ).validate()
+
+
 
 
 

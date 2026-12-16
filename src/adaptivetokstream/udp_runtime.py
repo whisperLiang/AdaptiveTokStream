@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import os
 import select
 import socket
 import time
@@ -124,6 +125,8 @@ class UdpReceiverRuntime:
         self._fb_seq = 0
         self._pending_reverse: list[bytes] = []
         self._unit_first_recv: dict[int, float] = {}
+        self._wake_r: int | None = None
+        self._wake_w: int | None = None
 
     def now(self) -> float:
         return time.monotonic() - self.start
@@ -131,6 +134,9 @@ class UdpReceiverRuntime:
     def run(self, hello_bytes: int) -> dict:
         _configure_udp_socket(self.sock)
         self.ledger.forward(HELLO, b"", hello_bytes)
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
         try:
             with (
                 VideoWriter(
@@ -171,6 +177,7 @@ class UdpReceiverRuntime:
                         partial_prefix_lead_s=partial_lead,
                         atomic_policy=atomic_policy,
                         max_useful_stage=self.cfg.streaming.max_useful_stage,
+                        overlap_pre_decode=self.cfg.streaming.overlap_pre_decode,
                     )
                     self._loop(playback, pool)
                 finally:
@@ -179,6 +186,13 @@ class UdpReceiverRuntime:
             if self.receiver.in_flight is not None:
                 self.receiver.fail_decode(self.receiver.in_flight)
             self.receiver.close()
+            for fd in (self._wake_r, self._wake_w):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            self._wake_r = self._wake_w = None
         rep = playback.report()
         result = {
             **rep,
@@ -255,8 +269,14 @@ class UdpReceiverRuntime:
                 self._send_feedback(now, rev)
             self.reasm.prune_unit(self.receiver.retired_through)
             wait = max(0.0, min(0.003, playback.next_wakeup() - now))
-            ready, _, _ = select.select([self.sock], [], [], wait)
-            if ready:
+            rlist = [self.sock] if self._wake_r is None else [self.sock, self._wake_r]
+            ready, _, _ = select.select(rlist, [], [], wait)
+            if self._wake_r is not None and self._wake_r in ready:
+                try:
+                    os.read(self._wake_r, 64)
+                except OSError:
+                    pass
+            if self.sock in ready:
                 self._drain_udp(playback)
         raise TimeoutError("UDP receiver deadline elapsed before playback drained")
 
@@ -380,15 +400,24 @@ class UdpReceiverRuntime:
             self.future = pool.submit(self._execute_decode, job)
 
     def _execute_decode(self, job: DecodeJob) -> tuple[DecodeResult, float]:
-        result = job.run(self.receiver.decoder)
-        return result, self.now()
+        try:
+            result = job.run(self.receiver.decoder)
+            return result, self.now()
+        finally:
+            if self._wake_w is not None:
+                try:
+                    os.write(self._wake_w, b"\x01")
+                except OSError:
+                    pass
 
     def _decoded(self, playback: Playback, result: DecodeResult, now: float) -> None:
         job = self.receiver.in_flight
         assert job is not None
         playback.decoded(job, result, now)
-        if not job.descriptor.is_intra and (job.render or self.feedback.decode_ms <= 0.0):
-            ms = playback.render_decode_ms() or result.cost.elapsed_ms
+        if not job.descriptor.is_intra and (
+            job.render or (result.reference_committed and self.feedback.decode_ms <= 0.0)
+        ):
+            ms = playback.effective_render_decode_ms() or result.cost.elapsed_ms
             self.feedback.decode_ms = (
                 ms if self.feedback.decode_ms <= 0.0 else 0.7 * self.feedback.decode_ms + 0.3 * ms
             )

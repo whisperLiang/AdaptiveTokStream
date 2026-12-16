@@ -51,12 +51,12 @@ def _exp5_methods(suite_name: str) -> tuple[tuple[str, ...], str, str, Path]:
     if suite_name == "v3":
         methods = (
             "Native_Dynamic_QP_Plus",
-            "PHT_v3_FullOnly",
-            "ATS_PHT_v3_Adaptive",
+            "PHT_v3_k5_Atomic",
+            "PHT_v3_k5_Overlap",
             "H264_WebRTC_GCC",
             "H264_MAE_Style",
         )
-        return methods, "PHT_v3_FullOnly", "ATS_PHT_v3_Adaptive", PHT_V3_WEIGHTS
+        return methods, "PHT_v3_k5_Atomic", "PHT_v3_k5_Overlap", PHT_V3_WEIGHTS
     return PHASE2C_METHODS, "PHT_v2_FullOnly", "ATS_PHT_v2_kref1", PHT_V2_WEIGHTS
 
 
