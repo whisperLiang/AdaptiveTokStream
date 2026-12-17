@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -16,7 +17,7 @@ from adaptivetokstream.media import PreparedVideo
 from adaptivetokstream.metrics import QualityMetrics, _resolve_vmaf_binary, _write_yuv420p
 
 REF_YUV_CACHE = Path("/dev/shm/ats_vmaf_refs")
-_VMAF_EXEC = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+_VMAF_EXEC = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
 
 def cached_ref_yuv(video: PreparedVideo, label: str | None = None) -> Path:
@@ -36,7 +37,8 @@ def compute_vmaf_cached(ref_yuv: Path, rec_rgb: np.ndarray, *, threads: int = 8)
     if binary is None:
         return []
     _, _, h, w = rec_rgb.shape
-    with tempfile.TemporaryDirectory(prefix="ats-vmaf-", dir="/dev/shm") as scratch:
+    shm_ok = Path("/dev/shm").is_dir() and shutil.disk_usage("/dev/shm").free >= 4 * 1024**3
+    with tempfile.TemporaryDirectory(prefix="ats-vmaf-", dir="/dev/shm" if shm_ok else None) as scratch:
         dis = Path(scratch) / "dis.yuv"
         out_j = Path(scratch) / "out.json"
         _write_yuv420p(rec_rgb, dis)

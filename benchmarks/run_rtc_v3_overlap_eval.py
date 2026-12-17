@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import defaultdict
 from contextlib import ExitStack
@@ -322,6 +323,7 @@ def execute_todo_jobs(
     cal_manifest: dict[str, Any],
     max_clean_enc_ms: float = 27.5,
     prefix: str = "v3ov-",
+    cpu_workers: int = 1,
 ) -> None:
     """Run CPU-only baselines immediately (no GPU wait), then GPU neural jobs with GPU-contention guard."""
     if not todo:
@@ -333,7 +335,8 @@ def execute_todo_jobs(
     done = 0
 
     with ExitStack() as stack:
-        scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=prefix, dir="/dev/shm")))
+        shm_ok = Path("/dev/shm").is_dir() and shutil.disk_usage("/dev/shm").free >= 8 * 1024**3
+        scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=prefix, dir="/dev/shm" if shm_ok else None)))
         common.REF_YUV_CACHE = scratch
         refs = {k: common.cached_ref_yuv(v, k) for k, v in videos.items()}
         pool = stack.enter_context(concurrent.futures.ThreadPoolExecutor(max_workers=2))
@@ -341,30 +344,62 @@ def execute_todo_jobs(
 
         # Phase 1: CPU-only baselines (H.264 WebRTC GCC / MAE Style) — zero GPU dependency
         if cpu_todo:
-            print(f"[CPU-phase] running {len(cpu_todo)} H.264 baseline runs (no GPU required)", flush=True)
-            for job in cpu_todo:
-                done += 1
-                folder = folder_fn(job)
-                if done == 1 or done % 24 == 0 or done == len(cpu_todo):
-                    el = time.monotonic() - t0
-                    eta_m = (el / max(1, done)) * (total - done) / 60.0
-                    print(
-                        time.strftime("%H:%M:%S"),
-                        f"[CPU {done:3d}/{total} {el/60:5.1f}m ETA {eta_m:5.1f}m]",
-                        job["split"],
-                        job["group"],
-                        job["method"],
-                        flush=True,
+            n_cpu = max(1, int(cpu_workers))
+            print(
+                f"[CPU-phase] running {len(cpu_todo)} H.264 baseline runs "
+                f"(no GPU required, workers={n_cpu})",
+                flush=True,
+            )
+            if n_cpu == 1:
+                for job in cpu_todo:
+                    done += 1
+                    folder = folder_fn(job)
+                    if done == 1 or done % 24 == 0 or done == len(cpu_todo):
+                        el = time.monotonic() - t0
+                        eta_m = (el / max(1, done)) * (total - done) / 60.0
+                        print(
+                            time.strftime("%H:%M:%S"),
+                            f"[CPU {done:3d}/{total} {el/60:5.1f}m ETA {eta_m:5.1f}m]",
+                            job["split"],
+                            job["group"],
+                            job["method"],
+                            flush=True,
+                        )
+                    p2v.run_one_session(folder, job, scratch)
+                    pending.append(
+                        pool.submit(p2v.score_session, folder, videos[job["video"]], refs[job["video"]], cal_manifest)
                     )
-                p2v.run_one_session(folder, job, scratch)
-                pending.append(
-                    pool.submit(p2v.score_session, folder, videos[job["video"]], refs[job["video"]], cal_manifest)
-                )
-                if len(pending) >= 3:
-                    pending.pop(0).result()
-            for fut in pending:
-                fut.result()
-            pending.clear()
+                    if len(pending) >= 3:
+                        pending.pop(0).result()
+                for fut in pending:
+                    fut.result()
+                pending.clear()
+            else:
+                lock = threading.Lock()
+
+                def _run_cpu_job(job: dict[str, Any]) -> dict[str, Any]:
+                    folder = folder_fn(job)
+                    p2v.run_one_session(folder, job, scratch)
+                    p2v.score_session(folder, videos[job["video"]], refs[job["video"]], cal_manifest)
+                    return job
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=n_cpu) as cpu_pool:
+                    futs = [cpu_pool.submit(_run_cpu_job, job) for job in cpu_todo]
+                    for fut in concurrent.futures.as_completed(futs):
+                        job = fut.result()
+                        with lock:
+                            done += 1
+                            if done == 1 or done % 24 == 0 or done == len(cpu_todo):
+                                el = time.monotonic() - t0
+                                eta_m = (el / max(1, done)) * (total - done) / 60.0
+                                print(
+                                    time.strftime("%H:%M:%S"),
+                                    f"[CPU {done:3d}/{total} {el/60:5.1f}m ETA {eta_m:5.1f}m]",
+                                    job["split"],
+                                    job["group"],
+                                    job["method"],
+                                    flush=True,
+                                )
 
         # Phase 2: GPU neural runs with automatic foreign-PID pause + enc_p_ms contention guard
         if gpu_todo:
@@ -436,6 +471,7 @@ def main() -> int:
     parser.add_argument("--splits", nargs="+", default=["main24", "holdout24", "exp5"])
     parser.add_argument("--methods", nargs="+", default=None)
     parser.add_argument("--max-clean-enc-ms", type=float, default=27.5)
+    parser.add_argument("--cpu-workers", type=int, default=1)
     args = parser.parse_args()
 
     out_root: Path = args.out
@@ -463,6 +499,7 @@ def main() -> int:
         cal_manifest=cal_manifest,
         max_clean_enc_ms=args.max_clean_enc_ms,
         prefix="v3ov-",
+        cpu_workers=args.cpu_workers,
     )
     if args.methods and set(args.methods) != set(METHODS):
         print("[v3_overlap] partial --methods run complete; skipping full 6-method summary.", flush=True)

@@ -11,6 +11,7 @@ import select
 import socket
 import struct
 import time
+from collections import deque
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,401 @@ _PKT_HDR = struct.Struct(">IBQ")  # frame_id (u32), flags (u8: bit0=idr), pts_us
 _UDP_FRAME_HDR = struct.Struct(">IBQi")  # frame_id (u32), flags (u8: bit0=idr), pts_us (u64), payload_len (i32)
 _FEEDBACK_HDR = struct.Struct(">IQd")  # last_rx_frame (u32), rx_bytes (u64), goodput_bps (f64)
 _PLI_HDR = struct.Struct(">1sI")  # b"P", missed_frame_id
+_MAE_FB_HDR = struct.Struct(">1sBfd")  # b"M", bw_state (u8: 0=norm,1=under,2=over), aggressive_state (f32), short_bps (f64)
 _H264_EOS = b"E"
+
+_BW_NORMAL = 0
+_BW_UNDERUSING = 1
+_BW_OVERUSING = 2
+
+
+class MaeTrendlineEstimator:
+    """Line-for-line port of MAE-NSDI-26 TrendlineEstimator (100 ms window + aggressive_state).
+
+    Matches third_party/mae/modules/congestion_controller/goog_cc/trendline_estimator.cc
+    (commits a1870c4, fe3fbab, e1c3b16) with WebRTC 5 ms InterArrival burst grouping.
+    """
+
+    def __init__(self) -> None:
+        self.smoothing_coef = 0.9
+        self.threshold_gain = 4.0
+        self.max_duration_ms = 100.0
+        self.k_up = 0.0087
+        self.k_down = 0.039
+        self.overusing_time_threshold_ms = 10.0
+        self.threshold = 12.5
+        self.k_max_adapt_offset_ms = 15.0
+        self.k_min_num_deltas = 60
+        self.k_delta_counter_max = 1000
+        self.k_aggressive_ratio = 0.5
+        self.group_length_ms = 5.0
+
+        self.num_of_deltas = 0
+        self.first_arrival_time_ms: float | None = None
+        self.accumulated_delay = 0.0
+        self.smoothed_delay = 0.0
+        self.delay_hist: deque[tuple[float, float, float]] = deque()
+        self.last_update_ms: float | None = None
+        self.prev_trend = 0.0
+        self.time_over_using = -1.0
+        self.overuse_counter = 0
+        self.hypothesis = _BW_NORMAL
+        self.hypothesis_aggressive = 1.0
+
+        # 32-bit ts_us unwrap + 5 ms InterArrival burst grouping
+        self._last_ts_us: int | None = None
+        self._unwrapped_send_ms = 0.0
+        self._cur_group: list[float] | None = None  # [first_send_ms, last_send_ms, last_arrival_ms]
+        self._prev_group: tuple[float, float] | None = None  # (last_send_ms, last_arrival_ms)
+
+    def _unwrap_send_ms(self, ts_us: int) -> float | None:
+        if ts_us == 0:
+            return None
+        if self._last_ts_us is None:
+            self._last_ts_us = ts_us
+            self._unwrapped_send_ms = 0.0
+            return 0.0
+        delta_us = (ts_us - self._last_ts_us) & 0xFFFFFFFF
+        if delta_us >= 0x80000000:
+            # Reordered older packet; ignore for monotonic send grouping
+            return None
+        self._last_ts_us = ts_us
+        self._unwrapped_send_ms += delta_us / 1000.0
+        return self._unwrapped_send_ms
+
+    def observe_packet(self, ts_us: int, arrival_s: float) -> float | None:
+        send_ms = self._unwrap_send_ms(ts_us)
+        if send_ms is None:
+            return None
+        arr_ms = arrival_s * 1000.0
+        if self._cur_group is None:
+            self._cur_group = [send_ms, send_ms, arr_ms]
+            return send_ms
+        if send_ms - self._cur_group[0] <= self.group_length_ms:
+            self._cur_group[1] = max(self._cur_group[1], send_ms)
+            self._cur_group[2] = max(self._cur_group[2], arr_ms)
+            return send_ms
+        # Close current group and compute inter-group deltas against previous group
+        completed = (self._cur_group[1], self._cur_group[2])
+        self._cur_group = [send_ms, send_ms, arr_ms]
+        if self._prev_group is not None:
+            send_delta_ms = completed[0] - self._prev_group[0]
+            recv_delta_ms = completed[1] - self._prev_group[1]
+            if send_delta_ms > 0.0 and recv_delta_ms >= 0.0:
+                self.update_trendline(recv_delta_ms, send_delta_ms, completed[1])
+        self._prev_group = completed
+        return send_ms
+
+    @staticmethod
+    def _linear_fit_slope(packets: deque[tuple[float, float, float]]) -> float | None:
+        n = len(packets)
+        if n < 2:
+            return None
+        x_avg = sum(p[0] for p in packets) / n
+        y_avg = sum(p[1] for p in packets) / n
+        num = sum((p[0] - x_avg) * (p[1] - y_avg) for p in packets)
+        den = sum((p[0] - x_avg) * (p[0] - x_avg) for p in packets)
+        return None if den == 0.0 else num / den
+
+    def update_trendline(self, recv_delta_ms: float, send_delta_ms: float, arrival_time_ms: float) -> None:
+        delta_ms = recv_delta_ms - send_delta_ms
+        self.num_of_deltas = min(self.num_of_deltas + 1, self.k_delta_counter_max)
+        if self.first_arrival_time_ms is None:
+            self.first_arrival_time_ms = arrival_time_ms
+        self.accumulated_delay += delta_ms
+        self.smoothed_delay = self.smoothing_coef * self.smoothed_delay + (1.0 - self.smoothing_coef) * self.accumulated_delay
+
+        rel_arr = arrival_time_ms - self.first_arrival_time_ms
+        self.delay_hist.append((rel_arr, self.smoothed_delay, self.accumulated_delay))
+
+        dofit = False
+        while len(self.delay_hist) > 2 and (self.delay_hist[-1][0] - self.delay_hist[0][0]) > self.max_duration_ms:
+            dofit = True
+            self.delay_hist.popleft()
+
+        trend = self.prev_trend
+        if dofit:
+            slope = self._linear_fit_slope(self.delay_hist)
+            if slope is not None:
+                trend = slope
+        self._detect(trend, send_delta_ms, arrival_time_ms)
+
+    def _detect(self, trend: float, ts_delta: float, now_ms: float) -> None:
+        if self.num_of_deltas < 2:
+            self.hypothesis = _BW_NORMAL
+            self.hypothesis_aggressive = 1.0
+            return
+        modified_trend = min(self.num_of_deltas, self.k_min_num_deltas) * trend * self.threshold_gain
+        if modified_trend > self.threshold:
+            if self.time_over_using == -1.0:
+                self.time_over_using = ts_delta / 2.0
+            else:
+                self.time_over_using += ts_delta
+            self.overuse_counter += 1
+            if (
+                self.time_over_using > self.overusing_time_threshold_ms
+                and self.overuse_counter > 1
+                and trend >= self.prev_trend
+            ):
+                self.time_over_using = 0.0
+                self.overuse_counter = 0
+                self.hypothesis = _BW_OVERUSING
+        elif modified_trend < -self.threshold:
+            self.time_over_using = -1.0
+            self.overuse_counter = 0
+            self.hypothesis = _BW_UNDERUSING
+        else:
+            self.time_over_using = -1.0
+            self.overuse_counter = 0
+            self.hypothesis = _BW_NORMAL
+
+        agg_thresh = self.threshold * self.k_aggressive_ratio
+        if modified_trend > agg_thresh > 0.0:
+            self.hypothesis_aggressive = modified_trend / agg_thresh
+        else:
+            self.hypothesis_aggressive = 1.0
+
+        self.prev_trend = trend
+        self._update_threshold(modified_trend, now_ms)
+
+    def _update_threshold(self, modified_trend: float, now_ms: float) -> None:
+        if self.last_update_ms is None:
+            self.last_update_ms = now_ms
+        if abs(modified_trend) > self.threshold + self.k_max_adapt_offset_ms:
+            self.last_update_ms = now_ms
+            return
+        k = self.k_down if abs(modified_trend) < self.threshold else self.k_up
+        time_delta_ms = max(0.0, min(now_ms - self.last_update_ms, 100.0))
+        self.threshold += k * (abs(modified_trend) - self.threshold) * time_delta_ms
+        self.threshold = max(6.0, min(600.0, self.threshold))
+        self.last_update_ms = now_ms
+
+
+class MaeShortWindowBitrateEstimator:
+    """Line-for-line port of WebRTC/MAE RobustThroughputEstimator.
+
+    Matches third_party/mae/modules/congestion_controller/goog_cc/
+    robust_throughput_estimator.cc and acknowledged_bitrate_estimator_interface.{h,cc}:
+    MAE sets window_packets=10, max_window_packets=20, required_packets=10, and
+    the constructor clamps min/max_window_duration (60 ms -> 750 ms / 5000 ms),
+    so high rates run a tight <=20-pkt (~40-60 ms) window without starving at low rates.
+    """
+
+    def __init__(
+        self,
+        window_packets: int = 10,
+        max_window_packets: int = 20,
+        required_packets: int = 10,
+        min_window_duration_s: float = 0.750,
+        max_window_duration_s: float = 5.0,
+    ) -> None:
+        self.window_packets = window_packets
+        self.max_window_packets = max_window_packets
+        self.required_packets = required_packets
+        self.min_window_duration_s = min_window_duration_s
+        self.max_window_duration_s = max_window_duration_s
+        self._window: deque[tuple[float, float, int]] = deque()  # (send_s, recv_s, wire_bytes)
+        self._latest_discarded_send_s = float("-inf")
+
+    def _first_packet_outside_window(self) -> bool:
+        if not self._window:
+            return False
+        if len(self._window) > self.max_window_packets:
+            return True
+        dur = self._window[-1][1] - self._window[0][1]
+        if dur > self.max_window_duration_s:
+            return True
+        return len(self._window) > self.window_packets and dur > self.min_window_duration_s
+
+    def observe(self, recv_s: float, wire_bytes: int, send_s: float | None = None) -> None:
+        s_t = recv_s if send_s is None else send_s
+        self._window.append((s_t, recv_s, wire_bytes))
+        # Maintain receive-time ordering (matches robust_throughput_estimator.cc L80-83)
+        i = len(self._window) - 1
+        while i > 0 and self._window[i][1] < self._window[i - 1][1]:
+            self._window[i], self._window[i - 1] = self._window[i - 1], self._window[i]
+            i -= 1
+        if (self._window[-1][1] - recv_s) > 1.0:
+            self._window.clear()
+            self._latest_discarded_send_s = float("-inf")
+            return
+        while self._first_packet_outside_window():
+            self._latest_discarded_send_s = max(self._latest_discarded_send_s, self._window[0][0])
+            self._window.popleft()
+
+    def bitrate_bps(self) -> float | None:
+        if len(self._window) < self.required_packets:
+            return None
+        largest_gap = 0.0
+        second_gap = 0.0
+        for i in range(1, len(self._window)):
+            gap = self._window[i][1] - self._window[i - 1][1]
+            if gap > largest_gap:
+                second_gap = largest_gap
+                largest_gap = gap
+            elif gap > second_gap:
+                second_gap = gap
+
+        first_recv_t = float("inf")
+        last_recv_t = float("-inf")
+        first_recv_b = 0
+        recv_b = 0
+        first_send_t = float("inf")
+        last_send_t = float("-inf")
+        last_send_b = 0
+        send_b = 0
+        num_sent = 0
+        for s_t, r_t, b in self._window:
+            if r_t < first_recv_t:
+                first_recv_t = r_t
+                first_recv_b = b
+            last_recv_t = max(last_recv_t, r_t)
+            recv_b += b
+            if s_t < self._latest_discarded_send_s:
+                continue
+            if s_t > last_send_t:
+                last_send_t = s_t
+                last_send_b = b
+            first_send_t = min(first_send_t, s_t)
+            send_b += b
+            num_sent += 1
+
+        recv_b -= first_recv_b
+        send_b -= last_send_b
+        recv_dur = max(0.001, (last_recv_t - first_recv_t) - largest_gap + second_gap)
+        recv_bps = (recv_b * 8.0) / recv_dur
+        if num_sent < self.required_packets:
+            return recv_bps
+        send_dur = max(0.001, last_send_t - first_send_t)
+        send_bps = (send_b * 8.0) / send_dur
+        return min(send_bps, recv_bps)
+
+
+_RC_HOLD = 0
+_RC_INCREASE = 1
+_RC_DECREASE = 2
+
+
+class MaeAimdRateController:
+    """Line-for-line port of WebRTC AimdRateControl + LinkCapacityEstimator + DelayBasedBwe.
+
+    Matches third_party/mae/modules/remote_bitrate_estimator/aimd_rate_control.cc
+    and modules/congestion_controller/goog_cc/{delay_based_bwe,link_capacity_estimator}.cc.
+    """
+
+    def __init__(self, initial_bps: float, min_bps: float = 150_000.0, max_bps: float = 20_000_000.0) -> None:
+        self.min_bps = min_bps
+        self.max_bps = max_bps
+        self.target_bps = max(min_bps, min(max_bps, initial_bps))
+        self.latest_estimated_throughput = self.target_bps
+        self.state = _RC_HOLD
+        self.link_cap_kbps: float | None = None
+        self.link_cap_dev_kbps = 0.4
+        self.time_last_change: float | None = None
+        self.last_loss_cut_t = -10.0
+        self.overuse_events = 0
+
+    def _link_cap_std_kbps(self) -> float:
+        assert self.link_cap_kbps is not None
+        return float(np.sqrt(max(0.0, self.link_cap_dev_kbps * self.link_cap_kbps)))
+
+    def _link_cap_upper_bps(self) -> float:
+        if self.link_cap_kbps is None:
+            return float("inf")
+        return (self.link_cap_kbps + 3.0 * self._link_cap_std_kbps()) * 1000.0
+
+    def _link_cap_lower_bps(self) -> float:
+        if self.link_cap_kbps is None:
+            return 0.0
+        return max(0.0, self.link_cap_kbps - 3.0 * self._link_cap_std_kbps()) * 1000.0
+
+    def _on_overuse_link_cap(self, acked_bps: float) -> None:
+        sample_kbps = acked_bps / 1000.0
+        alpha = 0.05
+        if self.link_cap_kbps is None:
+            self.link_cap_kbps = sample_kbps
+        else:
+            self.link_cap_kbps = (1.0 - alpha) * self.link_cap_kbps + alpha * sample_kbps
+        norm = max(self.link_cap_kbps, 1.0)
+        err = self.link_cap_kbps - sample_kbps
+        self.link_cap_dev_kbps = (1.0 - alpha) * self.link_cap_dev_kbps + alpha * (err * err) / norm
+        self.link_cap_dev_kbps = max(0.4, min(2.5, self.link_cap_dev_kbps))
+
+    def _near_max_increase_bps_per_s(self, rtt_s: float) -> float:
+        frame_bits = self.target_bps / 30.0
+        pkts_per_frame = max(1.0, float(np.ceil(frame_bits / (1200.0 * 8.0))))
+        avg_pkt_bits = frame_bits / pkts_per_frame
+        response_s = 2.0 * (rtt_s + 0.100)
+        return max(4_000.0, avg_pkt_bits / response_s)
+
+    def _time_to_reduce_further(self, now: float, acked_bps: float, rtt_s: float) -> bool:
+        interval = max(0.010, min(0.200, rtt_s))
+        if self.time_last_change is None or (now - self.time_last_change) >= interval:
+            return True
+        return acked_bps < 0.5 * self.target_bps
+
+    def update(
+        self,
+        now: float,
+        bw_state: int,
+        acked_bps: float | None,
+        loss_ratio: float,
+        rtt_s: float = 0.05,
+    ) -> float:
+        has_acked = acked_bps is not None and acked_bps > 0.0
+        if has_acked:
+            assert acked_bps is not None
+            self.latest_estimated_throughput = acked_bps
+        est_tput = acked_bps if has_acked else self.latest_estimated_throughput
+
+        if bw_state == _BW_OVERUSING:
+            if has_acked and self._time_to_reduce_further(now, est_tput, rtt_s):
+                decreased = max(0.0, 0.85 * est_tput - 5_000.0)
+                if decreased > self.target_bps and self.link_cap_kbps is not None:
+                    decreased = 0.85 * self.link_cap_kbps * 1000.0
+                if decreased < self.target_bps:
+                    self.target_bps = max(self.min_bps, decreased)
+                    self.overuse_events += 1
+                if est_tput < self._link_cap_lower_bps():
+                    self.link_cap_kbps = None
+                self._on_overuse_link_cap(est_tput)
+                self.state = _RC_HOLD
+                self.time_last_change = now
+            elif not has_acked and self._time_to_reduce_further(now, 0.5 * self.target_bps - 1.0, rtt_s):
+                self.target_bps = max(self.min_bps, 0.5 * self.target_bps)
+                self.overuse_events += 1
+                self.state = _RC_HOLD
+                self.time_last_change = now
+        else:
+            if bw_state == _BW_NORMAL:
+                if self.state == _RC_HOLD:
+                    self.time_last_change = now
+                    self.state = _RC_INCREASE
+            elif bw_state == _BW_UNDERUSING:
+                self.state = _RC_HOLD
+
+            if self.state == _RC_INCREASE:
+                if est_tput > self._link_cap_upper_bps():
+                    self.link_cap_kbps = None
+                increase_limit = 1.5 * est_tput + 10_000.0
+                if self.target_bps < increase_limit:
+                    dt = 0.03 if self.time_last_change is None else max(0.0, min(1.0, now - self.time_last_change))
+                    if self.link_cap_kbps is not None:
+                        increased = self.target_bps + self._near_max_increase_bps_per_s(rtt_s) * dt
+                    else:
+                        alpha = 1.08**dt
+                        increased = self.target_bps + max(self.target_bps * (alpha - 1.0), 1_000.0)
+                    self.target_bps = min(self.max_bps, min(increased, increase_limit))
+                self.time_last_change = now
+
+        # WebRTC SendSideBandwidthEstimation loss cut (react to drop-tail / wireless packet loss)
+        if loss_ratio > 0.10 and (now - self.last_loss_cut_t >= 0.35):
+            cut = self.target_bps * (1.0 - 0.5 * min(0.8, loss_ratio))
+            if has_acked:
+                cut = min(cut, max(self.min_bps, 0.90 * est_tput))
+            self.target_bps = max(self.min_bps, cut)
+            self.last_loss_cut_t = now
+        return self.target_bps
 
 
 class _X264Nal(ctypes.Structure):
@@ -110,9 +505,23 @@ def _load_x264_lib() -> tuple[ctypes.CDLL, Any]:
 
 
 class RealtimeX264Encoder:
-    """Native libx264 encoder with true mid-stream x264_encoder_reconfig() bitrate control."""
+    """Native libx264 encoder with true mid-stream x264_encoder_reconfig() bitrate & VBV control."""
 
-    def __init__(self, width: int, height: int, fps: int, bitrate_bps: int, *, keyint: int = 129, vbv_ms: int = 200):
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        fps: int,
+        bitrate_bps: int,
+        *,
+        preset: str = "ultrafast",
+        keyint: int = 129,
+        vbv_ms: int = 200,
+        qp_min: int | None = None,
+        qp_max: int | None = None,
+        threads: int | None = None,
+        sliced_threads: bool = False,
+    ):
         self.lib, open_fn = _load_x264_lib()
         self.lib.x264_param_default_preset.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
         self.lib.x264_param_default_preset.restype = ctypes.c_int
@@ -136,13 +545,13 @@ class RealtimeX264Encoder:
         self.lib.x264_encoder_close.argtypes = [ctypes.c_void_p]
 
         self.param = ctypes.create_string_buffer(8192)
-        if self.lib.x264_param_default_preset(self.param, b"ultrafast", b"zerolatency") != 0:
-            raise RuntimeError("x264_param_default_preset failed")
+        if self.lib.x264_param_default_preset(self.param, preset.encode(), b"zerolatency") != 0:
+            raise RuntimeError(f"x264_param_default_preset failed for preset={preset}")
         ints = (ctypes.c_int * 64).from_buffer(self.param)
         ints[7] = int(width)
         ints[8] = int(height)
         kbps = max(100, round(bitrate_bps / 1000.0))
-        buf_kbits = max(50, round(kbps * vbv_ms / 1000.0))
+        buf_kbits = max(16, round(kbps * vbv_ms / 1000.0))
         opts = [
             (b"fps", f"{int(fps)}/1".encode()),
             (b"keyint", str(int(keyint)).encode()),
@@ -155,6 +564,14 @@ class RealtimeX264Encoder:
             (b"vbv-maxrate", str(kbps).encode()),
             (b"vbv-bufsize", str(buf_kbits).encode()),
         ]
+        if threads is not None:
+            opts.append((b"threads", str(int(threads)).encode()))
+        if sliced_threads:
+            opts.append((b"sliced-threads", b"1"))
+        if qp_min is not None:
+            opts.append((b"qpmin", str(int(qp_min)).encode()))
+        if qp_max is not None:
+            opts.append((b"qpmax", str(int(qp_max)).encode()))
         for k, v in opts:
             self.lib.x264_param_parse(self.param, k, v)
         self.lib.x264_param_apply_profile(self.param, b"baseline")
@@ -174,7 +591,7 @@ class RealtimeX264Encoder:
         ms = self._vbv_ms if vbv_ms is None else vbv_ms
         if abs(kbps - self._last_kbps) / max(1, self._last_kbps) < 0.03 and ms == self._vbv_ms:
             return
-        buf_kbits = max(50, round(kbps * ms / 1000.0))
+        buf_kbits = max(16, round(kbps * ms / 1000.0))
         self.lib.x264_param_parse(self.param, b"bitrate", str(kbps).encode())
         self.lib.x264_param_parse(self.param, b"vbv-maxrate", str(kbps).encode())
         self.lib.x264_param_parse(self.param, b"vbv-bufsize", str(buf_kbits).encode())
@@ -195,7 +612,7 @@ class RealtimeX264Encoder:
         self.pic_in.img.plane[1] = p1.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
         self.pic_in.img.plane[2] = p2.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
         self.pic_in.i_pts = int(idx)
-        self.pic_in.i_type = 2 if force_idr else 0  # X264_TYPE_IDR=2, X264_TYPE_AUTO=0
+        self.pic_in.i_type = 1 if force_idr else 0  # X264_TYPE_IDR=1, X264_TYPE_AUTO=0
         nals = ctypes.POINTER(_X264Nal)()
         nnal = ctypes.c_int(0)
         fsize = self.lib.x264_encoder_encode(
@@ -214,9 +631,23 @@ class RealtimeX264Encoder:
 
 
 def _create_encoder(kind: str, width: int, height: int, fps: int, bitrate_bps: int) -> Any:
-    if kind in ("h264_mae", "h264_webrtc_gcc"):
-        vbv_ms = 120 if kind == "h264_mae" else 250
-        return RealtimeX264Encoder(width, height, fps, bitrate_bps, keyint=129, vbv_ms=vbv_ms)
+    if kind == "h264_mae":
+        # Exact official MAE-NSDI-26 x264 settings (h264_encoder_impl.cc L294-346 + run.sh L100-102)
+        return RealtimeX264Encoder(
+            width,
+            height,
+            fps,
+            bitrate_bps,
+            preset="superfast",
+            keyint=1500,
+            vbv_ms=500,
+            qp_min=2,
+            qp_max=60,
+            threads=4,
+            sliced_threads=True,
+        )
+    if kind == "h264_webrtc_gcc":
+        return RealtimeX264Encoder(width, height, fps, bitrate_bps, keyint=129, vbv_ms=250)
     enc = av.CodecContext.create("libx265", "w")
     enc.width = width
     enc.height = height
@@ -867,11 +1298,12 @@ def run_h264_udp_receiver(
         reasm = UdpReceiverReassembler()
         rx_spans: dict[int, dict[int, bytes]] = {}
         unit_first_recv: dict[int, float] = {}
-        ready_payloads: dict[int, tuple[float, int, bytes]] = {}
+        ready_payloads: dict[int, tuple[float, int, bool, bytes]] = {}
         decoded_frames: dict[int, tuple[np.ndarray, int, float]] = {}
         decoded_dpb: set[int] = set()
         max_decoded_fid = -1
-        late_ref_window = 6
+        dpb_synced = False
+        late_ref_window = 12 if kind == "h264_mae" else 6
         next_disp = 0
         last_decoded = np.zeros((3, height, width), dtype=np.uint8)
         last_decoded_from: int | None = None
@@ -880,17 +1312,51 @@ def run_h264_udp_receiver(
         pending_reverse: list[bytes] = []
         last_pli_t = -10.0
         last_fb_t = -1.0
+        pkts_since_fb = 0
         used_bytes = wasted_bytes = 0
         consec_missed = 0
+        mae_trend = MaeTrendlineEstimator() if kind == "h264_mae" else None
+        mae_bwe = MaeShortWindowBitrateEstimator() if kind == "h264_mae" else None
 
         def _drain_decode_up_to(limit_fid: int, cur_disp: int) -> None:
-            nonlocal wasted_bytes, max_decoded_fid, last_pli_t
+            nonlocal wasted_bytes, max_decoded_fid, dpb_synced, last_pli_t
             now_d = time.monotonic() - t0
+            pli_cooldown = 0.40 if not dpb_synced else 1.0
             for fid_k in sorted(k for k in ready_payloads if k <= limit_fid):
-                _rx_t, tot_len, pay = ready_payloads.pop(fid_k)
+                _rx_t, tot_len, is_idr, pay = ready_payloads[fid_k]
                 if fid_k <= max_decoded_fid or fid_k in decoded_dpb:
+                    ready_payloads.pop(fid_k)
                     wasted_bytes += tot_len
                     continue
+                if not is_idr:
+                    if not dpb_synced:
+                        # Hold P-frames while an earlier frame (e.g., an IDR recovering via NACK)
+                        # is still being reassembled within late_ref_window; deleting them breaks DPB!
+                        earlier_inflight = any(
+                            cur_disp - late_ref_window <= f < fid_k for f in rx_spans
+                        ) or (max_decoded_fid < 0 and fid_k <= late_ref_window and now_d < 0.45)
+                        if earlier_inflight:
+                            continue
+                        ready_payloads.pop(fid_k)
+                        wasted_bytes += tot_len
+                        if now_d - last_pli_t >= pli_cooldown:
+                            pending_reverse.append(_PLI_HDR.pack(b"P", fid_k))
+                            last_pli_t = now_d
+                        continue
+                    if fid_k > max_decoded_fid + 1:
+                        missing = max_decoded_fid + 1
+                        if missing >= cur_disp - late_ref_window:
+                            # Wait for NACK retransmission of missing reference frame (WebRTC FrameBuffer)
+                            continue
+                        # Missing reference aged out permanently: break DPB sync and request IDR (PLI)
+                        dpb_synced = False
+                        ready_payloads.pop(fid_k)
+                        wasted_bytes += tot_len
+                        if now_d - last_pli_t >= 0.40:
+                            pending_reverse.append(_PLI_HDR.pack(b"P", missing))
+                            last_pli_t = now_d
+                        continue
+                ready_payloads.pop(fid_k)
                 try:
                     img = _decode_packet(dec, pay)
                 except (av.FFmpegError, RuntimeError, ValueError):
@@ -899,14 +1365,17 @@ def run_h264_udp_receiver(
                 if img is not None:
                     decoded_dpb.add(fid_k)
                     max_decoded_fid = max(max_decoded_fid, fid_k)
+                    if is_idr:
+                        dpb_synced = True
                     if fid_k >= cur_disp:
                         decoded_frames[fid_k] = (img, tot_len, dec_t)
                     else:
                         # Decoded late purely to keep H.264 DPB reference synchronized
                         wasted_bytes += tot_len
                 else:
+                    dpb_synced = False
                     wasted_bytes += tot_len
-                    if now_d - last_pli_t >= 1.0:
+                    if now_d - last_pli_t >= 0.40:
                         pending_reverse.append(_PLI_HDR.pack(b"P", fid_k))
                         last_pli_t = now_d
 
@@ -943,6 +1412,11 @@ def run_h264_udp_receiver(
                     ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, pkt.ts_us, b"").pack()
                     sock.sendto(ack, addr)
                     continue
+                if mae_trend is not None and pkt.kind == PKT_DATA:
+                    send_ms = mae_trend.observe_packet(pkt.ts_us, now)
+                    assert mae_bwe is not None
+                    mae_bwe.observe(now, len(raw), send_s=(None if send_ms is None else send_ms / 1000.0))
+                    pkts_since_fb += 1
                 _, _, ready_data, _ = reasm.observe_packet(pkt, len(raw), now)
                 for uid, offset, chunk in ready_data:
                     fid = uid - 1
@@ -961,12 +1435,12 @@ def run_h264_udp_receiver(
                         continue
                     spans[offset] = chunk
                     if 0 in spans and len(spans[0]) >= _UDP_FRAME_HDR.size:
-                        _fid, _flags, _pts, pay_len = _UDP_FRAME_HDR.unpack_from(spans[0], 0)
+                        _fid, flags, _pts, pay_len = _UDP_FRAME_HDR.unpack_from(spans[0], 0)
                         tot_len = _UDP_FRAME_HDR.size + pay_len
                         if pay_len >= 0 and _spans_contiguous(spans, tot_len):
                             blob = _assemble_spans(spans, tot_len)
                             del rx_spans[fid]
-                            ready_payloads[fid] = (now, tot_len, blob[_UDP_FRAME_HDR.size : tot_len])
+                            ready_payloads[fid] = (now, tot_len, bool(flags & 1), blob[_UDP_FRAME_HDR.size : tot_len])
 
             # Decode ready frames <= next_disp in ascending DPB order
             if next_disp < n:
@@ -985,7 +1459,18 @@ def run_h264_udp_receiver(
                     consec_missed = 0
                 else:
                     consec_missed += 1
-                    if consec_missed >= 3 and (now - last_pli_t >= 1.0):
+                    # Only request PLI on actual DPB loss (never while frames are arriving loss-free on time/late)
+                    if kind == "h264_mae":
+                        in_flight_ref = any(f <= next_disp for f in rx_spans) or any(f <= next_disp for f in ready_payloads)
+                        if (
+                            not dpb_synced
+                            and not in_flight_ref
+                            and consec_missed >= 6
+                            and (now - last_pli_t >= 1.0)
+                        ):
+                            pending_reverse.append(_PLI_HDR.pack(b"P", next_disp))
+                            last_pli_t = now
+                    elif consec_missed >= 3 and (now - last_pli_t >= 1.0):
                         pending_reverse.append(_PLI_HDR.pack(b"P", next_disp))
                         last_pli_t = now
                 displayed_rgb.append(last_decoded.copy())
@@ -1004,19 +1489,32 @@ def run_h264_udp_receiver(
                 # Prune expired partial spans outside the late-reference window
                 for old_fid in [f for f in rx_spans if f < next_disp - late_ref_window]:
                     wasted_bytes += sum(len(v) for v in rx_spans.pop(old_fid).values())
-                    if old_fid > max_decoded_fid and (now - last_pli_t >= 1.0):
-                        pending_reverse.append(_PLI_HDR.pack(b"P", old_fid))
-                        last_pli_t = now
+                    if old_fid > max_decoded_fid:
+                        dpb_synced = False
+                        if now - last_pli_t >= 0.40:
+                            pending_reverse.append(_PLI_HDR.pack(b"P", old_fid))
+                            last_pli_t = now
                 # Decode the newly-current next_disp if buffered
                 if next_disp < n:
                     _drain_decode_up_to(next_disp, next_disp)
 
             now = time.monotonic() - t0
             if peer_addr is not None and (
-                pending_reverse or reasm.should_send_nack(now) or (now - last_fb_t >= 0.02)
+                pending_reverse
+                or reasm.should_send_nack(now)
+                or (now - last_fb_t >= 0.02)
+                or (mae_trend is not None and pkts_since_fb >= 8 and now - last_fb_t >= 0.004)
             ):
+                pkts_since_fb = 0
                 rev = pending_reverse[:4]
                 del pending_reverse[:4]
+                if mae_trend is not None:
+                    assert mae_bwe is not None
+                    est = mae_bwe.bitrate_bps()
+                    short_bps = -1.0 if est is None else float(est)
+                    rev.append(
+                        _MAE_FB_HDR.pack(b"M", mae_trend.hypothesis, float(mae_trend.hypothesis_aggressive), short_bps)
+                    )
                 fb = reasm.build_feedback(now, rev)
                 fb_pkt = UdpPacket(
                     PKT_FEEDBACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, encode_ts_us(now), fb.pack()
@@ -1030,7 +1528,7 @@ def run_h264_udp_receiver(
         # Prune any undelivered/stale frames into wasted_bytes
         for spans in rx_spans.values():
             wasted_bytes += sum(len(v) for v in spans.values())
-        for _rx_t, tot_len, _pay in ready_payloads.values():
+        for _rx_t, tot_len, _is_idr, _pay in ready_payloads.values():
             wasted_bytes += tot_len
         for _img, sz, _dec_t in decoded_frames.values():
             wasted_bytes += sz
@@ -1158,8 +1656,21 @@ def run_h264_udp_sender(
         max_end = min(timeout, deadlines[-1] + 2.5)
         enc_fut: concurrent.futures.Future[tuple[int, int, bool, float, float, bytes, bool]] | None = None
 
-        def _encode_job(fid: int, tbps: int, force_idr: bool, loss_flag: bool) -> tuple[int, int, bool, float, float, bytes, bool]:
-            enc.reconfigure(tbps)
+        # Official MAE-NSDI-26 sender state (100 ms Trendline + RobustThroughput + AimdRateControl + adaptive VBV)
+        mae_aimd = MaeAimdRateController(initial_mbps * 1e6) if kind == "h264_mae" else None
+        mae_next_send_at = 0.0
+        mae_aggressive_state = 1.0
+        mae_vbv_ms = 500
+        mae_vbv_tight_frames = 0
+        mae_vbv_tight_switches = 0
+        mae_max_aggressive = 1.0
+        mae_vbv_sum = 0
+        mae_enc_frames = 0
+
+        def _encode_job(
+            fid: int, tbps: int, force_idr: bool, loss_flag: bool, vbv_ms: int | None = None
+        ) -> tuple[int, int, bool, float, float, bytes, bool]:
+            enc.reconfigure(tbps, vbv_ms=vbv_ms)
             t_e0 = time.monotonic() - t0
             pay, is_key = enc.encode(video.frames[fid], fid, force_idr=force_idr)
             t_e1 = time.monotonic() - t0
@@ -1184,9 +1695,21 @@ def run_h264_udp_sender(
                         continue
                     fb = FeedbackPayload.unpack(pkt.payload)
                     for rf in fb.reverse_frames:
-                        if len(rf) == _PLI_HDR.size and rf.startswith(b"P") and (now - last_pli_rx_t >= 1.0):
+                        if len(rf) == _PLI_HDR.size and rf.startswith(b"P") and (now - last_pli_rx_t >= 0.40):
                             need_idr = True
                             last_pli_rx_t = now
+                        elif mae_aimd is not None and len(rf) == _MAE_FB_HDR.size and rf.startswith(b"M"):
+                            _, bw_st, agg_st, short_bps = _MAE_FB_HDR.unpack(rf)
+                            mae_aggressive_state = float(agg_st)
+                            mae_max_aggressive = max(mae_max_aggressive, mae_aggressive_state)
+                            inst_loss = max(cc.loss_ewma, fb.loss_permille / 1000.0)
+                            mae_aimd.update(
+                                now,
+                                bw_st,
+                                (short_bps if short_bps > 0.0 else None),
+                                inst_loss,
+                                rtt_s=max(0.010, cc.srtt_ms / 1000.0),
+                            )
                     cc.on_feedback(fb, now, inflight_bytes=sched.inflight_bytes())
                     sched.on_feedback(fb, now, cc.srtt_ms)
 
@@ -1225,32 +1748,63 @@ def run_h264_udp_sender(
                 if enc_fut is None and idx < n and now >= capture_times[idx]:
                     loss_active = cc.loss_ewma >= 0.025
                     wire_overhead = 1.05 * (1.25 if loss_active else 1.0)
-                    bdp_bytes = cc.delivery_bps * max(0.020, cc.min_rtt_ms / 1000.0)
-                    excess_inflight = max(0, sched.inflight_bytes() - round(bdp_bytes))
-                    queue_backlog = sched.queued_bytes() + excess_inflight
-                    ti = cc.telemetry_dict(sched.queued_bytes(), len(sched.unacked))
-                    raw_bps = float(ti["delivery_rate_mbps"]) * 1_000_000.0
-                    if sched.queued_bytes() > 32_768:
-                        raw_bps = min(raw_bps, max(cc.delivery_bps, 0.5 * cc.pacing_bps) * 8.0)
-                    est_bps = raw_bps / wire_overhead
-                    drain_s = queue_backlog / max(20_000.0, cc.delivery_bps)
-                    max_queue_bytes = max(24_576, round(0.14 * max(cc.delivery_bps, 0.5 * cc.pacing_bps)))
-                    if (kind == "h264_mae" and idx > 0 and (now + drain_s + 0.015 > deadlines[idx])) or (
-                        idx > 0 and sched.queued_bytes() > max_queue_bytes
-                    ):
-                        skipped_frames += 1
-                        unit_timings[idx + 1] = {
-                            "fid": idx, "pts_us": video.pts_us[idx], "t_capture": round(capture_times[idx], 6),
-                            "skipped_tx": True, "bytes": 0, "idr": False,
-                        }
-                        idx += 1
+                    if mae_aimd is not None:
+                        # Exact official MAE-NSDI-26 encoder control:
+                        #   - Dynamic VBV ratio switching (0.5 -> 0.04 when is_overused_for_encoder > 2.0)
+                        #   - No sender-side proactive frame dropper (video_stream_encoder.cc L283/298)
+                        #   - Only safety cap extreme multi-second outage queues (>= 2s / 512 KB)
+                        target_bps = int(max(150_000.0, min(20_000_000.0, mae_aimd.target_bps / wire_overhead)))
+                        outage_cap = max(512_000, round(2.0 * max(target_bps / 8.0, 50_000.0)))
+                        if idx > 0 and sched.queued_bytes() > outage_cap:
+                            skipped_frames += 1
+                            unit_timings[idx + 1] = {
+                                "fid": idx, "pts_us": video.pts_us[idx], "t_capture": round(capture_times[idx], 6),
+                                "skipped_tx": True, "bytes": 0, "idr": False,
+                            }
+                            idx += 1
+                        else:
+                            new_vbv_ms = 40 if mae_aggressive_state > 2.0 else 500
+                            if new_vbv_ms == 40 and mae_vbv_ms != 40:
+                                mae_vbv_tight_switches += 1
+                            mae_vbv_ms = new_vbv_ms
+                            if mae_vbv_ms == 40:
+                                mae_vbv_tight_frames += 1
+                            mae_vbv_sum += mae_vbv_ms
+                            mae_enc_frames += 1
+                            enc_fut = enc_pool.submit(
+                                _encode_job,
+                                idx,
+                                target_bps,
+                                (need_idr or idx % 1500 == 0),
+                                loss_active,
+                                mae_vbv_ms,
+                            )
+                            need_idr = False
+                            idx += 1
                     else:
-                        target_bps = _select_bitrate(kind, est_bps, queue_backlog, overshoot)
-                        enc_fut = enc_pool.submit(
-                            _encode_job, idx, target_bps, (need_idr or idx % 129 == 0), loss_active
-                        )
-                        need_idr = False
-                        idx += 1
+                        bdp_bytes = cc.delivery_bps * max(0.020, cc.min_rtt_ms / 1000.0)
+                        excess_inflight = max(0, sched.inflight_bytes() - round(bdp_bytes))
+                        queue_backlog = sched.queued_bytes() + excess_inflight
+                        ti = cc.telemetry_dict(sched.queued_bytes(), len(sched.unacked))
+                        raw_bps = float(ti["delivery_rate_mbps"]) * 1_000_000.0
+                        if sched.queued_bytes() > 32_768:
+                            raw_bps = min(raw_bps, max(cc.delivery_bps, 0.5 * cc.pacing_bps) * 8.0)
+                        est_bps = raw_bps / wire_overhead
+                        max_queue_bytes = max(24_576, round(0.14 * max(cc.delivery_bps, 0.5 * cc.pacing_bps)))
+                        if idx > 0 and sched.queued_bytes() > max_queue_bytes:
+                            skipped_frames += 1
+                            unit_timings[idx + 1] = {
+                                "fid": idx, "pts_us": video.pts_us[idx], "t_capture": round(capture_times[idx], 6),
+                                "skipped_tx": True, "bytes": 0, "idr": False,
+                            }
+                            idx += 1
+                        else:
+                            target_bps = _select_bitrate(kind, est_bps, queue_backlog, overshoot)
+                            enc_fut = enc_pool.submit(
+                                _encode_job, idx, target_bps, (need_idr or idx % 129 == 0), loss_active
+                            )
+                            need_idr = False
+                            idx += 1
 
                 if idx >= n and enc_fut is None and not eos_enqueued:
                     sched.enqueue_eos()
@@ -1264,10 +1818,28 @@ def run_h264_udp_sender(
                         break
                     top_item = sched._heap[0][-1]
                     top_prio = top_item.priority
-                    bypass_cc = top_prio == sched.PRIO_CTRL
-                    bypass_cwnd = top_prio == sched.PRIO_RETX
-                    if not cc.can_send(now, sched.inflight_bytes(), bypass_cc=bypass_cc, bypass_cwnd=bypass_cwnd):
-                        break
+                    # Official MAE sets pacing_factor_=100.0f (goog_cc_network_control.cc L149)
+                    # while WebRTC's congestion window still bounds instantaneous bursts against router buffers.
+                    if mae_aimd is not None:
+                        # Aggressive MAE pacing (2.5x target/delivery, avoiding microsecond 40-pkt
+                        # drop-tail explosions in finite 80 ms tc/netem queues) + BDP cwnd guard.
+                        if top_prio != sched.PRIO_CTRL:
+                            if now < mae_next_send_at:
+                                break
+                            mae_cwnd = min(
+                                cc.max_inflight_bytes(),
+                                max(
+                                    14.0 * MAX_CHUNK_BYTES,
+                                    1.25 * (mae_aimd.target_bps / 8.0) * (max(0.020, cc.min_rtt_ms / 1000.0) + 0.020),
+                                ),
+                            )
+                            if top_prio != sched.PRIO_RETX and sched.inflight_bytes() > mae_cwnd:
+                                break
+                    else:
+                        bypass_cc = top_prio == sched.PRIO_CTRL
+                        bypass_cwnd = top_prio == sched.PRIO_RETX
+                        if not cc.can_send(now, sched.inflight_bytes(), bypass_cc=bypass_cc, bypass_cwnd=bypass_cwnd):
+                            break
                     item = sched.pop_next(now)
                     if item is None:
                         break
@@ -1281,6 +1853,9 @@ def run_h264_udp_sender(
                             ut["t_first_send"] = round(now, 6)
                         ut["t_last_send"] = round(now, 6)
                     cc.on_sent(len(item.wire_bytes), now, is_retrans=item.is_retrans)
+                    if mae_aimd is not None:
+                        pace_Bps = max(180_000.0 / 8.0, 2.5 * max(mae_aimd.target_bps / 8.0, cc.delivery_bps))
+                        mae_next_send_at = max(now - 0.002, mae_next_send_at) + len(item.wire_bytes) / pace_Bps
                     now = time.monotonic() - t0
 
                 if now - last_ts_t >= 0.025:
@@ -1296,7 +1871,8 @@ def run_h264_udp_sender(
                     })
                     last_ts_t = now
 
-                wait_s = min(0.001, max(0.0, cc._next_send_at - now)) if sched._heap else 0.001
+                next_send_t = mae_next_send_at if mae_aimd is not None else cc._next_send_at
+                wait_s = min(0.001, max(0.0, next_send_t - now)) if sched._heap else 0.001
                 if wait_s > 0.00005:
                     select.select([sock], [], [], wait_s)
 
@@ -1331,6 +1907,15 @@ def run_h264_udp_sender(
         "unit_timings": list(unit_timings.values()),
         "timeseries": timeseries,
     }
+    if mae_aimd is not None:
+        res["mae_telemetry"] = {
+            "vbv_tight_frames": int(mae_vbv_tight_frames),
+            "vbv_tight_switches": int(mae_vbv_tight_switches),
+            "vbv_tight_frac": round(mae_vbv_tight_frames / max(1, mae_enc_frames), 4),
+            "mean_vbv_ms": round(mae_vbv_sum / max(1, mae_enc_frames), 1),
+            "max_aggressive_state": round(float(mae_max_aggressive), 3),
+            "overuse_events": int(mae_aimd.overuse_events),
+        }
     write_json(output_dir / "sender.json", res)
     return res
 
