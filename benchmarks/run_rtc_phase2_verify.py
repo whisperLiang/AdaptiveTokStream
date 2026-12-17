@@ -84,6 +84,14 @@ CODEC_WORKERS = {
         "prior": CAL_ROOT / "pht_ld_r1_kref1_l8/stage-prior.json",
         "ext_site": EXT_DUAL,
     },
+    "grace_webrtc": {
+        "backend": "grace_webrtc",
+        "layers": None,
+        "reference_stage": None,
+        "checkpoint": ROOT / "third_party/grace/models/grace",
+        "prior": None,
+        "ext_site": EXT_DUAL,
+    },
 }
 
 METHOD_SPECS = {
@@ -215,6 +223,10 @@ METHOD_SPECS = {
     "H264_MAE_Style": {
         "runner": "h264",
         "h264_kind": "h264_mae",
+    },
+    "GRACE_WebRTC": {
+        "runner": "neural",
+        "codec_key": "grace_webrtc",
     },
     "LockedQP48_FullOnly": {
         "runner": "neural",
@@ -601,6 +613,61 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
     from adaptivetokstream.cli import _seed
     from adaptivetokstream.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
 
+    if codec_key == "grace_webrtc":
+        from adaptivetokstream.media import read_prepared, read_prepared_metadata
+        from benchmarks.baselines.grace_webrtc import (
+            GraceModelBank,
+            run_grace_udp_receiver,
+            run_grace_udp_sender,
+        )
+
+        _seed(272026)
+        compile_models = os.environ.get("ATS_GRACE_COMPILE", "1") == "1"
+        bank = GraceModelBank("cuda:0", compile_models=compile_models)
+        bank.warmup(role=role)
+        videos: dict[str, Any] = {}
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+            listener.bind(address)
+            listener.listen()
+            while True:
+                control, _ = listener.accept()
+                with control:
+                    data, descriptors, _, _ = socket.recv_fds(control, 4096, 1)
+                    if data == b"stop":
+                        return
+                    folder = Path(os.fsdecode(data))
+                    with socket.socket(fileno=descriptors[0]) as sock:
+                        job = json.loads((folder / "job.json").read_bytes())
+                        _seed(272026)
+                        run_to = float(job.get("timeout_s", TIMEOUT))
+                        if role == "tx":
+                            vname = job["video"]
+                            if vname not in videos:
+                                videos[vname] = read_prepared(Path(job["video_path"]))
+                            run_grace_udp_sender(
+                                sock,
+                                bank,
+                                videos[vname],
+                                delay_ms=int(job["delay_ms"]),
+                                initial_mbps=float(job["initial_mbps"]),
+                                output_dir=folder / "sender",
+                                timeout=run_to,
+                            )
+                        else:
+                            meta = read_prepared_metadata(Path(job["video_path"]))
+                            run_grace_udp_receiver(
+                                sock,
+                                bank,
+                                width=int(meta["width"]),
+                                height=int(meta["height"]),
+                                fps=float(meta["fps"]),
+                                pts_us=[int(x) for x in meta["pts_us"]],
+                                delay_ms=int(job["delay_ms"]),
+                                output_dir=folder / "receiver",
+                                timeout=run_to,
+                            )
+                    control.sendall(b"done")
+
     audit = rt.ReceiverReadAudit() if role == "rx" else None
     sample_method = {
         "native_ld": "Native_Dynamic_QP_Plus",
@@ -682,7 +749,8 @@ def start_neural_workers(
             proc = subprocess.Popen([PY_NATIVE, __file__, "worker", role, ck, addr], env=env)
             stack.callback(shutdown, proc, addr)
             workers[addr] = proc
-    deadline = time.monotonic() + TIMEOUT
+    start_to = max(TIMEOUT, 360.0) if (active_codec_keys is None or "grace_webrtc" in active_codec_keys) else TIMEOUT
+    deadline = time.monotonic() + start_to
     for addr, proc in workers.items():
         while not Path(addr).exists():
             if proc.poll() is not None or time.monotonic() > deadline:
@@ -704,8 +772,9 @@ def run_one_session(folder: Path, job: dict[str, Any], scratch: Path) -> None:
 
     h264_to = int(max(120, job.get("timeout_s", 120)))
     if job["runner"] == "neural":
-        cfg = build_config(job)
-        (folder / "effective.yaml").write_text(yaml.safe_dump(cfg.to_dict()))
+        if job["codec_key"] != "grace_webrtc":
+            cfg = build_config(job)
+            (folder / "effective.yaml").write_text(yaml.safe_dump(cfg.to_dict()))
         cinfo = CODEC_WORKERS[job["codec_key"]]
         env = _worker_env(cinfo["ext_site"])
         rx_cmd = [PY_NATIVE, __file__, "connect", "rx", str(scratch / f"{job['codec_key']}_rx"), str(folder), "0"]
@@ -766,9 +835,15 @@ def score_session(folder: Path, video: Any, ref_yuv: Path, cal_manifest: dict[st
             for k in ("decoder_source_pixel_reads", "sender_token_reads", "sender_reference_tensor_reads")
         ), f"{folder}: non-zero audit reads"
         audit_zero = True
-        nut = folder / "receiver/reconstruction.nut"
-        frames = suite._read_nut_frames(nut, len(video.pts_us))
-        nut.unlink()
+        npy_path = folder / "receiver/displayed_rgb.npy"
+        if npy_path.is_file():
+            arr = np.load(npy_path)
+            frames = [arr[i] for i in range(len(arr))]
+            npy_path.unlink()
+        else:
+            nut = folder / "receiver/reconstruction.nut"
+            frames = suite._read_nut_frames(nut, len(video.pts_us))
+            nut.unlink()
     else:
         assert rx.get("audit_zero_reads") is True, f"{folder}: H.264 audit failed"
         audit_zero = True

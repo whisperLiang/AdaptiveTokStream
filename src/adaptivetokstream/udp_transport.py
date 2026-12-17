@@ -597,7 +597,7 @@ class UdpCongestionControl:
     MIN_RATE_BPS = 40_000.0  # 320 kbps floor
     MAX_RATE_BPS = 4_000_000.0  # 32 Mbps ceiling
 
-    def __init__(self, initial_mbps: float, rtt_ms: float) -> None:
+    def __init__(self, initial_mbps: float, rtt_ms: float, *, loss_backoff_thresh: float = 0.025) -> None:
         self.pacing_bps = max(self.MIN_RATE_BPS, min(self.MAX_RATE_BPS, min(initial_mbps, 6.0) * 125_000.0))
         self._initial_bps = self.pacing_bps
         self.srtt_ms = max(5.0, float(rtt_ms))
@@ -611,6 +611,7 @@ class UdpCongestionControl:
         self._delivery_hist: deque[tuple[float, float]] = deque()
         self.max_delivery_bps = self.pacing_bps
         self.loss_ewma = 0.0
+        self.loss_backoff_thresh = float(loss_backoff_thresh)
         self.bytes_acked = 0
         self.retrans_packets = 0
         self.retrans_bytes = 0
@@ -739,7 +740,7 @@ class UdpCongestionControl:
             self._last_decrease_at = now
         elif (
             window_saturated
-            and loss_now > 0.025
+            and loss_now > self.loss_backoff_thresh
             and self.bytes_acked > 20_000
             and self.pacing_bps > 1.22 * max(self.delivery_bps, self.MIN_RATE_BPS)
             and now - self._last_decrease_at >= rtt_s

@@ -179,6 +179,7 @@ def main() -> int:
     parser.add_argument("--manifest-only", action="store_true")
     parser.add_argument("--methods", nargs="+", default=None)
     parser.add_argument("--max-clean-enc-ms", type=float, default=27.5)
+    parser.add_argument("--grace-max-clean-enc-ms", type=float, default=95.0)
     parser.add_argument("--cpu-workers", type=int, default=1)
     args = parser.parse_args()
 
@@ -258,11 +259,12 @@ def main() -> int:
         videos=videos,
         cal_manifest=cal_manifest,
         max_clean_enc_ms=args.max_clean_enc_ms,
+        grace_max_clean_enc_ms=args.grace_max_clean_enc_ms,
         prefix="v3bl-",
         cpu_workers=args.cpu_workers,
     )
     if args.methods and set(args.methods) != set(METHODS):
-        print("[blind24] partial --methods run complete; skipping full 6-method summary.", flush=True)
+        print(f"[blind24] partial --methods run complete; skipping full {len(METHODS)}-method summary.", flush=True)
         return 0
 
     # Collect & summarize full blind24 results

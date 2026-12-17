@@ -52,6 +52,7 @@ METHODS = (
     "PHT_v3_FullOnly",
     "H264_WebRTC_GCC",
     "H264_MAE_Style",
+    "GRACE_WebRTC",
 )
 PAIRS = (
     ("C-A (Overlap vs Native+)", "PHT_v3_k5_Overlap", "Native_Dynamic_QP_Plus"),
@@ -59,6 +60,7 @@ PAIRS = (
     ("C-Full (Overlap vs FullOnly)", "PHT_v3_k5_Overlap", "PHT_v3_FullOnly"),
     ("C-GCC (Overlap vs H264_GCC)", "PHT_v3_k5_Overlap", "H264_WebRTC_GCC"),
     ("C-MAE (Overlap vs H264_MAE)", "PHT_v3_k5_Overlap", "H264_MAE_Style"),
+    ("C-GRACE (Overlap vs GRACE)", "PHT_v3_k5_Overlap", "GRACE_WebRTC"),
     ("B-A (compact_ld vs Native+)", "PHT_v3_k5_Atomic", "Native_Dynamic_QP_Plus"),
 )
 
@@ -192,6 +194,8 @@ def extract_metrics(folder: Path) -> dict[str, Any]:
         "wasted_p1": len(pass1_units - commit_units),
         "k1_pct": round(100.0 * k1_cnt / max(1, len(pb_p)), 1),
         "degraded_ontime": degraded_ontime,
+        "partial_decoded_frames": int(rx.get("partial_decoded_frames", 0)),
+        "fast_resync_count": int(tx.get("grace_telemetry", {}).get("fast_resync_count", 0)),
         "audit_ok": bool(s.get("audit_zero_reads")),
     }
 
@@ -322,6 +326,7 @@ def execute_todo_jobs(
     videos: dict[str, Any],
     cal_manifest: dict[str, Any],
     max_clean_enc_ms: float = 27.5,
+    grace_max_clean_enc_ms: float = 95.0,
     prefix: str = "v3ov-",
     cpu_workers: int = 1,
 ) -> None:
@@ -421,7 +426,7 @@ def execute_todo_jobs(
             for grp_jobs in block_groups:
                 for attempt in range(4):
                     _wait_gpu_clear(own_pids)
-                    enc_readings: list[float] = []
+                    enc_checks: list[tuple[float, float]] = []
                     for job in grp_jobs:
                         idx_disp = done + 1 if attempt == 0 else done
                         folder = folder_fn(job)
@@ -441,7 +446,8 @@ def execute_todo_jobs(
                                 flush=True,
                             )
                         p2v.run_one_session(folder, job, scratch)
-                        enc_readings.append(_mean_enc_p_ms(folder))
+                        cap_ms = grace_max_clean_enc_ms if job["codec_key"] == "grace_webrtc" else max_clean_enc_ms
+                        enc_checks.append((_mean_enc_p_ms(folder), cap_ms))
                         pending.append(
                             pool.submit(
                                 p2v.score_session, folder, videos[job["video"]], refs[job["video"]], cal_manifest
@@ -449,7 +455,8 @@ def execute_todo_jobs(
                         )
                         if len(pending) >= 3:
                             pending.pop(0).result()
-                    if max(enc_readings, default=0.0) <= max_clean_enc_ms:
+                    foreign_now = _gpu_compute_pids() - own_pids
+                    if not foreign_now and all(enc <= cap for enc, cap in enc_checks):
                         break
                     for fut in pending:
                         fut.result()
@@ -457,7 +464,7 @@ def execute_todo_jobs(
                     print(
                         time.strftime("%H:%M:%S"),
                         f"[GPU-guard] RETRY block {grp_jobs[0]['split']}/{grp_jobs[0]['group']}: "
-                        f"enc_p_ms={[round(x, 1) for x in enc_readings]} > {max_clean_enc_ms}ms",
+                        f"enc_p_ms={[round(x, 1) for x, _ in enc_checks]} foreign={sorted(foreign_now)}",
                         flush=True,
                     )
                     time.sleep(15.0)
@@ -471,6 +478,7 @@ def main() -> int:
     parser.add_argument("--splits", nargs="+", default=["main24", "holdout24", "exp5"])
     parser.add_argument("--methods", nargs="+", default=None)
     parser.add_argument("--max-clean-enc-ms", type=float, default=27.5)
+    parser.add_argument("--grace-max-clean-enc-ms", type=float, default=95.0)
     parser.add_argument("--cpu-workers", type=int, default=1)
     args = parser.parse_args()
 
@@ -498,11 +506,12 @@ def main() -> int:
         videos=videos,
         cal_manifest=cal_manifest,
         max_clean_enc_ms=args.max_clean_enc_ms,
+        grace_max_clean_enc_ms=args.grace_max_clean_enc_ms,
         prefix="v3ov-",
         cpu_workers=args.cpu_workers,
     )
     if args.methods and set(args.methods) != set(METHODS):
-        print("[v3_overlap] partial --methods run complete; skipping full 6-method summary.", flush=True)
+        print(f"[v3_overlap] partial --methods run complete; skipping full {len(METHODS)}-method summary.", flush=True)
         return 0
 
     # Collect and summarize each split + combined 48-trace real panel
