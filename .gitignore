@@ -10,6 +10,7 @@ mutants/
 .ruff_cache/
 third_party/grace/
 third_party/mae/
+paper/
 
 # High-resolution raster exports are reproducible with scripts/plot_unified.py.
 /results/unified/figures/*.tiff
