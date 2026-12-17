@@ -9,18 +9,18 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.asset import VideoAssetLadder, encode_video, encode_video_ladder
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.evaluation import _qoe_metrics, _summarize_display, diagnostic_telemetry
-from adaptivetokstream.media import read_prepared
-from adaptivetokstream.metrics import QualityMetrics
-from adaptivetokstream.network import BandwidthTrace
-from adaptivetokstream.profiling import profile_codec, profile_codec_ladder, write_csv
-from adaptivetokstream.simulator import Simulation, make_hello, scheduler_for
 from benchmarks.pilot_mechanism import _freeze_train_calibration, _score_timeline
 from benchmarks.portable_statistics import swift_vod_qoe
+from sumi.asset import VideoAssetLadder, encode_video, encode_video_ladder
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.cli import _seed
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.evaluation import _qoe_metrics, _summarize_display, diagnostic_telemetry
+from sumi.media import read_prepared
+from sumi.metrics import QualityMetrics
+from sumi.network import BandwidthTrace
+from sumi.profiling import profile_codec, profile_codec_ladder, write_csv
+from sumi.simulator import Simulation, make_hello, scheduler_for
 
 
 def _run_cbr(

@@ -13,13 +13,13 @@ from statistics import mean, median
 
 import numpy as np
 
-from adaptivetokstream.backends.registry import BackendConfig, capabilities
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.network import BandwidthTrace
-from adaptivetokstream.profiling import write_csv
 from benchmarks.analyze_dynamic_streaming import L2_DIR, _holm_adjust
 from benchmarks.portable_statistics import crossed_bootstrap
 from benchmarks.run_ld_p0 import METHODS, competition_evidence
+from sumi.backends.registry import BackendConfig, capabilities
+from sumi.estimator import StagePriorEstimator
+from sumi.network import BandwidthTrace
+from sumi.profiling import write_csv
 
 SEED = 272026
 SAMPLES = 50_000
@@ -261,7 +261,7 @@ def audit(folder, job):
         "peak_backoff": max(e["backoff"] for e in tcp),
         "gap_ms": 1000 * gap,
     }
-    if job["method"] in ("ats", "legacy"):
+    if job["method"] in ("sumi", "legacy"):
         metric.update(replay_budget(inter))
     info = {
         "resume_ms": (resume["displayed_at"] - end) * 1000 if resume else None,
@@ -319,7 +319,7 @@ def summarize(pairs):
         dmr_low=dl,
         dmr_high=dh,
     )
-    if row["left"] == "ats" and row["right"] in PRIMARY:
+    if row["left"] == "sumi" and row["right"] in PRIMARY:
         row["p_two_sided"] = exact_p(delta)
     for k in ("fwd_B", "rev_B", "both", "left_only", "right_only", "neither"):
         key = k if k.endswith("_B") else k + "_contribution"
@@ -330,7 +330,7 @@ def summarize(pairs):
 def historical():
     """Published runs are a separate descriptive baseline, never pooled with reruns."""
     cases = {"loss_3.0pct": "loss3", "loss_5.0pct": "loss5", "outage_1000ms": "outage1000"}
-    labels = {"ATS_PHT_LD": "ats", "PHT_LD_Full_Only": "full", "Native_DCVC_LD": "native"}
+    labels = {"SUMI_PHT_LD": "sumi", "PHT_LD_Full_Only": "full", "Native_DCVC_LD": "native"}
     groups = defaultdict(list)
     for fname in ("e4_group_b.csv", "e3_2_stress.csv"):
         with (L2_DIR / fname).open() as f:
@@ -377,13 +377,13 @@ def analyze(root):
                     }
                 )
         for left, right in [
-            ("ats", "legacy"),
-            ("ats", "stage5"),
-            ("ats", "native"),
-            ("ats", "full"),
+            ("sumi", "legacy"),
+            ("sumi", "stage5"),
+            ("sumi", "native"),
+            ("sumi", "full"),
             ("stage5", "full"),
         ]:
-            comp = [matched(b, left, right) for b in blocks.values() if b["ats"]["case"] == case]
+            comp = [matched(b, left, right) for b in blocks.values() if b["sumi"]["case"] == case]
             if comp:
                 pairs.extend(comp)
                 contrasts.append(summarize(comp))

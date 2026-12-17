@@ -14,12 +14,12 @@
 在仓库根目录运行。使用已准备好的权重、CUDA 扩展、视频、冻结校准表与 Level 2 实验环境。以下示例使用本机路径。先做双端回环检查，回环未注入网络损伤。
 
 ```bash
-export ATS_EXTENSION_DIR="$HOME/CP-AdapTok/.build/pht-tok/dual/site"
-export PYTHONPATH="$PWD/src:$PWD/artifacts/env/native:$ATS_EXTENSION_DIR:$PWD"
-export ATS_CP_PHT_TOK="$PWD/third_party/CP-AdapTok-pht-tok"
+export SUMI_EXTENSION_DIR="$HOME/CP-AdapTok/.build/pht-tok/dual/site"
+export PYTHONPATH="$PWD/src:$PWD/artifacts/env/native:$SUMI_EXTENSION_DIR:$PWD"
+export SUMI_CP_PHT_TOK="$PWD/third_party/CP-AdapTok-pht-tok"
 export PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=4
 py="$HOME/CP-AdapTok/.venv-native/bin/python"
-flock /tmp/cp-adaptok-h100.lock "$py" -m adaptivetokstream socket-demo \
+flock /tmp/cp-adaptok-h100.lock "$py" -m sumi socket-demo \
   --config configs/ld_p1.yaml --prepared artifacts/data/uvg/ReadySteadyGo \
   --prior artifacts/dynamic_streaming_eval/calibration/pht_ld_l8/stage-prior.json \
   --output artifacts/ld_p1_demo

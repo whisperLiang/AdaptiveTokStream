@@ -1,9 +1,9 @@
 import pytest
 
-from adaptivetokstream.asset import encode_video
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.network import BandwidthTrace
-from adaptivetokstream.simulator import simulate
+from sumi.asset import encode_video
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.network import BandwidthTrace
+from sumi.simulator import simulate
 
 
 @pytest.mark.parametrize("frames_per_unit", [1, 8, 16])

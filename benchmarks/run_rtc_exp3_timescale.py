@@ -41,7 +41,7 @@ def _exp3_methods(suite_name: str) -> tuple[tuple[str, ...], str, str]:
             "PHT_v3_k5_Atomic",
             "PHT_v3_k5_Overlap",
         )
-    return CORE_NEURAL_METHODS, "PHT_v2_FullOnly", "ATS_PHT_v2_kref1"
+    return CORE_NEURAL_METHODS, "PHT_v2_FullOnly", "SUMI_PHT_v2_kref1"
 
 
 def build_exp3_grid(trace_dir: Path) -> list[dict[str, Any]]:
@@ -133,7 +133,7 @@ def _plot_heatmap(
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    _, full_name, ats_name = _exp3_methods(suite_name)
+    _, full_name, sumi_name = _exp3_methods(suite_name)
     amps = list(AMPLITUDES_PCT)
     pers = list(PERIODS_MS)
 
@@ -147,10 +147,10 @@ def _plot_heatmap(
         return arr
 
     panels = [
-        (_mat("dqoe_vs_native"), f"ΔQoE ({ats_name} - Native Dynamic-QP+)", "RdBu", 0.0, "{:+.3f}"),
-        (_mat("dage95_vs_native"), f"ΔAge P95 ms ({ats_name} - Native; <0 better)", "RdBu_r", 0.0, "{:+.0f}"),
-        (_mat("dqoe_vs_fullonly"), f"ΔQoE ({ats_name} - {full_name})", "RdBu", 0.0, "{:+.3f}"),
-        (_mat("ats_cancelled_kb"), f"{ats_name} Cancelled Optional Bytes (KB)", "YlGn", None, "{:.1f}"),
+        (_mat("dqoe_vs_native"), f"ΔQoE ({sumi_name} - Native Dynamic-QP+)", "RdBu", 0.0, "{:+.3f}"),
+        (_mat("dage95_vs_native"), f"ΔAge P95 ms ({sumi_name} - Native; <0 better)", "RdBu_r", 0.0, "{:+.0f}"),
+        (_mat("dqoe_vs_fullonly"), f"ΔQoE ({sumi_name} - {full_name})", "RdBu", 0.0, "{:+.3f}"),
+        (_mat("sumi_cancelled_kb"), f"{sumi_name} Cancelled Optional Bytes (KB)", "YlGn", None, "{:.1f}"),
     ]
 
     fig, axes = plt.subplots(2, 2, figsize=(13, 8.2))
@@ -182,7 +182,7 @@ def _plot_heatmap(
 
 
 def aggregate_exp3(out_dir: Path, jobs: list[dict[str, Any]], *, suite_name: str = "v2") -> dict[str, Any]:
-    methods_cfg, full_name, ats_name = _exp3_methods(suite_name)
+    methods_cfg, full_name, sumi_name = _exp3_methods(suite_name)
     rows: list[dict[str, Any]] = []
     meta_by_key = {(j["scenario"], j["video"], j["method"]): j for j in jobs}
     for j in jobs:
@@ -231,17 +231,17 @@ def aggregate_exp3(out_dir: Path, jobs: list[dict[str, Any]], *, suite_name: str
                 }
             nat = cell_methods["Native_Dynamic_QP_Plus"]
             full = cell_methods[full_name]
-            ats = cell_methods[ats_name]
+            sumi = cell_methods[sumi_name]
             cell_delta = {
-                "dqoe_vs_native": round((ats["qoe"] or 0.0) - (nat["qoe"] or 0.0), 4),
-                "dage95_vs_native": round((ats["l_e2e_age_p95_ms"] or 0.0) - (nat["l_e2e_age_p95_ms"] or 0.0), 2),
-                "ddmr_vs_native": round((ats["deadline_miss_rate"] or 0.0) - (nat["deadline_miss_rate"] or 0.0), 4),
-                "dvmaf_vs_native": round((ats["mean_vmaf"] or 0.0) - (nat["mean_vmaf"] or 0.0), 3),
-                "dqoe_vs_fullonly": round((ats["qoe"] or 0.0) - (full["qoe"] or 0.0), 4),
-                "dage95_vs_fullonly": round((ats["l_e2e_age_p95_ms"] or 0.0) - (full["l_e2e_age_p95_ms"] or 0.0), 2),
-                "ddmr_vs_fullonly": round((ats["deadline_miss_rate"] or 0.0) - (full["deadline_miss_rate"] or 0.0), 4),
-                "dvmaf_vs_fullonly": round((ats["mean_vmaf"] or 0.0) - (full["mean_vmaf"] or 0.0), 3),
-                "ats_cancelled_kb": round((ats["cancelled_opt_bytes"] or 0.0) / 1024.0, 2),
+                "dqoe_vs_native": round((sumi["qoe"] or 0.0) - (nat["qoe"] or 0.0), 4),
+                "dage95_vs_native": round((sumi["l_e2e_age_p95_ms"] or 0.0) - (nat["l_e2e_age_p95_ms"] or 0.0), 2),
+                "ddmr_vs_native": round((sumi["deadline_miss_rate"] or 0.0) - (nat["deadline_miss_rate"] or 0.0), 4),
+                "dvmaf_vs_native": round((sumi["mean_vmaf"] or 0.0) - (nat["mean_vmaf"] or 0.0), 3),
+                "dqoe_vs_fullonly": round((sumi["qoe"] or 0.0) - (full["qoe"] or 0.0), 4),
+                "dage95_vs_fullonly": round((sumi["l_e2e_age_p95_ms"] or 0.0) - (full["l_e2e_age_p95_ms"] or 0.0), 2),
+                "ddmr_vs_fullonly": round((sumi["deadline_miss_rate"] or 0.0) - (full["deadline_miss_rate"] or 0.0), 4),
+                "dvmaf_vs_fullonly": round((sumi["mean_vmaf"] or 0.0) - (full["mean_vmaf"] or 0.0), 3),
+                "sumi_cancelled_kb": round((sumi["cancelled_opt_bytes"] or 0.0) / 1024.0, 2),
             }
             grid[(amp, per)] = cell_delta
             grid_json[f"amp{amp}_per{per}ms"] = {"methods": cell_methods, "deltas": cell_delta}
@@ -258,7 +258,7 @@ def aggregate_exp3(out_dir: Path, jobs: list[dict[str, Any]], *, suite_name: str
 
     md = [f"# Exp 3: Network Fluctuation Timescale & Amplitude Sensitivity (`{suite_name}`)\n"]
     md.append(f"- Total completed sessions: **{len(rows)}** | `all_audit_zero`: `{summary_obj['all_audit_zero']}` | `all_rc_zero`: `{summary_obj['all_rc_zero']}`\n")
-    md.append(f"## ΔQoE (`{ats_name} - Native_Dynamic_QP_Plus`)\n")
+    md.append(f"## ΔQoE (`{sumi_name} - Native_Dynamic_QP_Plus`)\n")
     header = "| Amp \\\\ Period | " + " | ".join(f"{p} ms" for p in PERIODS_MS) + " |"
     sep = "|---:|" + "---:|" * len(PERIODS_MS)
     md.extend([header, sep])
@@ -266,13 +266,13 @@ def aggregate_exp3(out_dir: Path, jobs: list[dict[str, Any]], *, suite_name: str
         vals = " | ".join(f"{grid[(amp, p)]['dqoe_vs_native']:+.3f}" for p in PERIODS_MS)
         md.append(f"| {amp}% | {vals} |")
 
-    md.append(f"\n## ΔAge P95 ms (`{ats_name} - Native_Dynamic_QP_Plus`)\n")
+    md.append(f"\n## ΔAge P95 ms (`{sumi_name} - Native_Dynamic_QP_Plus`)\n")
     md.extend([header, sep])
     for amp in AMPLITUDES_PCT:
         vals = " | ".join(f"{grid[(amp, p)]['dage95_vs_native']:+.1f}" for p in PERIODS_MS)
         md.append(f"| {amp}% | {vals} |")
 
-    md.append(f"\n## ΔQoE (`{ats_name} - {full_name}`)\n")
+    md.append(f"\n## ΔQoE (`{sumi_name} - {full_name}`)\n")
     md.extend([header, sep])
     for amp in AMPLITUDES_PCT:
         vals = " | ".join(f"{grid[(amp, p)]['dqoe_vs_fullonly']:+.3f}" for p in PERIODS_MS)
@@ -296,7 +296,7 @@ def run_suite(out_dir: Path, *, resume: bool, suite_name: str = "v2") -> None:
         Path(__file__),
         ROOT / "benchmarks/run_rtc_phase2_verify.py",
         ROOT / "benchmarks/kernel_tcp_emulator.py",
-        *sorted((ROOT / "src/adaptivetokstream").rglob("*.py")),
+        *sorted((ROOT / "src/sumi").rglob("*.py")),
     ]
     manifest = json.dumps({
         "jobs": jobs,

@@ -9,33 +9,33 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from adaptivetokstream.backends.contracts import FrameBatch
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.backends.upstream import checkout, upstream_import
-from adaptivetokstream.backends.worker import IsolatedDecoder
-from adaptivetokstream.buffer import ProgressiveReceiver
+from sumi.backends.contracts import FrameBatch
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.backends.upstream import checkout, upstream_import
+from sumi.backends.worker import IsolatedDecoder
+from sumi.buffer import ProgressiveReceiver
 
 pytestmark = pytest.mark.model
 
 
 @pytest.fixture
 def inputs():
-    if not os.environ.get("ATS_GPU_FIXTURE") or not os.environ.get("ATS_PREDICTIVE_WEIGHTS"):
-        pytest.skip("requires ATS_GPU_FIXTURE and ATS_PREDICTIVE_WEIGHTS for CUDA test")
+    if not os.environ.get("SUMI_GPU_FIXTURE") or not os.environ.get("SUMI_PREDICTIVE_WEIGHTS"):
+        pytest.skip("requires SUMI_GPU_FIXTURE and SUMI_PREDICTIVE_WEIGHTS for CUDA test")
     import torch
 
     if not torch.cuda.is_available():
         pytest.skip("native predictive network requires CUDA")
     torch.set_num_threads(4)
     torch.manual_seed(42)
-    folder = Path(os.environ["ATS_GPU_FIXTURE"])
+    folder = Path(os.environ["SUMI_GPU_FIXTURE"])
     source = np.load(folder / "frames.npy", mmap_mode="r")[:19].copy()
     metadata = json.loads((folder / "video.json").read_text())
     return torch, source, tuple(metadata["pts_us"][:19]), metadata["frames_sha256"]
 
 
 def archive(name, input_digest, records, identity):
-    if output := os.environ.get("ATS_TEST_EVIDENCE"):
+    if output := os.environ.get("SUMI_TEST_EVIDENCE"):
         p = Path(output) / f"{name}-equivalence.json"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps({"input_sha256": input_digest, "weights": identity.weights_sha256,
@@ -58,10 +58,10 @@ def batches(rgb, pts, delay):
     ("pht_ld", "drec", 8), ("pht_hts", "drec", 8),
 ])
 def test_pht_tok_native_bytes_incremental_and_dynamic_reference(inputs, backend, variant, layers):
-    if os.environ.get("ATS_TEST_FAMILY") != "pht_tok":
+    if os.environ.get("SUMI_TEST_FAMILY") != "pht_tok":
         pytest.skip("run PHT-Tok and official CUDA extensions in separate interpreters")
     torch, rgb, pts, input_digest = inputs
-    weights = Path(os.environ["ATS_PREDICTIVE_WEIGHTS"])
+    weights = Path(os.environ["SUMI_PREDICTIVE_WEIGHTS"])
     b = build_backend(BackendConfig(backend, variant, layers, checkpoint=weights))
     tx = b.create_encoder()
     rx = ProgressiveReceiver(b.create_decoder(), b.identity, b.capabilities)
@@ -113,10 +113,10 @@ def test_pht_tok_native_bytes_incremental_and_dynamic_reference(inputs, backend,
 
 @pytest.mark.parametrize("name", ["pht_ld", "pht_hts"])
 def test_pht_tok_isolated_worker_matches_gpu_output_and_recovers(inputs, name):
-    if os.environ.get("ATS_TEST_FAMILY") != "pht_tok":
+    if os.environ.get("SUMI_TEST_FAMILY") != "pht_tok":
         pytest.skip("run PHT-Tok and official CUDA extensions in separate interpreters")
     torch, rgb, pts, _ = inputs
-    backend = build_backend(BackendConfig(name, checkpoint=Path(os.environ["ATS_PREDICTIVE_WEIGHTS"])))
+    backend = build_backend(BackendConfig(name, checkpoint=Path(os.environ["SUMI_PREDICTIVE_WEIGHTS"])))
     encoder = backend.create_encoder()
     direct = backend.create_decoder()
     worker = backend.create_decoder(isolated=True)
@@ -152,10 +152,10 @@ def test_pht_tok_isolated_worker_matches_gpu_output_and_recovers(inputs, name):
 
 
 @pytest.mark.parametrize("name", ["native_ld", "native_hts"])
-@pytest.mark.parametrize("variant,weight_env", [("drec", "ATS_OFFICIAL_WEIGHTS"),
-                                                ("matched-drec", "ATS_PREDICTIVE_WEIGHTS")])
+@pytest.mark.parametrize("variant,weight_env", [("drec", "SUMI_OFFICIAL_WEIGHTS"),
+                                                ("matched-drec", "SUMI_PREDICTIVE_WEIGHTS")])
 def test_pht_tok_native_drec_controls(inputs, name, variant, weight_env):
-    if os.environ.get("ATS_TEST_FAMILY") != "pht_tok" or not os.environ.get(weight_env):
+    if os.environ.get("SUMI_TEST_FAMILY") != "pht_tok" or not os.environ.get(weight_env):
         pytest.skip(f"requires PHT-Tok and {weight_env}")
     torch, rgb, pts, _ = inputs
     backend = build_backend(BackendConfig(name, variant, checkpoint=Path(os.environ[weight_env])))
@@ -186,13 +186,13 @@ def test_pht_tok_native_drec_controls(inputs, name, variant, weight_env):
 
 @pytest.mark.parametrize("name", ["native_ld", "native_hts"])
 def test_native_dcvc_bytes_and_frames(inputs, name, tmp_path):
-    if os.environ.get("ATS_TEST_FAMILY") != "native":
+    if os.environ.get("SUMI_TEST_FAMILY") != "native":
         pytest.skip("run native and PHT-Tok CUDA extensions in separate interpreters")
     torch, rgb, pts, input_digest = inputs
-    b = build_backend(BackendConfig(name, checkpoint=Path(os.environ["ATS_PREDICTIVE_WEIGHTS"])))
-    weights = Path(os.environ["ATS_PREDICTIVE_WEIGHTS"])
+    b = build_backend(BackendConfig(name, checkpoint=Path(os.environ["SUMI_PREDICTIVE_WEIGHTS"])))
+    weights = Path(os.environ["SUMI_PREDICTIVE_WEIGHTS"])
     subprocess.run([sys.executable, str(Path(__file__).with_name("native_control.py")),
-                    name, str(weights), os.environ["ATS_GPU_FIXTURE"], str(tmp_path)], check=True)
+                    name, str(weights), os.environ["SUMI_GPU_FIXTURE"], str(tmp_path)], check=True)
     timing = json.loads((tmp_path / "timings.json").read_bytes())
     tx = b.create_encoder()
     rx = ProgressiveReceiver(b.create_decoder(isolated=True), b.identity, b.capabilities)
@@ -233,13 +233,13 @@ def test_compact_ld_native_roundtrip_and_references(inputs):
     """Repack real PHT2 records, including all incremental decode boundaries."""
     from fractions import Fraction
 
-    from adaptivetokstream.backends.ld_wire import compact_unit, native_fragment
-    from adaptivetokstream.protocol import Hello, data_wire_bytes, read_unit, write_unit
+    from sumi.backends.ld_wire import compact_unit, native_fragment
+    from sumi.protocol import Hello, data_wire_bytes, read_unit, write_unit
 
-    if os.environ.get("ATS_TEST_FAMILY") != "pht_tok":
+    if os.environ.get("SUMI_TEST_FAMILY") != "pht_tok":
         pytest.skip("PHT-Tok GPU runtime required")
     torch, rgb, pts, input_digest = inputs
-    weights = Path(os.environ["ATS_PREDICTIVE_WEIGHTS"])
+    weights = Path(os.environ["SUMI_PREDICTIVE_WEIGHTS"])
     b = build_backend(BackendConfig("pht_ld", "drec", 8, checkpoint=weights))
     tx = b.create_encoder()
     rx = ProgressiveReceiver(b.create_decoder(), b.identity, b.capabilities)

@@ -399,7 +399,7 @@ class Playback:
             c_p50_s = self.service_tracker.render_ms(target, p95=False) / 1000.0
             c_p95_s = self.service_tracker.render_ms(target, p95=True) / 1000.0
             # Live dead-frame guard: if even the last frame in the chunk will expire before
-            # rendering can finish, downgrade to fast commit_only so the Base-Anchor chain stays intact.
+            # rendering can finish, downgrade to fast commit_only so the reference chain stays intact.
             if self.hello.mode == "live" and state.frames is None and c_p50_s > 0.005:
                 last_due = self.nominal(d.frame_ids[-1]) + self.stall_seconds
                 if now + 0.80 * c_p50_s > last_due:

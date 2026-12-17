@@ -1,6 +1,6 @@
 import pytest
 
-from adaptivetokstream.transport import FrameReader, frame_message
+from sumi.transport import FrameReader, frame_message
 
 
 def test_length_prefixed_messages_survive_arbitrary_tcp_chunks():

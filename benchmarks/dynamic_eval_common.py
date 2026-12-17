@@ -12,11 +12,11 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.evaluation import _qoe_metrics, _summarize_display
-from adaptivetokstream.media import PreparedVideo
-from adaptivetokstream.metrics import QualityMetrics, _resolve_vmaf_binary, _write_yuv420p
+from sumi.evaluation import _qoe_metrics, _summarize_display
+from sumi.media import PreparedVideo
+from sumi.metrics import QualityMetrics, _resolve_vmaf_binary, _write_yuv420p
 
-REF_YUV_CACHE = Path("/dev/shm/ats_vmaf_refs")
+REF_YUV_CACHE = Path("/dev/shm/sumi_vmaf_refs")
 _VMAF_EXEC = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
 
@@ -38,7 +38,7 @@ def compute_vmaf_cached(ref_yuv: Path, rec_rgb: np.ndarray, *, threads: int = 8)
         return []
     _, _, h, w = rec_rgb.shape
     shm_ok = Path("/dev/shm").is_dir() and shutil.disk_usage("/dev/shm").free >= 4 * 1024**3
-    with tempfile.TemporaryDirectory(prefix="ats-vmaf-", dir="/dev/shm" if shm_ok else None) as scratch:
+    with tempfile.TemporaryDirectory(prefix="sumi-vmaf-", dir="/dev/shm" if shm_ok else None) as scratch:
         dis = Path(scratch) / "dis.yuv"
         out_j = Path(scratch) / "out.json"
         _write_yuv420p(rec_rgb, dis)

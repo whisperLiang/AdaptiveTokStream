@@ -10,14 +10,13 @@ from .contracts import CodecCapabilities, ProgressiveBackend, require_int
 QP_GRID = (16, 32, 48, 63)
 QP_GRID_LD = tuple(range(8, 64))
 BUDGET_GRID = (1, 2, 3, 4, 5, 6, 7)
-SF_VARIANTS = (None, "adaptive", "uniform")
 PHT_PRECISIONS = (None, "fp16", "drec")
 NATIVE_VARIANTS = (None, "drec", "matched-drec")
 
 
 @dataclass(frozen=True, slots=True)
 class BackendConfig:
-    backend: str = "sf_adaptok"
+    backend: str = "pht_ld"
     variant: str | None = None
     layers: int | None = None
     reference_stage: int | None = None
@@ -33,25 +32,11 @@ class _Spec:
     layers: int
 
     def capabilities(self, config: BackendConfig) -> CodecCapabilities:
-        if self.family == "sf_adaptok":
-            return _sf_adaptok_capabilities(config)
         if self.family == "adaptok":
             return _adaptok_capabilities(config, atomic=self.layers == 1)
         if self.family == "native":
             return _native_capabilities(config, self.frames)
         return _pht_tok_capabilities(config, self.frames, self.layers)
-
-
-def _sf_adaptok_capabilities(config: BackendConfig) -> CodecCapabilities:
-    layers = 7 if config.layers is None else config.layers
-    if type(layers) is not int or layers not in (7, 12):
-        raise ValueError("SF-AdapTok supports 7 (standard) or 12 (fine nested) progressive tiers")
-    if config.reference_stage is not None:
-        raise ValueError("SF-AdapTok uses a locked Stage-1 Base-Anchor")
-    if config.variant not in SF_VARIANTS:
-        raise ValueError("SF-AdapTok variant must be adaptive or uniform")
-    require_int(config.tile_batch_size, 1, 135, "tile batch size")
-    return CodecCapabilities(4, layers, reference_stage=1, intra_frames_per_unit=4, intra_layers=layers)
 
 
 def _adaptok_capabilities(config: BackendConfig, *, atomic: bool = False) -> CodecCapabilities:
@@ -88,7 +73,6 @@ def _pht_tok_capabilities(config: BackendConfig, frames: int, nominal: int) -> C
 
 
 _REGISTRY = {
-    "sf_adaptok": _Spec("sf_adaptok", 4, 7),
     "pht_ld": _Spec("pht_tok", 1, 8),
     "pht_hts": _Spec("pht_tok", 8, 8),
     "native_ld": _Spec("native", 1, 1),
@@ -116,11 +100,8 @@ def capabilities(config: BackendConfig) -> CodecCapabilities:
 def _default_checkpoint(family: str) -> Path | None:
     from .upstream import ROOT
 
-    if family == "sf_adaptok":
-        override = os.environ.get("ATS_SF_ADAPTOK_WEIGHTS")
-        return Path(override) if override else ROOT / "artifacts/weights/SF-AdapTok"
     if family == "pht_tok":
-        override = os.environ.get("ATS_PHT_TOK_WEIGHTS")
+        override = os.environ.get("SUMI_PHT_TOK_WEIGHTS")
         return Path(override) if override else ROOT / "artifacts/weights/PHT-Tok"
     return None
 
@@ -134,20 +115,11 @@ def build_backend(config: BackendConfig) -> ProgressiveBackend:
     if checkpoint is None:
         raise ValueError(f"supply --checkpoint for {config.backend}")
     factories: dict[str, Callable[..., ProgressiveBackend]] = {
-        "sf_adaptok": _sf_adaptok,
         "adaptok": _adaptok,
         "pht_tok": _pht_tok,
         "native": _native,
     }
     return factories[spec.family](config, caps, checkpoint.resolve())
-
-
-def _sf_adaptok(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:
-    from .sf_adaptok import SFAdapTokBackend
-
-    return SFAdapTokBackend(
-        config.variant or "adaptive", checkpoint, config.device, layers=caps.layers,
-    )
 
 
 def _adaptok(config: BackendConfig, caps: CodecCapabilities, checkpoint: Path) -> ProgressiveBackend:

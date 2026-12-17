@@ -11,7 +11,12 @@ from time import perf_counter
 
 import numpy as np
 
-from adaptivetokstream.asset import (
+from benchmarks.experiments import (
+    replay_identity,
+    replay_is_complete,
+    verify_source_metadata,
+)
+from sumi.asset import (
     VideoAsset,
     VideoAssetLadder,
     cache_key,
@@ -19,26 +24,21 @@ from adaptivetokstream.asset import (
     encode_video_ladder,
     load_vod_asset,
 )
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.evaluation import _qoe_metrics, _summarize_display
-from adaptivetokstream.media import (
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.buffer import ProgressiveReceiver
+from sumi.cli import _seed
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.evaluation import _qoe_metrics, _summarize_display
+from sumi.media import (
     FrameAssembler,
     PreparedVideo,
     read_prepared,
     read_prepared_metadata,
     write_json,
 )
-from adaptivetokstream.metrics import QualityMetrics
-from adaptivetokstream.profiling import profile_codec, profile_codec_ladder, write_csv
-from adaptivetokstream.simulator import Simulation, configured_trace, make_hello, scheduler_for
-from benchmarks.experiments import (
-    replay_identity,
-    replay_is_complete,
-    verify_source_metadata,
-)
+from sumi.metrics import QualityMetrics
+from sumi.profiling import profile_codec, profile_codec_ladder, write_csv
+from sumi.simulator import Simulation, configured_trace, make_hello, scheduler_for
 
 
 class DisplayEvaluator:

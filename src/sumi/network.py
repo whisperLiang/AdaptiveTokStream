@@ -40,7 +40,7 @@ class BandwidthTrace:
         if not path.is_file():
             raise FileNotFoundError(f"Network trace missing: {path}")
         module_path = Path(swift_path) / "streamer/common.py"
-        spec = importlib.util.spec_from_file_location("_adaptivetok_swift_common", module_path)
+        spec = importlib.util.spec_from_file_location("_sumi_swift_common", module_path)
         if spec is None or spec.loader is None:
             raise FileNotFoundError(module_path)
         module = importlib.util.module_from_spec(spec)
@@ -52,7 +52,7 @@ class BandwidthTrace:
             sys.dont_write_bytecode = prev_dont_write
         # The upstream loader only accepts directories. A temporary symlink selects
         # one original trace without copying or rewriting its samples/timestamps.
-        with tempfile.TemporaryDirectory(prefix="adaptivetok-trace-") as folder:
+        with tempfile.TemporaryDirectory(prefix="sumi-trace-") as folder:
             os.symlink(path, Path(folder) / path.name)
             times, bw, _ = module.load_trace(folder + os.sep)
         return cls(times[0], bw[0])

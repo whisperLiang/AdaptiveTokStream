@@ -14,9 +14,9 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from adaptivetokstream.backends.registry import BackendConfig, capabilities
-from adaptivetokstream.media import write_json
-from adaptivetokstream.profiling import freeze_prior
+from sumi.backends.registry import BackendConfig, capabilities
+from sumi.media import write_json
+from sumi.profiling import freeze_prior
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,8 +75,7 @@ class Matrix:
         spec = self.plan["cases"][case]
         backend = spec["backend"]
         family = (
-            "sf_adaptok" if backend == "sf_adaptok"
-            else "adaptok" if backend in ("adaptok", "adaptok_budget")
+            "adaptok" if backend in ("adaptok", "adaptok_budget")
             else "pht_tok" if backend.startswith("pht_")
             else "native"
         )
@@ -86,7 +85,7 @@ class Matrix:
                        [str(ROOT / "src"), *runt["paths"]]
                    ))
         if "extensions" in runt:
-            env["ATS_EXTENSION_DIR"] = runt["extensions"]
+            env["SUMI_EXTENSION_DIR"] = runt["extensions"]
         weights = Path(runt["weights"])
         codec = {"backend": backend, "variant": spec.get("variant"), "layers": spec.get("layers"),
                  "checkpoint": str(weights)}
@@ -95,7 +94,7 @@ class Matrix:
     def call(self, case, command, directory, **options):
         python, env, codec = self.environment_for(case)
         flags = {**codec, "seed": self.plan["seed"], "output": directory, **options}
-        cli = [python, "-m", "adaptivetokstream", command]
+        cli = [python, "-m", "sumi", command]
         for key, value in flags.items():
             if value is not None and value is not False:
                 cli.append(f"--{key.replace('_', '-')}")
@@ -212,7 +211,7 @@ class Matrix:
                 for trace in cfg["traces"]:
                     for seed in cfg["random_seeds"] if trace == "random" else (self.plan["seed"],):
                         yield mode, policy, trace, seed, cfg["default_delay_ms"][mode]
-                if case in ("pht-ld", "pht-hts", "sf-adaptok"):
+                if case in ("pht-ld", "pht-hts"):
                     for delay in cfg["delay_ms"]:
                         if delay != cfg["default_delay_ms"][mode]:
                             yield mode, policy, "stable", self.plan["seed"], delay

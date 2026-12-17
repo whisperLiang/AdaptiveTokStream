@@ -10,18 +10,18 @@ to verify real layered decodability and compute exact reconstruction quality.
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.media import PreparedVideo, write_json
-from adaptivetokstream.metrics import QualityMetrics
 from benchmarks.baselines.abr import SegmentManifest, SegmentRep
+from sumi.media import PreparedVideo, write_json
+from sumi.metrics import QualityMetrics
 
 SHVC_ROOT = Path("third_party/swift/baselines/shvc")
 SHVC_ARTIFACT_BIN = Path("artifacts/bin/shvc")
@@ -155,7 +155,7 @@ def encode_shvc_clip(
             "Run `bash scripts/build_shvc.sh` first."
         )
     t, _, h, w = frames_chw.shape
-    with tempfile.TemporaryDirectory(prefix="ats-shvc-") as tmp_str:
+    with tempfile.TemporaryDirectory(prefix="sumi-shvc-") as tmp_str:
         tmp = Path(tmp_str)
         in_yuv = tmp / "in.yuv"
         _rgb_to_yuv420(frames_chw, in_yuv, fps)

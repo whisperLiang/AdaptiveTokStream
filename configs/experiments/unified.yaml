@@ -31,8 +31,6 @@ qoe:
   quality_change_weight: 0.05
   latency_per_second: 0.05
 cases:
-  sf-adaptok: {backend: sf_adaptok, variant: adaptive, primary: true, role: ours}
-  sf-adaptok-uniform: {backend: sf_adaptok, variant: uniform, role: ablation}
   pht-ld: {backend: pht_ld, variant: fp16, layers: 8, primary: true, role: ours}
   pht-hts: {backend: pht_hts, variant: fp16, layers: 8, primary: true, role: ours}
   pht-ld-l16: {backend: pht_ld, variant: fp16, layers: 16, role: sensitivity}

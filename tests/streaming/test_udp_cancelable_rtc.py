@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from adaptivetokstream.backends.contracts import (
+from sumi.backends.contracts import (
     CodecCapabilities,
     CodecIdentity,
     DecodeCost,
@@ -17,15 +17,15 @@ from adaptivetokstream.backends.contracts import (
     PrefixPoint,
     make_unit,
 )
-from adaptivetokstream.backends.registry import BackendConfig
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.protocol import Hello, read_hello
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
-from adaptivetokstream.streaming import StreamSender
-from adaptivetokstream.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
-from adaptivetokstream.udp_transport import (
+from sumi.backends.registry import BackendConfig
+from sumi.buffer import ProgressiveReceiver
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.estimator import StagePriorEstimator
+from sumi.protocol import Hello, read_hello
+from sumi.scheduler import AdaptiveScheduler, Policy
+from sumi.streaming import StreamSender
+from sumi.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
+from sumi.udp_transport import (
     MAX_CHUNK_BYTES,
     TIER_BASE,
     TIER_OPT,
@@ -365,7 +365,7 @@ def test_choose_encoding_plan_honors_fixed_qp_under_dynamic_policies() -> None:
                     "vmaf": 70.0 + qp * 0.2 + s * 1.5, "decode_ms": 8.0,
                 })
     prior = StagePriorEstimator(rows=rows, ref_tier_rows=[r for r in rows if not r["intra"]])
-    from adaptivetokstream.scheduler import SendState
+    from sumi.scheduler import SendState
 
     st = SendState(
         now=0.1, available=0.1, decoder_available=0.1, goodput=400_000.0, one_way=0.015,
@@ -380,7 +380,7 @@ def test_choose_encoding_plan_honors_fixed_qp_under_dynamic_policies() -> None:
 
 
 def test_udp_reasm_window_aging_and_cc_app_limited_no_collapse() -> None:
-    from adaptivetokstream.udp_transport import UdpReceiverReassembler
+    from sumi.udp_transport import UdpReceiverReassembler
 
     reasm = UdpReceiverReassembler()
     # Receive seq 1..20 with 3 losses at t=0.0..0.05
@@ -411,7 +411,7 @@ def test_udp_reasm_window_aging_and_cc_app_limited_no_collapse() -> None:
 
 
 def test_progressive_qp_sustained_core_guard_and_opt_unconfirmed_weight() -> None:
-    from adaptivetokstream.scheduler import SendState
+    from sumi.scheduler import SendState
 
     backend = _FakeKRef1Backend()
     rows = []
@@ -445,8 +445,8 @@ def test_progressive_qp_sustained_core_guard_and_opt_unconfirmed_weight() -> Non
     # StreamSender.state() weights unconfirmed TIER_OPT at 0.25 when cancel_post_encode_opt=True
     from fractions import Fraction
 
-    from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-    from adaptivetokstream.protocol import Hello
+    from sumi.config import Config, NetworkConfig, StreamingConfig
+    from sumi.protocol import Hello
 
     cfg = Config(
         BackendConfig("pht_ld", variant="drec", layers=8, reference_stage=1),
@@ -457,8 +457,8 @@ def test_progressive_qp_sustained_core_guard_and_opt_unconfirmed_weight() -> Non
                   Fraction(30), tuple(i * 33_333 for i in range(4)), "live", 200)
     sched = AdaptiveScheduler(Policy.MPC, prior, prior, vod=False)
     tx = StreamSender(hello, cfg, sched)
-    from adaptivetokstream.backends.contracts import FrameBatch
-    from adaptivetokstream.streaming import Pending
+    from sumi.backends.contracts import FrameBatch
+    from sumi.streaming import Pending
 
     enc = backend.create_encoder()
     _ = enc.encode(FrameBatch(np.zeros((1, 3, 16, 16), dtype=np.uint8), (0,), (0,)), qp=16, force_intra=True)
@@ -476,9 +476,9 @@ def test_progressive_qp_sustained_core_guard_and_opt_unconfirmed_weight() -> Non
 def test_playback_lazy_render_skips_intermediate_kref1_stages() -> None:
     from fractions import Fraction
 
-    from adaptivetokstream.backends.contracts import FrameBatch
-    from adaptivetokstream.playback import Playback
-    from adaptivetokstream.protocol import Hello, ProgressivePacket
+    from sumi.backends.contracts import FrameBatch
+    from sumi.playback import Playback
+    from sumi.protocol import Hello, ProgressivePacket
 
     class _DummyDec:
         def __init__(self) -> None:
@@ -574,9 +574,9 @@ def test_choose_progressive_qp_respects_budget_bytes_prevents_qp63_overshoot() -
 def test_playback_lazy_render_yields_when_rendered_and_next_unit_decodable() -> None:
     from fractions import Fraction
 
-    from adaptivetokstream.backends.contracts import FrameBatch
-    from adaptivetokstream.playback import Playback
-    from adaptivetokstream.protocol import Hello, ProgressivePacket
+    from sumi.backends.contracts import FrameBatch
+    from sumi.playback import Playback
+    from sumi.protocol import Hello, ProgressivePacket
 
     class _DummyDec:
         def decode_fragment(self, d, offset, data, target, *, render=True):
@@ -654,12 +654,12 @@ def test_udp_cc_telemetry_ignores_idle_jitter_qms_without_lock() -> None:
 def test_udp_eos_retries_and_post_playback_retire_bypass_queue_limit(tmp_path: Path) -> None:
     from fractions import Fraction
 
-    from adaptivetokstream.config import Config
-    from adaptivetokstream.media import PreparedVideo
-    from adaptivetokstream.protocol import Hello
-    from adaptivetokstream.streaming import StreamSender
-    from adaptivetokstream.udp_runtime import UdpSenderRuntime
-    from adaptivetokstream.udp_transport import PKT_DATA, PKT_EOS, TIER_BASE, UdpSendScheduler
+    from sumi.config import Config
+    from sumi.media import PreparedVideo
+    from sumi.protocol import Hello
+    from sumi.streaming import StreamSender
+    from sumi.udp_runtime import UdpSenderRuntime
+    from sumi.udp_transport import PKT_DATA, PKT_EOS, TIER_BASE, UdpSendScheduler
 
     sched = UdpSendScheduler(enable_fec=False, unit_ordered_opt=True)
     sched.enqueue_unit_control(0, b"u0")
@@ -721,10 +721,10 @@ def test_udp_receiver_reannounces_status_post_playback_after_last_status_interva
     from concurrent.futures import ThreadPoolExecutor
     from fractions import Fraction
 
-    from adaptivetokstream.config import Config
-    from adaptivetokstream.playback import Playback
-    from adaptivetokstream.protocol import EOS, STATUS, Hello, read_status
-    from adaptivetokstream.udp_transport import PKT_EOS, TIER_BASE, FeedbackPayload, UdpPacket
+    from sumi.config import Config
+    from sumi.playback import Playback
+    from sumi.protocol import EOS, STATUS, Hello, read_status
+    from sumi.udp_transport import PKT_EOS, TIER_BASE, FeedbackPayload, UdpPacket
 
     backend = _FakeKRef1Backend()
     cfg = Config()
@@ -786,8 +786,8 @@ def test_udp_receiver_reannounces_status_post_playback_after_last_status_interva
 
 
 def test_scheduler_max_useful_stage_caps_tail_stages() -> None:
-    from adaptivetokstream.backends.contracts import FrameBatch
-    from adaptivetokstream.scheduler import SendState, UnitView
+    from sumi.backends.contracts import FrameBatch
+    from sumi.scheduler import SendState, UnitView
 
     backend = _FakeKRef1Backend()
     enc = backend.create_encoder()
@@ -833,12 +833,12 @@ def test_udp_prune_expired_optional_stage_atomic_and_low_delivery_rate() -> None
 def test_playback_lazy_render_fuses_commit_and_render_for_kref5() -> None:
     from fractions import Fraction
 
-    from adaptivetokstream.backends.contracts import (
+    from sumi.backends.contracts import (
         CodecIdentity,
         ReferenceDependency,
         UnitDescriptor,
     )
-    from adaptivetokstream.playback import Playback
+    from sumi.playback import Playback
 
     class _DummyDec:
         def decode_fragment(self, *_a, **_kw):  # pragma: no cover
@@ -875,7 +875,7 @@ def test_playback_lazy_render_fuses_commit_and_render_for_kref5() -> None:
 
 
 def test_mandatory_tier_enh_gets_symmetric_fec_while_opt_stays_unprotected() -> None:
-    from adaptivetokstream.udp_transport import TIER_ENH
+    from sumi.udp_transport import TIER_ENH
 
     sched = UdpSendScheduler(enable_fec=True)
     # Simulate _enqueue_mandatory_span split for k_ref=5 with loss_active=True
@@ -900,16 +900,16 @@ def test_mandatory_tier_enh_gets_symmetric_fec_while_opt_stays_unprotected() -> 
 def test_cancel_opt_mtu_packing_and_single_mtu_xfec(tmp_path: Path) -> None:
     from fractions import Fraction
 
-    from adaptivetokstream.backends.contracts import (
+    from sumi.backends.contracts import (
         CodecIdentity,
         PrefixPoint,
         ReferenceDependency,
         UnitDescriptor,
     )
-    from adaptivetokstream.media import PreparedVideo
-    from adaptivetokstream.protocol import ProgressivePacket
-    from adaptivetokstream.scheduler import Decision, SendState
-    from adaptivetokstream.udp_transport import PKT_FEC
+    from sumi.media import PreparedVideo
+    from sumi.protocol import ProgressivePacket
+    from sumi.scheduler import Decision, SendState
+    from sumi.udp_transport import PKT_FEC
 
     # _packet_end emits [ref_end, stop) as one MTU-packed span (not 7 tiny stage packets),
     # and keeps single-MTU frames (<= 1140 B) atomic on TIER_BASE with symmetric cross-frame XOR-FEC.
@@ -975,7 +975,7 @@ def test_cancel_opt_mtu_packing_and_single_mtu_xfec(tmp_path: Path) -> None:
 
 def test_cross_frame_xor_fec_recovers_single_packet_base_frames_symmetrically() -> None:
     """Single-packet TIER_BASE frames get burst-interleaved cross-frame XOR-FEC (K=2) under loss."""
-    from adaptivetokstream.udp_transport import (
+    from sumi.udp_transport import (
         MAX_CHUNK_BYTES,
         PKT_DATA,
         PKT_FEC,
@@ -1106,8 +1106,8 @@ def test_udp_cc_app_limited_wireless_loss_preserves_capacity_and_shallow_buffer_
 
     # 3. StreamSender.state() must not collapse est_gp to app-limited FeedbackState.goodput
     # merely because wireless NACK retransmissions happened on an uncongested app-limited pipe.
-    from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
-    from adaptivetokstream.streaming import StreamSender
+    from sumi.scheduler import AdaptiveScheduler, Policy
+    from sumi.streaming import StreamSender
 
     caps = CodecCapabilities(1, 1, 1, (16, 32, 48, 63))
     ident = CodecIdentity("native_ld", "drec", "a" * 40, ("b" * 64,), "native-test")
@@ -1138,7 +1138,7 @@ def test_udp_cc_time_bucketed_p10_rtt_invariant_to_packet_rate_and_high_jitter()
     import random
 
     # Simulate a high-jitter mobile link (base 65 ms, std 9 ms, with occasional ~43 ms left-tail outliers)
-    # observed at 1x feedback rate (Native+) vs 4x feedback rate (ATS progressive).
+    # observed at 1x feedback rate (Native+) vs 4x feedback rate (Sumi progressive).
     rng1 = random.Random(2026)
     rng4 = random.Random(2026)
     cc_1x = UdpCongestionControl(initial_mbps=4.0, rtt_ms=65.0)
@@ -1179,7 +1179,7 @@ def test_udp_cc_time_bucketed_p10_rtt_invariant_to_packet_rate_and_high_jitter()
 
 
 def test_fec_and_xfec_skip_expired_parity_past_deadline() -> None:
-    from adaptivetokstream.udp_transport import PKT_DATA
+    from sumi.udp_transport import PKT_DATA
 
     # 1. Cross-frame XFEC parity skipped when both member frames are already far past deadline
     sched = UdpSendScheduler(enable_fec=True, unit_ordered_opt=True)
@@ -1208,7 +1208,7 @@ def test_fec_and_xfec_skip_expired_parity_past_deadline() -> None:
 
 
 def test_dense_qp_registry_and_low_complexity_scale_symmetry() -> None:
-    from adaptivetokstream.backends.registry import QP_GRID_LD, BackendConfig, capabilities
+    from sumi.backends.registry import QP_GRID_LD, BackendConfig, capabilities
 
     nat_caps = capabilities(BackendConfig("native_ld", variant="drec"))
     pht_caps = capabilities(BackendConfig("pht_ld", variant="drec", layers=8, reference_stage=5))
@@ -1241,8 +1241,8 @@ def test_dense_qp_registry_and_low_complexity_scale_symmetry() -> None:
 
     # Symmetric upward QP slew limit (+6/frame) prevents post-Intra QP8 -> QP45 residual spikes
     # while allowing instant downward drops on congestion.
-    from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
-    from adaptivetokstream.streaming import StreamSender
+    from sumi.scheduler import AdaptiveScheduler, Policy
+    from sumi.streaming import StreamSender
 
     hello = Hello(
         1, CodecIdentity("native_ld", "drec", "a" * 40, ("b" * 64,), "native-dense"),
@@ -1284,12 +1284,12 @@ def test_dense_qp_registry_and_low_complexity_scale_symmetry() -> None:
 def test_playback_lazy_render_fuses_at_max_useful_stage_and_waits_for_kref5_tail() -> None:
     from fractions import Fraction
 
-    from adaptivetokstream.backends.contracts import (
+    from sumi.backends.contracts import (
         CodecIdentity,
         ReferenceDependency,
         UnitDescriptor,
     )
-    from adaptivetokstream.playback import Playback
+    from sumi.playback import Playback
 
     class _DummyDec:
         def decode_fragment(self, *_a, **_kw):  # pragma: no cover
@@ -1367,15 +1367,15 @@ def test_overlap_pre_decode_single_shot_stage5_only_and_deadline_mpc() -> None:
 
     import numpy as np
 
-    from adaptivetokstream.backends.contracts import (
+    from sumi.backends.contracts import (
         CodecIdentity,
         DecodeCost,
         DecodeResult,
         ReferenceDependency,
         UnitDescriptor,
     )
-    from adaptivetokstream.playback import Playback
-    from adaptivetokstream.protocol import ProgressivePacket
+    from sumi.playback import Playback
+    from sumi.protocol import ProgressivePacket
 
     class _FakeIncDec:
         def __init__(self) -> None:
@@ -1461,8 +1461,8 @@ def test_overlap_pre_decode_single_shot_stage5_only_and_deadline_mpc() -> None:
 def test_config_validates_overlap_pre_decode_flag() -> None:
     import pytest
 
-    from adaptivetokstream.backends.registry import BackendConfig
-    from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
+    from sumi.backends.registry import BackendConfig
+    from sumi.config import Config, NetworkConfig, StreamingConfig
 
     # Valid converged Method C (stage5_only + compact_ld + overlap_pre_decode)
     Config(

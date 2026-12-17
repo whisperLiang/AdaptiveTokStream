@@ -315,19 +315,8 @@ class Simulation:
                           encode_queue_ms=max(0, self.now - last_capture) * 1000)
             began = time.perf_counter()
             assert self.encoder is not None
-            stage_cap = (
-                self.tx.choose_live_max_stage(
-                    frame, len(frames.frame_ids), intra=intra, now=self.now,
-                    available=self.forward.available_at,
-                    stage_a_cap=getattr(self.encoder, "stage_a_max_stage", 5),
-                )
-                if getattr(self.encoder, "supports_stage_cap", False)
-                else None
-            )
             if dyn_ref:
                 packet = self.encoder.encode(frames, qp=qp, force_intra=intra, reference_stage=ref_stage)
-            elif stage_cap is not None:
-                packet = self.encoder.encode(frames, qp=qp, force_intra=intra, max_stage=stage_cap)
             else:
                 packet = self.encoder.encode(frames, qp=qp, force_intra=intra)
             elapsed = time.perf_counter() - began

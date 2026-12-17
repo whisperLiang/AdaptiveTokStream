@@ -2,10 +2,10 @@ from fractions import Fraction
 
 import pytest
 
-from adaptivetokstream.backends.contracts import CodecCapabilities, PrefixPoint, make_unit
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.playback import Playback
-from adaptivetokstream.protocol import Hello, ProgressivePacket
+from sumi.backends.contracts import CodecCapabilities, PrefixPoint, make_unit
+from sumi.buffer import ProgressiveReceiver
+from sumi.playback import Playback
+from sumi.protocol import Hello, ProgressivePacket
 
 
 def setup(backend, prepared, mode, sink=None):
@@ -106,7 +106,7 @@ def test_unreceived_reference_expires_after_the_last_live_deadline(prepared, fak
 
 
 def test_playback_lazy_render_policy() -> None:
-    from adaptivetokstream.backends.contracts import (
+    from sumi.backends.contracts import (
         CodecIdentity,
         ReferenceDependency,
         UnitDescriptor,

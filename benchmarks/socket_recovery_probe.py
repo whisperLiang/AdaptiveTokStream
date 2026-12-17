@@ -10,10 +10,10 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from adaptivetokstream.asset import VideoAsset
-from adaptivetokstream.backends.contracts import EncodedUnit
-from adaptivetokstream.media import write_json
-from adaptivetokstream.protocol import (
+from sumi.asset import VideoAsset
+from sumi.backends.contracts import EncodedUnit
+from sumi.media import write_json
+from sumi.protocol import (
     ACK,
     EOS,
     RECOVER,
@@ -22,8 +22,8 @@ from adaptivetokstream.protocol import (
     write_hello,
     write_unit,
 )
-from adaptivetokstream.socket_runtime import Channel, _wait_ready
-from adaptivetokstream.transport import frame_message
+from sumi.socket_runtime import Channel, _wait_ready
+from sumi.transport import frame_message
 
 
 class Probe:
@@ -109,7 +109,7 @@ def run(args) -> dict:
     ready = out / "receiver.ready.json"
     ready.unlink(missing_ok=True)
     command = [
-        sys.executable, "-m", "adaptivetokstream", "run-receiver", "--backend",
+        sys.executable, "-m", "sumi", "run-receiver", "--backend",
         "pht_ld", "--checkpoint", str(args.checkpoint), "--port", "0", "--ready-file",
         str(ready), "--output", str(out / "receiver"), "--timeout", "35",
     ]

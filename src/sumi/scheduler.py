@@ -363,7 +363,7 @@ class AdaptiveScheduler:
     def _waterfill(self, views: tuple[UnitView, ...], state: SendState, start: float) -> Decision | None:
         """Two-watermark VOD progressive scheduler with single-session awareness.
 
-        - For multi-session codecs (e.g., SF-AdapTok, ``max_active_decode_sessions != 1``):
+        - For multi-session codecs (``max_active_decode_sessions != 1``):
           1. Safety watermark: fill mandatory base/reference prefixes until buffered_base_s >= safe_buffer_s.
           2. Enhancement water-filling: upgrade buffered undisplayed units by max marginal utility/byte
              subject to safe arrival + decode slack and base-prefetch reserve.
@@ -421,7 +421,7 @@ class AdaptiveScheduler:
                     return best_opt
             return None
 
-        # Multi-session interleaved water-filling mode (e.g., SF-AdapTok):
+        # Multi-session interleaved water-filling mode:
         buffered_base_s = 0.0
         for v in views:
             if not self._needs_base(v):
@@ -595,18 +595,7 @@ class AdaptiveScheduler:
             + tuple(v for v in views if not self._needs_base(v))
             if self.policy.stage_stepping else views
         )
-        # For non-incremental multi-session progressive codecs (e.g. SF-AdapTok in Live mode),
-        # avoid sending enhancements for units that are already rendered/too close to deadline
-        # so we don't trigger redundant full re-renders on a busy GPU.
-        multi_prog = any(
-            v.descriptor.codec.backend == "sf_adaptok" for v in views
-        )
         for view in ordered:
-            if multi_prog and not self.vod and not self._needs_base(view):
-                d = view.descriptor
-                est_dec_s = self._stage_decode_s(d, max(1, d.stage_for_bytes(view.queued_offset)), state)
-                if view.decoded_stage > d.reference_stage or state.now >= view.deadline - max(0.18, 1.35 * est_dec_s + 0.04):
-                    continue
             options = self._options(view, state, start, state.decoder_available)
             if not options:
                 continue

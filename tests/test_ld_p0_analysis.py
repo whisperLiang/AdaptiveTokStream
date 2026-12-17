@@ -6,11 +6,11 @@ from collections import defaultdict
 
 import pytest
 
-from adaptivetokstream.backends.registry import BackendConfig, capabilities
-from adaptivetokstream.estimator import StagePriorEstimator
 from benchmarks import analyze_ld_p0
 from benchmarks.analyze_ld_p0 import exact_p, interval, matched, replay_budget
 from benchmarks.run_ld_p0 import METHODS, competition_evidence, plan
+from sumi.backends.registry import BackendConfig, capabilities
+from sumi.estimator import StagePriorEstimator
 
 
 def test_blocked_ld_design_has_all_conditions_and_a_randomized_order():

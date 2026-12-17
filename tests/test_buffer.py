@@ -2,7 +2,7 @@ import random
 
 import pytest
 
-from adaptivetokstream.buffer import Backpressure, ByteRanges
+from sumi.buffer import Backpressure, ByteRanges
 
 
 def test_out_of_order_duplicates_and_prefix():

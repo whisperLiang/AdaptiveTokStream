@@ -8,8 +8,8 @@ from statistics import mean
 import numpy as np
 import yaml
 
-from adaptivetokstream.backends.upstream import read_json, sha256
-from adaptivetokstream.media import write_json
+from sumi.backends.upstream import read_json, sha256
+from sumi.media import write_json
 
 QUALITY = ("pooled_psnr", "lpips", "dists")
 WEIGHTS = {"miss": 1.0, "drop": 0.0, "stall": 0.2, "variation": 0.05, "latency": 0.05}

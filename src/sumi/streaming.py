@@ -627,50 +627,6 @@ class StreamSender:
         })
         return plan
 
-    def choose_live_max_stage(
-        self, first: int, count: int, *, intra: bool, now: float, available: float,
-        stage_a_cap: int = 5,
-    ) -> int | None:
-        """Select a compute- and link-safe max encoding stage for single-stream Live encoders."""
-        caps = self.hello.capabilities
-        if self.hello.mode != "live" or caps.supports_qp or caps.layers <= 1:
-            return None
-        cap = caps.layers
-        if self.config.streaming.max_useful_stage is not None:
-            cap = min(cap, max(caps.reference_stage, int(self.config.streaming.max_useful_stage)))
-        if cap <= stage_a_cap:
-            return cap
-        state = self.state(now, available)
-        duration = max(1e-4, count / float(self.hello.fps))
-        eff_rate = (
-            min(state.goodput, state.harmonic_goodput)
-            if state.harmonic_goodput > 0 else state.goodput
-        )
-        # Check whether full Stage-B encoding can sustain real-time capture cadence AND link rate.
-        s_next = stage_a_cap + 1
-        row_next = next((
-            r for r in self.scheduler.prior.rows
-            if r["intra"] == intra and r["qp"] is None and r["stage"] == s_next
-        ), None)
-        if row_next is None:
-            row_next = next((
-                r for r in self.scheduler.prior.rows
-                if r["qp"] is None and r["stage"] == s_next
-            ), None)
-        encode_s = float(row_next.get("encode_ms", 0.0)) / 1000.0 if row_next is not None else 0.0
-        need_bytes = (
-            float(row_next["wire_bytes_per_frame"]) * count
-            if row_next is not None else float("inf")
-        )
-        link_bytes = eff_rate * duration
-        # Stage-B encoding triggers an internal Foundation decode; only unlock Stage-B in Live
-        # when the offline prior explicitly certifies Stage-B encode_ms fits within the chunk
-        # period AND link capacity can sustain Stage-B. Never treat capped Stage-A encode times
-        # as Stage-B encode times.
-        if encode_s <= 0.0 or encode_s > 0.85 * duration or link_bytes < 0.85 * need_bytes:
-            return max(caps.reference_stage, min(cap, stage_a_cap))
-        return cap
-
     def scheduler_metrics(self) -> dict[str, int | float]:
         return {"prefix_calls": self.prefix_calls, "prefix_ms": self.prefix_ns / 1e6,
                 "qp_calls": self.qp_calls, "qp_ms": self.qp_ns / 1e6}

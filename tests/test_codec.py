@@ -2,8 +2,8 @@
 
 import pytest
 
-from adaptivetokstream.asset import VideoAsset, encode_video
-from adaptivetokstream.buffer import ProgressiveReceiver
+from sumi.asset import VideoAsset, encode_video
+from sumi.buffer import ProgressiveReceiver
 
 
 def test_asset_cache_and_strict_independent_prefixes(tmp_path, prepared, fake_backend):

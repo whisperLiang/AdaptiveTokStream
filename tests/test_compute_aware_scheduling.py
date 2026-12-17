@@ -1,11 +1,10 @@
-"""Unit tests for SF-AdapTok Live catch-up, DecodeServiceTracker, and dual-resource scheduling."""
+"""Unit tests for multi-session Live catch-up, DecodeServiceTracker, and dual-resource scheduling."""
 
 from __future__ import annotations
 
 from fractions import Fraction
-from types import SimpleNamespace
 
-from adaptivetokstream.backends.contracts import (
+from sumi.backends.contracts import (
     CodecCapabilities,
     CodecIdentity,
     DecodeCost,
@@ -13,24 +12,24 @@ from adaptivetokstream.backends.contracts import (
     PrefixPoint,
     UnitDescriptor,
 )
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.playback import DecodeServiceTracker, Playback
-from adaptivetokstream.protocol import Hello, ProgressivePacket
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy, SendState, UnitView
-from adaptivetokstream.streaming import StreamSender
+from sumi.buffer import ProgressiveReceiver
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.estimator import StagePriorEstimator
+from sumi.playback import DecodeServiceTracker, Playback
+from sumi.protocol import Hello, ProgressivePacket
+from sumi.scheduler import AdaptiveScheduler, Policy, SendState, UnitView
+from sumi.streaming import StreamSender
 
 
-def _sf_identity() -> CodecIdentity:
-    return CodecIdentity("sf_adaptok", "adaptive", "8" * 40, ("a" * 64,), "sft1-adaptive-l7-r1")
+def _stub_identity() -> CodecIdentity:
+    return CodecIdentity("progressive_stub", "default", "8" * 40, ("a" * 64,), "stub-l7-r1")
 
 
-def _sf_caps() -> CodecCapabilities:
+def _stub_caps() -> CodecCapabilities:
     return CodecCapabilities(4, 7, reference_stage=1, intra_frames_per_unit=4, intra_layers=7)
 
 
-def _sf_prior() -> StagePriorEstimator:
+def _stub_prior() -> StagePriorEstimator:
     rows = []
     rates = [900.0, 1800.0, 3600.0, 7200.0, 14400.0, 28800.0, 43000.0]
     quals = [21.0, 23.0, 25.0, 27.5, 30.0, 32.0, 33.5]
@@ -50,11 +49,11 @@ def _sf_prior() -> StagePriorEstimator:
     return StagePriorEstimator(rows)
 
 
-def _sf_unit(uid: int, first_frame: int, *, intra: bool = False) -> UnitDescriptor:
+def _stub_unit(uid: int, first_frame: int, *, intra: bool = False) -> UnitDescriptor:
     pts = tuple((first_frame + i) * 33_333 for i in range(4))
     sizes = [3600, 7200, 14400, 28800, 57600, 115200, 172000]
     prefixes = tuple(PrefixPoint(i + 1, sz, 20 * (i + 1)) for i, sz in enumerate(sizes))
-    from adaptivetokstream.backends.contracts import ReferenceDependency
+    from sumi.backends.contracts import ReferenceDependency
 
     dep = None if intra else ReferenceDependency(uid - 4, 0)
     return UnitDescriptor(
@@ -63,7 +62,7 @@ def _sf_unit(uid: int, first_frame: int, *, intra: bool = False) -> UnitDescript
         pts_us=pts,
         width=1920,
         height=1080,
-        codec=_sf_identity(),
+        codec=_stub_identity(),
         prefixes=prefixes,
         qp=None,
         reference_version=0,
@@ -89,25 +88,23 @@ def test_decode_service_tracker_separates_commit_and_stage_renders() -> None:
     assert tr.render_ms(5, p95=False) == 100.0
 
 
-def test_live_single_stream_enables_catch_up_and_stage_a_cap() -> None:
-    caps = _sf_caps()
+def test_live_single_stream_enables_catch_up() -> None:
+    caps = _stub_caps()
     pts = tuple(i * 33_333 for i in range(60))
-    hello = Hello(1, _sf_identity(), caps, 1920, 1080, Fraction(30), pts, "live", 500)
-    prior = _sf_prior()
+    hello = Hello(1, _stub_identity(), caps, 1920, 1080, Fraction(30), pts, "live", 500)
+    prior = _stub_prior()
     sched = AdaptiveScheduler(Policy.PREFIX_ONLY, prior, prior, vod=False)
     cfg = Config(network=NetworkConfig(rtt_ms=25.0), streaming=StreamingConfig(mode="live", delay_ms=500, policy="prefix_only", live_catch_up=True))
     tx = StreamSender(hello, cfg, sched)
     # Single-stream (qp_candidates=()) stateful codec must enable intra recovery catch-up
     assert tx._intra_prior is not None
     assert tx._refresh_prior is not None
-    # Without certified fast Stage-B encode_ms, Live must cap to Stage-A (max_stage=5)
-    assert tx.choose_live_max_stage(0, 4, intra=True, now=0.1, available=0.1) == 5
 
 
 def test_playback_live_dead_frame_downgrades_to_commit_only_and_logs_split_queue() -> None:
-    caps = _sf_caps()
+    caps = _stub_caps()
     pts = tuple(i * 33_333 for i in range(24))
-    hello = Hello(1, _sf_identity(), caps, 1920, 1080, Fraction(30), pts, "live", 500)
+    hello = Hello(1, _stub_identity(), caps, 1920, 1080, Fraction(30), pts, "live", 500)
 
     class StubDecoder:
         def decode_fragment(self, d, offset, payload, stage, *, render=True, host_output=None):
@@ -123,12 +120,12 @@ def test_playback_live_dead_frame_downgrades_to_commit_only_and_logs_split_queue
         def close(self):
             pass
 
-    rx = ProgressiveReceiver(StubDecoder(), _sf_identity(), caps)
+    rx = ProgressiveReceiver(StubDecoder(), _stub_identity(), caps)
     play = Playback(hello, rx, lazy_render_lead_s=0.25)
     # Seed render time tracker with 120 ms renders
     for _ in range(4):
         play.service_tracker.record(1, render=True, elapsed_ms=120.0)
-    u0 = _sf_unit(0, 0, intra=True)
+    u0 = _stub_unit(0, 0, intra=True)
     play.begin_unit(u0)
     play.receive(ProgressivePacket(1, 0, 0, b"\x00" * 3600), now=0.58)
     # Last frame due is 0.50 + 0.10 = 0.60s; at now=0.58s a 120ms render cannot finish -> commit_only!
@@ -144,9 +141,9 @@ def test_playback_live_dead_frame_downgrades_to_commit_only_and_logs_split_queue
 
 
 def test_scheduler_incremental_gpu_cost_distinguishes_rerender_vs_replace() -> None:
-    prior = _sf_prior()
+    prior = _stub_prior()
     sched = AdaptiveScheduler(Policy.VOD_WATERFILL, prior, prior, vod=True, lazy_render_lead_s=1.0)
-    u0 = _sf_unit(0, 0, intra=True)
+    u0 = _stub_unit(0, 0, intra=True)
     state = SendState(now=1.0, available=1.0, decoder_available=1.0, goodput=500_000.0, one_way=0.02, observed_decode_ms=90.0)
 
     # Case 1: unrendered queued S2 -> upgrading to S3 replaces planned render (small delta)

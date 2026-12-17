@@ -43,7 +43,6 @@ mpl.rcParams.update({
 METHOD_ORDER = [
     "pht_hts_protected",
     "pht_ld_protected",
-    "sf_opt_l12",
     "B4_grad_shvc_authentic",
     "B5_swift_restored_waterfill",
     "B2_robust_mpc_hevc_swift5",
@@ -69,33 +68,6 @@ METHOD_STYLE: dict[str, dict[str, Any]] = {
         "ls": "-",
         "lw": 1.35,
         "zorder": 5,
-    },
-    "sf_opt_l12": {
-        "label": "SF-AdapTok",
-        "short": "SF-AdapTok",
-        "color": "#766aa3",
-        "marker": "D",
-        "ls": "-",
-        "lw": 1.3,
-        "zorder": 5,
-    },
-    "sf_opt_l7": {
-        "label": "SF-AdapTok (7t)",
-        "short": "SF (7t)",
-        "color": "#968bbf",
-        "marker": "d",
-        "ls": "-.",
-        "lw": 1.1,
-        "zorder": 4,
-    },
-    "sf_scale_7k": {
-        "label": "SF-AdapTok (A0)",
-        "short": "SF (A0)",
-        "color": "#b4accf",
-        "marker": "D",
-        "ls": "--",
-        "lw": 1.05,
-        "zorder": 3,
     },
     "B4_grad_shvc_authentic": {
         "label": "Grad-SHVC (B4)",
@@ -229,7 +201,7 @@ def _load_shakendry_rows(scale_dir: Path, paper_v2: Path) -> dict[str, list[dict
     for panel, _ in PANEL_SHAKENDRY:
         rows: list[dict[str, Any]] = []
         rows.extend(_read_csv(paper_v2 / f"shvc_grad_{panel}/external_vod_summary.csv"))
-        for tag in ("sf_scale_7k", "sf_opt_l7", "sf_opt_l12", "pht_hts_protected", "pht_ld_protected"):
+        for tag in ("pht_hts_protected", "pht_ld_protected"):
             rows.extend(_read_csv(
                 scale_dir / f"shakendry_{tag}_v3_{panel}/summary.csv",
                 method_override=tag,
@@ -249,7 +221,7 @@ def _load_uvg7_rows(scale_dir: Path, paper_v2: Path, panel_manifest_path: Path) 
             r for r in _read_csv(paper_v2 / f"uvg7_external_vod_{full_panel}/external_vod_summary.csv")
             if r["trace"] in allowed
         ]
-        for tag in ("sf_scale_7k", "sf_opt_l12", "pht_hts_protected", "pht_ld_protected"):
+        for tag in ("pht_hts_protected", "pht_ld_protected"):
             rows.extend(_read_csv(
                 scale_dir / f"uvg7_{tag}_v3_{spanel}/summary.csv",
                 method_override=tag,
@@ -373,8 +345,6 @@ def plot_fig2_shakendry_cdf_pareto(
         "N1_broadband": {
             "pht_hts_protected": (5, 2),
             "pht_ld_protected": (5, -5),
-            "sf_opt_l12": (5, -2),
-            "sf_scale_7k": (5, -2),
             "B4_grad_shvc_authentic": (5, 3),
             "B5_swift_restored_waterfill": (5, -6),
             "B2_robust_mpc_hevc_swift5": (-18, 6),
@@ -383,8 +353,6 @@ def plot_fig2_shakendry_cdf_pareto(
         "N2_mobile": {
             "pht_hts_protected": (5, 2),
             "pht_ld_protected": (5, -5),
-            "sf_opt_l12": (5, -1),
-            "sf_scale_7k": (5, -1),
             "B4_grad_shvc_authentic": (-14, -10),
             "B5_swift_restored_waterfill": (-10, -9),
             "B2_robust_mpc_hevc_swift5": (4, 6),
@@ -393,8 +361,6 @@ def plot_fig2_shakendry_cdf_pareto(
         "N3_stress": {
             "pht_hts_protected": (5, 2),
             "pht_ld_protected": (5, -5),
-            "sf_opt_l12": (5, -1),
-            "sf_scale_7k": (5, -1),
             "B4_grad_shvc_authentic": (-18, -10),
             "B5_swift_restored_waterfill": (-18, 6),
             "B2_robust_mpc_hevc_swift5": (-10, 7),
@@ -647,12 +613,12 @@ def plot_fig5_paired_qoe_gains(streaming: dict[str, Any], out_dir: Path) -> None
         _panel_title(ax, letter, title, x_off=0.11, y=1.03)
 
     sd = streaming["shakendry_20trace_vod"]
-    sd_bases = ["B1_bola_hevc_swift5", "B2_robust_mpc_hevc_swift5", "B4_grad_shvc_authentic", "B5_swift_restored_waterfill", "sf_opt_l12"]
+    sd_bases = ["B1_bola_hevc_swift5", "B2_robust_mpc_hevc_swift5", "B4_grad_shvc_authentic", "B5_swift_restored_waterfill"]
     _draw_forest(axs[0], [("N1", sd["N1_broadband"], sd_bases), ("N2", sd["N2_mobile"], sd_bases), ("N3", sd["N3_stress"], sd_bases)],
                  "a", "ShakeNDry", (-4.0, 96.0))
 
     uvg = streaming["uvg7_strat6_vod"]
-    uvg_bases = ["B1_bola_hevc_swift5", "B2_robust_mpc_hevc_swift5", "B5_swift_restored_waterfill", "sf_opt_l12"]
+    uvg_bases = ["B1_bola_hevc_swift5", "B2_robust_mpc_hevc_swift5", "B5_swift_restored_waterfill"]
     _draw_forest(axs[1], [("N1", uvg["N1_strat6"], uvg_bases), ("N2", uvg["N2_strat6"], uvg_bases), ("N3", uvg["N3_strat6"], uvg_bases)],
                  "b", "UVG-7", (-4.0, 134.0))
 
@@ -678,7 +644,6 @@ def plot_fig6_live_sla(streaming: dict[str, Any], out_dir: Path) -> None:
         ("pht_hts_protected:full_only", "PHT-Tok-HT-S (full_only)", "#23658c", "o", "--"),
         ("pht_ld_protected:deadline_mpc", "PHT-Tok-LD (deadline_mpc)", "#2a897e", "s", "-"),
         ("pht_ld_protected:full_only", "PHT-Tok-LD (full_only)", "#2a897e", "s", "--"),
-        ("sf_opt_l12:prefix_only", "SF-AdapTok Opt (prefix_only)", "#766aa3", "D", "-"),
     ]
 
     ax_a, ax_b, ax_c, ax_d = axs[0, 0], axs[0, 1], axs[1, 0], axs[1, 1]
@@ -727,7 +692,7 @@ def plot_fig6_live_sla(streaming: dict[str, Any], out_dir: Path) -> None:
     ax_c.set_ylabel("Wasted late bytes (%)")
     _panel_title(ax_c, "c", "Wasted bytes (progressive vs full)")
 
-    # d: UVG 3-Video Live 500ms horizontal paired comparison (Opt vs PHT-HT-S vs A0)
+    # d: UVG 3-Video Live 500ms horizontal summary
     metrics_d = [
         ("PSNR (dB)", lambda r: float(r["mean_psnr_db"]), lambda r: f"{r['mean_psnr_db']:.1f}"),
         ("FPS", lambda r: float(r["fps_mean"]), lambda r: f"{r['fps_mean']:.2f}"),
@@ -737,15 +702,13 @@ def plot_fig6_live_sla(streaming: dict[str, Any], out_dir: Path) -> None:
     ym = np.arange(len(metrics_d), dtype=np.float64)
     h = 0.25
     bar_specs = [
-        ("sf_opt_l12", f"SF-AdapTok Opt ({uvg_live['sf_opt_l12']['live_qoe_mean']:+.2f})", "#766aa3"),
         ("pht_hts_protected", f"PHT-Tok-HT-S ({uvg_live['pht_hts_protected']['live_qoe_mean']:+.2f})", "#23658c"),
-        ("sf_scale_7k", f"SF-AdapTok A0 ({uvg_live['sf_scale_7k']['live_qoe_mean']:+.2f})", "#c8c2dc"),
     ]
     for i_m, (mkey, mlbl, mcol) in enumerate(bar_specs):
         row = uvg_live[mkey]
         vals = [fn(row) for _, fn, _ in metrics_d]
         txts = [fmt(row) for _, _, fmt in metrics_d]
-        bars = ax_d.barh(ym + (i_m - 1.0) * h, vals, height=h * 0.88, color=mcol, label=mlbl)
+        bars = ax_d.barh(ym + (i_m - 0.5 * (len(bar_specs) - 1)) * h, vals, height=h * 0.88, color=mcol, label=mlbl)
         for b, v, txt in zip(bars, vals, txts):
             ax_d.text(v + 1.4, b.get_y() + b.get_height() / 2, txt, va="center", ha="left", fontsize=5.4, color="#222222")
     ax_d.set_yticks(ym, [m[0] for m in metrics_d])
@@ -753,23 +716,23 @@ def plot_fig6_live_sla(streaming: dict[str, Any], out_dir: Path) -> None:
     ax_d.set_xlim(0, 114)
     ax_d.set_xlabel("Metric value (LPIPS labeled raw)")
     ax_d.legend(loc="upper right", fontsize=5.6)
-    _panel_title(ax_d, "d", "UVG Live 500 ms (A0 → Opt vs PHT)")
+    _panel_title(ax_d, "d", "UVG Live 500 ms (PHT-HT-S)")
 
     _top_legend(fig, ax_a, ncol=3)
     _save_fig(fig, out_dir, "fig6_live_sla_streaming")
 
 
-def plot_fig7_static_rd_decode(static_csv: Path, out_dir: Path, *, opt_prior_path: Path | None = None) -> None:
+def plot_fig7_static_rd_decode(static_csv: Path, out_dir: Path) -> None:
     rows = _read_csv(static_csv)
-    units_per_pcu = {"pht_hts_protected": 8, "pht_ld_protected": 1, "sf_scale_7k": 4}
-    codecs = ["pht_hts_protected", "pht_ld_protected", "sf_scale_7k"]
+    units_per_pcu = {"pht_hts_protected": 8, "pht_ld_protected": 1}
+    codecs = ["pht_hts_protected", "pht_ld_protected"]
 
     fig, axs = plt.subplots(2, 2, figsize=(7.08, 4.45))
     fig.subplots_adjust(left=0.095, right=0.98, bottom=0.11, top=0.86, hspace=0.42, wspace=0.28)
 
     def _plot_rd(ax: plt.Axes, cohort: str, y_key: str, *, ylabel: str, letter: str, subtitle: str, add_legend: bool = False) -> None:
         for tag in codecs:
-            st = METHOD_STYLE["sf_opt_l12"] if tag == "sf_scale_7k" else METHOD_STYLE[tag]
+            st = METHOD_STYLE[tag]
             sub = [r for r in rows if r["tag"] == tag and r["cohort"] == cohort]
             qps = sorted({int(r["qp"]) for r in sub})
             if len(qps) > 1:
@@ -799,7 +762,6 @@ def plot_fig7_static_rd_decode(static_csv: Path, out_dir: Path, *, opt_prior_pat
     _plot_rd(axs[1, 0], "val3", "mean_frame_psnr", ylabel="Mean PSNR (dB)", letter="c", subtitle="Val-3 high-motion RD")
 
     ax_d = axs[1, 1]
-    sf_rates: list[float] = []
     for tag in codecs:
         st = METHOD_STYLE[tag]
         fpu = units_per_pcu[tag]
@@ -809,20 +771,8 @@ def plot_fig7_static_rd_decode(static_csv: Path, out_dir: Path, *, opt_prior_pat
             pts = sorted([r for r in sub if int(r["stage"]) == max(int(p["stage"]) for p in sub)], key=lambda r: float(r["mbps"]))
             ax_d.scatter([r["mbps"] for r in sub], [r["decode_ms"] / fpu for r in sub], color=st["color"], alpha=0.22, s=6)
             ax_d.plot([r["mbps"] for r in pts], [r["decode_ms"] / fpu for r in pts], color=st["color"], marker=st["marker"], lw=1.25, ms=3.8, zorder=st["zorder"])
-        else:
-            pts = sorted(sub, key=lambda r: int(r["stage"]))
-            sf_rates = [float(r["mbps"]) for r in pts]
-            ax_d.plot([r["mbps"] for r in pts], [r["decode_ms"] / fpu for r in pts], color="#b4accf", marker="D", ls="--", lw=1.05, ms=3.2, zorder=3)
-    if opt_prior_path is not None and opt_prior_path.is_file() and sf_rates:
-        prior_doc = json.loads(opt_prior_path.read_bytes())
-        inter_rows = sorted([r for r in prior_doc["rows"] if not r["intra"]], key=lambda r: int(r["stage"]))
-        if len(inter_rows) == len(sf_rates):
-            opt_ms_f = [float(r["decode_ms"]) / 4.0 for r in inter_rows]
-            ax_d.plot(sf_rates, opt_ms_f, color="#766aa3", marker="D", ls="-", lw=1.35, ms=3.8, zorder=5)
-            ax_d.text(0.22, 9.4, f"SF-AdapTok Opt: {min(opt_ms_f):.1f}–{max(opt_ms_f):.1f} ms/f", color="#766aa3", fontsize=6.2, fontweight="bold")
     ax_d.axhline(33.33, color="#80858c", ls="--", lw=0.8)
     ax_d.text(0.11, 35.8, "30 FPS (33.3 ms/f)", color="#666971", fontsize=6.1)
-    ax_d.text(0.22, 50.0, "SF A0 (eager): 27.7–40.8 ms/f", color="#8c83ad", fontsize=5.8)
     ax_d.text(0.7, 5.2, "PHT-LD: 2.6–4.7 ms/f", color="#2a897e", fontsize=6.2)
     ax_d.text(0.7, 1.35, "PHT-HT-S: 2.2–3.1 ms/f", color="#23658c", fontsize=6.2)
     ax_d.set_xscale("log")
@@ -834,127 +784,6 @@ def plot_fig7_static_rd_decode(static_csv: Path, out_dir: Path, *, opt_prior_pat
 
     _top_legend(fig, axs[0, 0], ncol=3)
     _save_fig(fig, out_dir, "fig7_static_rd_decode")
-
-
-def plot_fig8_sf_adaptok_before_after(scale_dir: Path, streaming: dict[str, Any], out_dir: Path) -> None:
-    """Dedicated paired before/after (A0 -> Opt 12-tier) & perceptual leadership summary."""
-    stream_dir = scale_dir / "streaming"
-    fig, axs = plt.subplots(2, 2, figsize=(7.08, 4.65))
-    fig.subplots_adjust(left=0.095, right=0.985, bottom=0.11, top=0.86, hspace=0.46, wspace=0.31)
-    ax_a, ax_b, ax_c, ax_d = axs[0, 0], axs[0, 1], axs[1, 0], axs[1, 1]
-
-    # a: Paired ΔSwift-QoE (PSNR) with 95% CI across all 6 VOD regimes
-    vod_regimes = [
-        ("SD·N1", streaming["shakendry_20trace_vod"]["N1_broadband"]),
-        ("SD·N2", streaming["shakendry_20trace_vod"]["N2_mobile"]),
-        ("SD·N3", streaming["shakendry_20trace_vod"]["N3_stress"]),
-        ("UVG·N1", streaming["uvg7_strat6_vod"]["N1_strat6"]),
-        ("UVG·N2", streaming["uvg7_strat6_vod"]["N2_strat6"]),
-        ("UVG·N3", streaming["uvg7_strat6_vod"]["N3_strat6"]),
-    ]
-    x = np.arange(len(vod_regimes), dtype=np.float64)
-    w = 0.34
-    a0_reb = [float(g["methods"]["sf_scale_7k"]["rebuffer_ratio_mean"]) * 100.0 for _, g in vod_regimes]
-    opt_reb = [float(g["methods"]["sf_opt_l12"]["rebuffer_ratio_mean"]) * 100.0 for _, g in vod_regimes]
-    d_qoe = [
-        float(g["methods"]["sf_opt_l12"]["swift_qoe_psnr_mean"]) - float(g["methods"]["sf_scale_7k"]["swift_qoe_psnr_mean"])
-        for _, g in vod_regimes
-    ]
-    bars_q = ax_a.bar(x, d_qoe, width=0.52, color="#766aa3", edgecolor="none")
-    for b, dq, r0, r1 in zip(bars_q, d_qoe, a0_reb, opt_reb):
-        ax_a.text(b.get_x() + b.get_width() / 2, dq + 0.08, f"+{dq:.2f}\n({r0:.1f}→{r1:.1f}%)",
-                  ha="center", va="bottom", fontsize=5.3, color="#222222")
-    ax_a.axhline(0.0, color="#80858c", ls="--", lw=0.7)
-    ax_a.set_xticks(x, [lbl for lbl, _ in vod_regimes])
-    ax_a.set_ylim(0, 2.85)
-    ax_a.set_ylabel("ΔSwift-QoE (Opt − A0)")
-    ax_a.set_xlabel("VOD regime (rebuffer % in parentheses)")
-    _panel_title(ax_a, "a", "Paired VOD QoE & rebuffer gains")
-
-    # b: Perceptual QoE leadership across UVG-7 N1/N2/N3 (all codecs)
-    perc_methods = [
-        ("sf_opt_l12", "SF-AdapTok Opt", "#766aa3", "D", "-"),
-        ("sf_scale_7k", "SF-AdapTok A0", "#b4accf", "D", "--"),
-        ("pht_hts_protected", "PHT-Tok-HT-S", "#23658c", "o", "-"),
-        ("pht_ld_protected", "PHT-Tok-LD", "#2a897e", "s", "-"),
-        ("B2_robust_mpc_hevc_swift5", "HEVC MPC (B2)", "#53786f", "P", ":"),
-        ("B5_swift_restored_waterfill", "Swift (B5)", "#ac5960", "v", "--"),
-    ]
-    uvg = streaming["uvg7_strat6_vod"]
-    xu = np.arange(3, dtype=np.float64)
-    for mkey, mlbl, col, mk, ls in perc_methods:
-        ys = [float(uvg[p]["methods"][mkey]["swift_qoe_perceptual_mean"]) for p, _ in PANEL_UVG7]
-        ax_b.plot(xu, ys, color=col, marker=mk, ls=ls, lw=1.25, ms=3.8, label=mlbl)
-    ax_b.axhline(0.0, color="#80858c", ls=":", lw=0.7)
-    ax_b.set_xticks(xu, ["N1\nStrat-6", "N2\nStrat-6", "N3\nStrat-6"])
-    ax_b.set_xlim(-0.22, 2.22)
-    ax_b.set_ylim(-1.35, 1.02)
-    ax_b.set_ylabel("Perceptual Swift-QoE")
-    ax_b.set_xlabel("UVG-7 network regime")
-    ax_b.legend(loc="lower left", fontsize=5.4, ncol=2, handlelength=1.4, columnspacing=0.8)
-    _panel_title(ax_b, "b", "UVG-7 perceptual QoE comparison")
-
-    # c: GPU busy queue reduction (A0 vs Opt 12-tier) across all 6 VOD regimes
-    def _mean_gpu_q(panel_dir_name: str) -> float:
-        sjs = sorted((stream_dir / panel_dir_name / "runs").rglob("summary.json"))
-        vals = [
-            float(json.loads(p.read_text())["stats"].get(
-                "gpu_busy_queue_ms_mean",
-                json.loads(p.read_text())["stats"].get("gpu_decode_queue_ms_mean", 0.0),
-            ))
-            for p in sjs
-        ]
-        return float(np.mean(vals)) if vals else 0.0
-
-    q_pairs = [
-        ("SD·N1", "shakendry_sf_scale_7k_v3_N1_broadband", "shakendry_sf_opt_l12_v3_N1_broadband"),
-        ("SD·N2", "shakendry_sf_scale_7k_v3_N2_mobile", "shakendry_sf_opt_l12_v3_N2_mobile"),
-        ("SD·N3", "shakendry_sf_scale_7k_v3_N3_stress", "shakendry_sf_opt_l12_v3_N3_stress"),
-        ("UVG·N1", "uvg7_sf_scale_7k_v3_N1_strat6", "uvg7_sf_opt_l12_v3_N1_strat6"),
-        ("UVG·N2", "uvg7_sf_scale_7k_v3_N2_strat6", "uvg7_sf_opt_l12_v3_N2_strat6"),
-        ("UVG·N3", "uvg7_sf_scale_7k_v3_N3_strat6", "uvg7_sf_opt_l12_v3_N3_strat6"),
-    ]
-    qa0 = [_mean_gpu_q(a) for _, a, _ in q_pairs]
-    qopt = [_mean_gpu_q(b) for _, _, b in q_pairs]
-    b1 = ax_c.bar(x - w / 2, qa0, width=w * 0.9, color="#c8c2dc", label="SF-AdapTok A0")
-    b2 = ax_c.bar(x + w / 2, qopt, width=w * 0.9, color="#766aa3", label="SF-AdapTok Opt (R/u=1.00)")
-    for b, v in zip(b2, qopt):
-        ax_c.text(b.get_x() + b.get_width() / 2, v * 1.18, f"{v:.0f}", ha="center", va="bottom", fontsize=5.3, color="#766aa3", fontweight="bold")
-    ax_c.axhline(100.0, color="#ac5960", ls="--", lw=0.8, label="100 ms target")
-    ax_c.set_yscale("log")
-    ax_c.set_ylim(5.0, 14000.0)
-    ax_c.set_xticks(x, [lbl for lbl, _, _ in q_pairs])
-    ax_c.set_ylabel("GPU busy queue (ms)")
-    ax_c.set_xlabel("VOD regime")
-    ax_c.legend(loc="upper right", fontsize=5.3, ncol=2, handlelength=1.4, columnspacing=0.8)
-    _panel_title(ax_c, "c", "GPU decode queue elimination")
-
-    # d: Live 500 ms evolution (A0 -> Opt 7t -> Opt 12t vs PHT-HT-S)
-    uvg_live = streaming["uvg7_live_d500"]["methods"]
-    live_items = [
-        ("SF A0\n(7t)", "sf_scale_7k", "#c8c2dc"),
-        ("SF Opt\n(7t)", "sf_opt_l7", "#968bbf"),
-        ("SF Opt\n(12t)", "sf_opt_l12", "#766aa3"),
-        ("PHT-HT-S\n(MPC)", "pht_hts_protected", "#23658c"),
-    ]
-    xl = np.arange(len(live_items), dtype=np.float64)
-    fps_v = [float(uvg_live[k]["fps_mean"]) for _, k, _ in live_items]
-    qoe_v = [float(uvg_live[k]["live_qoe_mean"]) for _, k, _ in live_items]
-    lpips_v = [float(uvg_live[k]["lpips_mean"]) for _, k, _ in live_items]
-    bars_l = ax_d.bar(xl, fps_v, width=0.52, color=[c for _, _, c in live_items])
-    for b, f, q, lp in zip(bars_l, fps_v, qoe_v, lpips_v):
-        ax_d.text(b.get_x() + b.get_width() / 2, f + 0.9,
-                  f"{f:.2f} FPS\nQoE {q:+.2f}\nLPIPS {lp:.3f}",
-                  ha="center", va="bottom", fontsize=5.2, color="#222222")
-    ax_d.axhline(27.0, color="#2a897e", ls="--", lw=0.8)
-    ax_d.text(-0.42, 28.0, "27 FPS\ntarget", color="#2a897e", fontsize=5.6, va="bottom", ha="left")
-    ax_d.set_xticks(xl, [lbl for lbl, _, _ in live_items])
-    ax_d.set_ylim(0, 38.5)
-    ax_d.set_ylabel("Live playback FPS (500 ms SLA)")
-    ax_d.set_xlabel("Live 500 ms (3 UVG × 4 probes)")
-    _panel_title(ax_d, "d", "Live 500 ms breakthrough")
-
-    _save_fig(fig, out_dir, "fig8_sf_adaptok_before_after")
 
 
 def main() -> None:
@@ -981,9 +810,7 @@ def main() -> None:
     plot_fig7_static_rd_decode(
         args.scale_dir / "static_summary.csv",
         args.output,
-        opt_prior_path=args.scale_dir / "streaming/cal_sf_opt_l7/stage-prior.json",
     )
-    plot_fig8_sf_adaptok_before_after(args.scale_dir, streaming, args.output)
 
 
 if __name__ == "__main__":

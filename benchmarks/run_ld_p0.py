@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 METHODS = {
     "legacy": ("pht_ld", "deadline_mpc"),
-    "ats": ("pht_ld", "deadline_mpc"),
+    "sumi": ("pht_ld", "deadline_mpc"),
     "stage5": ("pht_ld", "stage5_only"),
     "native": ("native_ld", "qp_only"),
     "full": ("pht_ld", "full_only"),
@@ -73,14 +73,14 @@ def plan(traces, competition_repeats, stress_repeats, seed):
 
 
 def config(job):
-    from adaptivetokstream.backends.registry import BackendConfig
-    from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
     from benchmarks import run_level2_kernel_tcp_suite as suite
+    from sumi.backends.registry import BackendConfig
+    from sumi.config import Config, NetworkConfig, StreamingConfig
 
     method = job["method"]
-    ats_methods = ("p0", "joint_ref", "compact", "p1", "p1_defer", "p2", "p2_nodefer", "p2_split")
-    if method in ats_methods:
-        key = "ats"
+    sumi_methods = ("p0", "joint_ref", "compact", "p1", "p1_defer", "p2", "p2_nodefer", "p2_split")
+    if method in sumi_methods:
+        key = "sumi"
     elif method.startswith("stage5"):
         key = "stage5"
     elif method.startswith("native"):
@@ -153,12 +153,12 @@ class WarmPeer:
 
 
 def worker(role, backend, address):
-    from adaptivetokstream import socket_runtime as rt
-    from adaptivetokstream.cli import _seed
     from benchmarks import run_level2_kernel_tcp_suite as suite
+    from sumi import socket_runtime as rt
+    from sumi.cli import _seed
 
     audit = rt.ReceiverReadAudit() if role == "rx" else None
-    method = "ats" if backend == "pht_ld" else "native"
+    method = "sumi" if backend == "pht_ld" else "native"
     cfg = config({"method": method, "rtt_ms": 35, "jitter_ms": 5, "competing_iperf3": None})
     _seed(cfg.seed)
     start = time.monotonic()
@@ -409,7 +409,7 @@ def run_panel(out, jobs, seed, *, extra_sources=()):
         Path(__file__),
         ROOT / "benchmarks/kernel_tcp_emulator.py",
         *extra_sources,
-        *sorted((ROOT / "src/adaptivetokstream").rglob("*.py")),
+        *sorted((ROOT / "src/sumi").rglob("*.py")),
     ]
     manifest = json.dumps(
         {

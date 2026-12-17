@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from adaptivetokstream.asset import VideoAsset
-from adaptivetokstream.backends.upstream import PHT_TOK
 from scripts.migrate_ordered_asset import ARCHIVE_COMMIT, migrate_asset, migrate_stage_prior
+from sumi.asset import VideoAsset
+from sumi.backends.upstream import PHT_TOK
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_PHT_ASSET = REPO_ROOT / "results/portable/compatibility/representative_bitstreams/h100-pht_ld"

@@ -83,7 +83,7 @@ def test_p2_summarize_computes_panel_and_cliff_pooled_holm_families():
 
 
 def test_p2_example_config_preserves_default_protocol():
-    from adaptivetokstream.config import load_config
+    from sumi.config import load_config
 
     base = load_config(ROOT / "configs/default.yaml")
     assert not base.streaming.selective_prefix_split

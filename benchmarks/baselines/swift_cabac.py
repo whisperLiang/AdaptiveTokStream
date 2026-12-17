@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Final
 
 import numpy as np
+
 try:
     import torch
     import torch.nn as nn
@@ -143,7 +144,7 @@ def _load_c_backend() -> ctypes.CDLL | None:
     gcc = shutil.which("gcc")
     if gcc is None:
         return None
-    cache_dir = Path.home() / ".cache" / "adaptivetokstream"
+    cache_dir = Path.home() / ".cache" / "sumi"
     so_path = cache_dir / "libswift_cabac_v1.so"
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)

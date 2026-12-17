@@ -57,7 +57,7 @@ def _exp5_methods(suite_name: str) -> tuple[tuple[str, ...], str, str, Path]:
             "H264_MAE_Style",
         )
         return methods, "PHT_v3_k5_Atomic", "PHT_v3_k5_Overlap", PHT_V3_WEIGHTS
-    return PHASE2C_METHODS, "PHT_v2_FullOnly", "ATS_PHT_v2_kref1", PHT_V2_WEIGHTS
+    return PHASE2C_METHODS, "PHT_v2_FullOnly", "SUMI_PHT_v2_kref1", PHT_V2_WEIGHTS
 
 
 def _worker_env() -> dict[str, str]:
@@ -65,19 +65,19 @@ def _worker_env() -> dict[str, str]:
     env["CUDA_VISIBLE_DEVICES"] = "0"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["OMP_NUM_THREADS"] = "4"
-    env["ATS_EXTENSION_DIR"] = EXT_DUAL
+    env["SUMI_EXTENSION_DIR"] = EXT_DUAL
     env["PYTHONPATH"] = f"{EXT_DUAL}:{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ROOT}"
     return env
 
 
 def run_case_abc_worker(out_json: Path, *, suite_name: str = "v2", device: str = "cuda:0") -> None:
     """Isolated Case A/B/C prefix loss-position benchmark on ReadySteadyGo (60 frames, QP=48)."""
-    from adaptivetokstream.backends.contracts import FrameBatch
-    from adaptivetokstream.backends.registry import BackendConfig, build_backend
-    from adaptivetokstream.cli import _seed
-    from adaptivetokstream.media import read_prepared, write_json
-    from adaptivetokstream.metrics import QualityMetrics, aggregate_quality
     from benchmarks.run_e1_codec_bench import _slice_video, _to_u8_tchw, _vmaf_parallel_batch
+    from sumi.backends.contracts import FrameBatch
+    from sumi.backends.registry import BackendConfig, build_backend
+    from sumi.cli import _seed
+    from sumi.media import read_prepared, write_json
+    from sumi.metrics import QualityMetrics, aggregate_quality
 
     _seed(272026)
     cohorts = json.loads(COHORT_MANIFEST.read_bytes())["streaming_test"]
@@ -312,7 +312,7 @@ def _plot_exp5(
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    _, full_name, ats_name, _ = _exp5_methods(suite_name)
+    _, full_name, sumi_name, _ = _exp5_methods(suite_name)
     fig, axes = plt.subplots(2, 2, figsize=(13, 8.6))
     rand_scs = ["rand_loss_0p1pct", "rand_loss_1pct", "rand_loss_3pct", "rand_loss_5pct"]
     all_scs = [*rand_scs, "ge_burst_mod", "ge_burst_heavy"]
@@ -321,7 +321,7 @@ def _plot_exp5(
     styles = [
         ("Native_Dynamic_QP_Plus", "#444444", "--", "o"),
         (full_name, "#1f77b4", "-.", "s"),
-        (ats_name, "#2ca02c", "-", "^"),
+        (sumi_name, "#2ca02c", "-", "^"),
         ("H264_WebRTC_GCC", "#8c564b", ":", "d"),
         ("H264_MAE_Style", "#9467bd", ":", "x"),
     ]
@@ -519,7 +519,7 @@ def run_suite(out_dir: Path, *, resume: bool, suite_name: str = "v2") -> None:
         Path(__file__),
         ROOT / "benchmarks/run_rtc_phase2_verify.py",
         ROOT / "benchmarks/kernel_tcp_emulator.py",
-        *sorted((ROOT / "src/adaptivetokstream").rglob("*.py")),
+        *sorted((ROOT / "src/sumi").rglob("*.py")),
     ]
     manifest = json.dumps({
         "jobs": jobs,

@@ -38,10 +38,10 @@ CORE5_METHODS = (
     "Native_Dynamic_QP_Plus",
     "PHT_v2_FullOnly",
     "PHT_v2_Progressive",
-    "ATS_PHT_v2_kref1",
+    "SUMI_PHT_v2_kref1",
 )
 MAIN24_METHODS = (*CORE5_METHODS, "H264_WebRTC_GCC", "H264_MAE_Style")
-PARETO_METHODS = ("Native_Dynamic_QP_Plus", "PHT_v2_FullOnly", "ATS_PHT_v2_kref1", "H264_MAE_Style")
+PARETO_METHODS = ("Native_Dynamic_QP_Plus", "PHT_v2_FullOnly", "SUMI_PHT_v2_kref1", "H264_MAE_Style")
 
 
 def _suite_methods(suite_name: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], str, str, str]:
@@ -56,7 +56,7 @@ def _suite_methods(suite_name: str) -> tuple[tuple[str, ...], tuple[str, ...], t
         main24 = (*core5, "H264_WebRTC_GCC", "H264_MAE_Style")
         pareto = ("Native_Dynamic_QP_Plus", "PHT_v3_k5_Atomic", "PHT_v3_k5_Overlap", "H264_MAE_Style")
         return core5, main24, pareto, "PHT_v3_k5_Overlap", "PHT_v3_FullOnly", "PHT_v3_k5_Atomic"
-    return CORE5_METHODS, MAIN24_METHODS, PARETO_METHODS, "ATS_PHT_v2_kref1", "PHT_v2_FullOnly", "PHT_v2_Progressive"
+    return CORE5_METHODS, MAIN24_METHODS, PARETO_METHODS, "SUMI_PHT_v2_kref1", "PHT_v2_FullOnly", "PHT_v2_Progressive"
 
 SELECTED_WIFI_TRACES = (
     "N2_home_wifi_beyond_home_6",
@@ -266,13 +266,13 @@ def _plot_exp4_exp6(
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    _, _, _, ats_name, full_name, _ = _suite_methods(suite_name)
+    _, _, _, sumi_name, full_name, _ = _suite_methods(suite_name)
 
     # 1. Pareto frontier + Latency CDF (fig_exp4_pareto_cdf)
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.2))
     ax0, ax1 = axes
     styles = [
-        (ats_name, "#2ca02c", "-", "o"),
+        (sumi_name, "#2ca02c", "-", "o"),
         ("Native_Dynamic_QP_Plus", "#333333", "--", "s"),
         (full_name, "#1f77b4", "-.", "^"),
         ("H264_MAE_Style", "#9467bd", ":", "d"),
@@ -311,7 +311,7 @@ def _plot_exp4_exp6(
 
     # 2. Per-network-family breakdown (fig_exp4_by_network)
     fams = ["4G", "5G_Mobile", "WiFi", "Mixed_Shared"]
-    m_show = ["Native_Dynamic_QP", "Native_Dynamic_QP_Plus", full_name, ats_name, "H264_MAE_Style"]
+    m_show = ["Native_Dynamic_QP", "Native_Dynamic_QP_Plus", full_name, sumi_name, "H264_MAE_Style"]
     m_cols = ["#888888", "#333333", "#1f77b4", "#2ca02c", "#9467bd"]
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.6))
     xf = np.arange(len(fams))
@@ -342,9 +342,9 @@ def _plot_exp4_exp6(
     pair_order = [
         ("NativePlus_vs_Native", "Native+ − Native\n(Controller Gain)"),
         ("PHTFull_vs_NativePlus", "PHT Full − Native+\n(Static RD Cost)"),
-        ("ATS_vs_PHTFull", "ATS − PHT Full\n(Post-Enc Trunc. G12)"),
-        ("ATS_vs_PHTProg", "ATS − PHT Prog\n(Deadline Sched.)"),
-        ("ATS_vs_NativePlus", "ATS − Native+\n(Overall Net Gain)"),
+        ("SUMI_vs_PHTFull", "Sumi − PHT Full\n(Post-Enc Trunc. G12)"),
+        ("SUMI_vs_PHTProg", "Sumi − PHT Prog\n(Deadline Sched.)"),
+        ("SUMI_vs_NativePlus", "Sumi − Native+\n(Overall Net Gain)"),
     ]
     fig, axes = plt.subplots(1, 2, figsize=(13, 4.6))
     yp = np.arange(len(pair_order))
@@ -369,7 +369,7 @@ def _plot_exp4_exp6(
 
 
 def aggregate_exp4_exp6(out_dir: Path, cal_manifest: dict[str, Any], *, suite_name: str = "v2") -> dict[str, Any]:
-    _, main24_methods, pareto_methods, ats_name, full_name, prog_name = _suite_methods(suite_name)
+    _, main24_methods, pareto_methods, sumi_name, full_name, prog_name = _suite_methods(suite_name)
     rows: list[dict[str, Any]] = []
     for sp in sorted(out_dir.rglob("summary.json")):
         if sp.parent == out_dir:
@@ -428,9 +428,9 @@ def aggregate_exp4_exp6(out_dir: Path, cal_manifest: dict[str, Any], *, suite_na
     pairs = {
         "NativePlus_vs_Native": ("Native_Dynamic_QP_Plus", "Native_Dynamic_QP"),
         "PHTFull_vs_NativePlus": (full_name, "Native_Dynamic_QP_Plus"),
-        "ATS_vs_PHTFull": (ats_name, full_name),
-        "ATS_vs_PHTProg": (ats_name, prog_name),
-        "ATS_vs_NativePlus": (ats_name, "Native_Dynamic_QP_Plus"),
+        "SUMI_vs_PHTFull": (sumi_name, full_name),
+        "SUMI_vs_PHTProg": (sumi_name, prog_name),
+        "SUMI_vs_NativePlus": (sumi_name, "Native_Dynamic_QP_Plus"),
     }
     indexed = {(r["trace_name"], r["video"], r["method"]): r for r in main_rows}
     all_keys = sorted({(r["trace_name"], r["video"]) for r in main_rows})
@@ -454,24 +454,24 @@ def aggregate_exp4_exp6(out_dir: Path, cal_manifest: dict[str, Any], *, suite_na
     }
     qoe_sensitivity: dict[str, Any] = {}
     for sname, (al, be, ga) in weight_schemes.items():
-        paired_k = [k for k in all_keys if (*k, ats_name) in indexed and (*k, full_name) in indexed and (*k, "Native_Dynamic_QP_Plus") in indexed]
-        ats_q = np.array([_reweight_qoe(indexed[(*k, ats_name)], cal_manifest, al, be, ga) for k in paired_k])
+        paired_k = [k for k in all_keys if (*k, sumi_name) in indexed and (*k, full_name) in indexed and (*k, "Native_Dynamic_QP_Plus") in indexed]
+        sumi_q = np.array([_reweight_qoe(indexed[(*k, sumi_name)], cal_manifest, al, be, ga) for k in paired_k])
         full_q = np.array([_reweight_qoe(indexed[(*k, full_name)], cal_manifest, al, be, ga) for k in paired_k])
         nat_q = np.array([_reweight_qoe(indexed[(*k, "Native_Dynamic_QP_Plus")], cal_manifest, al, be, ga) for k in paired_k])
         qoe_sensitivity[sname] = {
-            "ats_minus_phtfull": paired_bootstrap_ci(ats_q, full_q),
-            "ats_minus_nativeplus": paired_bootstrap_ci(ats_q, nat_q),
+            "sumi_minus_phtfull": paired_bootstrap_ci(sumi_q, full_q),
+            "sumi_minus_nativeplus": paired_bootstrap_ci(sumi_q, nat_q),
         }
 
     # Formal Gate checks (G9/G10/G11/G12)
     nat_p = overall_main24.get("Native_Dynamic_QP_Plus", {})
-    ats_p = overall_main24.get(ats_name, {})
+    sumi_p = overall_main24.get(sumi_name, {})
     gates: dict[str, Any] = {}
-    if nat_p and ats_p and nat_p.get("l_e2e_age_p95_ms") and ats_p.get("l_e2e_age_p95_ms"):
-        age_rel = (ats_p["l_e2e_age_p95_ms"] - nat_p["l_e2e_age_p95_ms"]) / nat_p["l_e2e_age_p95_ms"]
-        dmr_rel = (ats_p["deadline_miss_rate"] - nat_p["deadline_miss_rate"]) / max(1e-6, nat_p["deadline_miss_rate"])
-        qoe_diff = (ats_p["qoe"] or 0.0) - (nat_p["qoe"] or 0.0)
-        g12_ci = ablation_cis.get("ATS_vs_PHTFull", {}).get("qoe", {})
+    if nat_p and sumi_p and nat_p.get("l_e2e_age_p95_ms") and sumi_p.get("l_e2e_age_p95_ms"):
+        age_rel = (sumi_p["l_e2e_age_p95_ms"] - nat_p["l_e2e_age_p95_ms"]) / nat_p["l_e2e_age_p95_ms"]
+        dmr_rel = (sumi_p["deadline_miss_rate"] - nat_p["deadline_miss_rate"]) / max(1e-6, nat_p["deadline_miss_rate"])
+        qoe_diff = (sumi_p["qoe"] or 0.0) - (nat_p["qoe"] or 0.0)
+        g12_ci = ablation_cis.get("SUMI_vs_PHTFull", {}).get("qoe", {})
         gates = {
             "G9_age95_rel_change": round(age_rel, 4),
             "G9_pass_le_neg15pct": age_rel <= -0.15,
@@ -479,7 +479,7 @@ def aggregate_exp4_exp6(out_dir: Path, cal_manifest: dict[str, Any], *, suite_na
             "G10_pass_le_neg20pct": dmr_rel <= -0.20,
             "G11_qoe_delta_vs_nativeplus": round(qoe_diff, 4),
             "G11_pass_ge_0p025": qoe_diff >= 0.025,
-            "G12_ats_vs_phtfull_qoe_ci_lo": g12_ci.get("ci_lo"),
+            "G12_sumi_vs_phtfull_qoe_ci_lo": g12_ci.get("ci_lo"),
             "G12_pass_ci_lo_gt_0": (g12_ci.get("ci_lo") or -1.0) > 0.0,
         }
 
@@ -608,7 +608,7 @@ def run_suite(out_dir: Path, *, stage: str, suite_name: str = "v2", resume: bool
         Path(__file__),
         ROOT / "benchmarks/run_rtc_phase2_verify.py",
         ROOT / "benchmarks/kernel_tcp_emulator.py",
-        *sorted((ROOT / "src/adaptivetokstream").rglob("*.py")),
+        *sorted((ROOT / "src/sumi").rglob("*.py")),
     ]
     manifest = json.dumps({
         "jobs": jobs,

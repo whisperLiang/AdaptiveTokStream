@@ -1,5 +1,5 @@
 codec:
-  backend: sf_adaptok
+  backend: pht_ld
   device: cuda:0
   tile_batch_size: 8
 network:

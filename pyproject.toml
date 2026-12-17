@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "adaptivetokstream"
+name = "sumi"
 version = "0.2.0"
-description = "Unified framework for progressive adaptive video streaming"
+description = "Sumi: Elastic Real-Time Video Streaming with Progressive Neural Codecs"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26,<3", "PyYAML", "av>=12", "typing-extensions>=4.7"]
 
@@ -14,7 +14,7 @@ metrics = ["lpips", "DISTS-pytorch", "pytorch-msssim", "scipy", "matplotlib"]
 dev = ["pytest", "pytest-cov", "ruff", "radon", "mutmut", "mypy", "scipy"]
 
 [project.scripts]
-adaptivetokstream = "adaptivetokstream.cli:main"
+sumi = "sumi.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -27,16 +27,16 @@ markers = ["model: needs pinned codec weights and CUDA", "socket: starts indepen
 line-length = 100
 
 [tool.mutmut]
-source_paths = ["src/adaptivetokstream/protocol.py"]
+source_paths = ["src/sumi/protocol.py"]
 pytest_add_cli_args_test_selection = ["tests/test_protocol.py", "tests/streaming/test_wire.py"]
 pytest_add_cli_args = ["-q"]
 
 [tool.coverage.run]
-source = ["adaptivetokstream"]
+source = ["sumi"]
 patch = ["subprocess"]
 
 [tool.coverage.report]
-include = ["*/src/adaptivetokstream/*"]
+include = ["*/src/sumi/*"]
 
 [tool.mypy]
 check_untyped_defs = true

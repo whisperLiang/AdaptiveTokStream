@@ -1,7 +1,8 @@
 
 import pytest
 
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig, load_config
+from sumi.backends.registry import BackendConfig
+from sumi.config import Config, NetworkConfig, StreamingConfig, load_config
 
 
 @pytest.mark.parametrize("name,value", [
@@ -24,7 +25,7 @@ def test_inconsistent_domain_configuration_rejected(name, value):
 
 def test_adaptok_does_not_accept_a_fake_qp():
     with pytest.raises(ValueError, match="QP"):
-        Config(streaming=StreamingConfig(qp=32)).validate()
+        Config(codec=BackendConfig("adaptok"), streaming=StreamingConfig(qp=32)).validate()
     assert Config(streaming=StreamingConfig(mode="live")).validate().streaming.mode == "live"
 
 

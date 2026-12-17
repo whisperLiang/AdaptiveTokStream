@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from adaptivetokstream.network import BandwidthTrace, ThroughputEstimator, TraceLink
+from sumi.network import BandwidthTrace, ThroughputEstimator, TraceLink
 
 
 def test_trace_bytes_cross_bandwidth_drop_recovery():

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def audit(coverage_path: Path, output: Path) -> dict:
     coverage = json.loads(coverage_path.read_text())["files"]
     records = []
-    for path in sorted((ROOT / "src/adaptivetokstream").rglob("*.py")):
+    for path in sorted((ROOT / "src/sumi").rglob("*.py")):
         relative = str(path.relative_to(ROOT))
         data = coverage.get(relative, coverage.get(str(path), {}))
         executed = set(data.get("executed_lines", []))

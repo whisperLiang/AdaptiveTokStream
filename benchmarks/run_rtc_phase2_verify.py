@@ -22,12 +22,12 @@ import numpy as np
 
 from benchmarks.run_ld_p0 import ROOT, TIMEOUT, WarmPeer, shutdown
 
-PY_NATIVE = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
-EXT_DUAL = os.environ.get("ATS_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
+PY_NATIVE = os.environ.get("SUMI_NATIVE_PYTHON", sys.executable)
+EXT_DUAL = os.environ.get("SUMI_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
 PHT_V2_WEIGHTS = ROOT / "artifacts/weights/pht_tok_ld_v2_joint"
 PHT_V3_WEIGHTS = ROOT / "artifacts/weights/pht_tok_ld_v3_dual"
 PHT_R1_WEIGHTS = ROOT / "artifacts/weights/pht_tok_ld_r1_sfu"
-NATIVE_WEIGHTS = Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
+NATIVE_WEIGHTS = Path(os.environ.get("SUMI_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
 CAL_ROOT = ROOT / "artifacts/dynamic_streaming_eval/calibration"
 COHORT_MANIFEST = ROOT / "artifacts/dynamic_streaming_eval/manifests/video_cohorts.json"
 FROZEN_CAL_MANIFEST = CAL_ROOT / "frozen_calibration_manifest.json"
@@ -128,7 +128,7 @@ METHOD_SPECS = {
         "cancel_post_encode_opt": False,
         "qp": None,
     },
-    "ATS_PHT_v2_kref5": {
+    "SUMI_PHT_v2_kref5": {
         "runner": "neural",
         "codec_key": "pht_ld_v2_kref5",
         "policy": "deadline_mpc",
@@ -138,7 +138,7 @@ METHOD_SPECS = {
         "cancel_post_encode_opt": False,
         "qp": None,
     },
-    "ATS_PHT_v2_kref1": {
+    "SUMI_PHT_v2_kref1": {
         "runner": "neural",
         "codec_key": "pht_ld_v2_kref1",
         "policy": "deadline_mpc",
@@ -182,7 +182,7 @@ METHOD_SPECS = {
         "cancel_post_encode_opt": False,
         "qp": None,
     },
-    "ATS_PHT_v3_kref1": {
+    "SUMI_PHT_v3_kref1": {
         "runner": "neural",
         "codec_key": "pht_ld_v3_kref1",
         "policy": "deadline_mpc",
@@ -206,7 +206,7 @@ METHOD_SPECS = {
         "immediate_retire": False,
         "qp": None,
     },
-    "ATS_PHT_r1_kref1": {
+    "SUMI_PHT_r1_kref1": {
         "runner": "neural",
         "codec_key": "pht_ld_r1_kref1",
         "policy": "deadline_mpc",
@@ -238,7 +238,7 @@ METHOD_SPECS = {
         "cancel_post_encode_opt": False,
         "qp": 48,
     },
-    "LockedQP48_ATS_kref1": {
+    "LockedQP48_SUMI_kref1": {
         "runner": "neural",
         "codec_key": "pht_ld_v2_kref1",
         "policy": "deadline_mpc",
@@ -258,7 +258,7 @@ METHOD_SPECS = {
         "cancel_post_encode_opt": False,
         "qp": 48,
     },
-    "LockedQP48_ATS_v3_kref1": {
+    "LockedQP48_SUMI_v3_kref1": {
         "runner": "neural",
         "codec_key": "pht_ld_v3_kref1",
         "policy": "deadline_mpc",
@@ -274,28 +274,28 @@ METHOD_SPECS = {
 PRIMARY_METHODS = (
     "Native_Dynamic_QP_Plus",
     "PHT_v2_FullOnly",
-    "ATS_PHT_v2_kref5",
-    "ATS_PHT_v2_kref1",
-    "ATS_PHT_r1_kref1",
+    "SUMI_PHT_v2_kref5",
+    "SUMI_PHT_v2_kref1",
+    "SUMI_PHT_r1_kref1",
     "H264_WebRTC_GCC",
     "H264_MAE_Style",
 )
 PHASE2B_METHODS = (
     "Native_Dynamic_QP_Plus",
     "PHT_v2_FullOnly",
-    "ATS_PHT_v2_kref5",
-    "ATS_PHT_v2_kref1",
-    "ATS_PHT_r1_kref1",
+    "SUMI_PHT_v2_kref5",
+    "SUMI_PHT_v2_kref1",
+    "SUMI_PHT_r1_kref1",
     "H264_MAE_Style",
 )
 PHASE2C_METHODS = (
     "Native_Dynamic_QP_Plus",
     "PHT_v2_FullOnly",
-    "ATS_PHT_v2_kref1",
+    "SUMI_PHT_v2_kref1",
     "H264_WebRTC_GCC",
     "H264_MAE_Style",
 )
-LOCKED_QP_METHODS = ("LockedQP48_FullOnly", "LockedQP48_ATS_kref1")
+LOCKED_QP_METHODS = ("LockedQP48_FullOnly", "LockedQP48_SUMI_kref1")
 LOCKED_QP_SCENARIOS = {
     "cliff_10to2_150ms",
     "cliff_5to0p8_150ms",
@@ -304,10 +304,10 @@ LOCKED_QP_SCENARIOS = {
     "cliff_10to2_150ms_p1",
     "cliff_5to0p8_150ms_p1",
 }
-CORE_NEURAL_METHODS = ("Native_Dynamic_QP_Plus", "PHT_v2_FullOnly", "ATS_PHT_v2_kref1")
+CORE_NEURAL_METHODS = ("Native_Dynamic_QP_Plus", "PHT_v2_FullOnly", "SUMI_PHT_v2_kref1")
 CORE_NEURAL_METHODS_V3 = ("Native_Dynamic_QP_Plus", "PHT_v3_k5_Atomic", "PHT_v3_k5_Overlap")
 EXP2_V3_METHODS = (*CORE_NEURAL_METHODS_V3, "H264_WebRTC_GCC", "H264_MAE_Style")
-LOCKED_QP_METHODS_V3 = ("LockedQP48_FullOnly_v3", "LockedQP48_ATS_v3_kref1")
+LOCKED_QP_METHODS_V3 = ("LockedQP48_FullOnly_v3", "LockedQP48_SUMI_v3_kref1")
 
 
 def _worker_env(ext_site: str | None) -> dict[str, str]:
@@ -316,10 +316,10 @@ def _worker_env(ext_site: str | None) -> dict[str, str]:
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["OMP_NUM_THREADS"] = "4"
     if ext_site:
-        env["ATS_EXTENSION_DIR"] = ext_site
+        env["SUMI_EXTENSION_DIR"] = ext_site
         env["PYTHONPATH"] = f"{ext_site}:{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ROOT}"
     else:
-        env.pop("ATS_EXTENSION_DIR", None)
+        env.pop("SUMI_EXTENSION_DIR", None)
         env["PYTHONPATH"] = f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ROOT}"
     return env
 
@@ -481,14 +481,14 @@ def build_scenarios(trace_dir: Path, profile: str = "phase2") -> list[dict[str, 
 
 
 def build_config(job: dict[str, Any]):
-    from adaptivetokstream.backends.registry import BackendConfig
-    from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
+    from sumi.backends.registry import BackendConfig
+    from sumi.config import Config, NetworkConfig, StreamingConfig
 
     spec = METHOD_SPECS[job["method"]]
     cinfo = CODEC_WORKERS[spec["codec_key"]]
     backend = cinfo["backend"]
     cancel_opt = spec["cancel_post_encode_opt"]
-    if job.get("profile") == "phase2b" and job["method"] == "ATS_PHT_v2_kref5":
+    if job.get("profile") == "phase2b" and job["method"] == "SUMI_PHT_v2_kref5":
         cancel_opt = True
     return Config(
         BackendConfig(
@@ -609,20 +609,20 @@ def connect_udp(role: str, control: str, folder: Path, port: str) -> None:
 
 
 def worker_loop(role: str, codec_key: str, address: str) -> None:
-    from adaptivetokstream import socket_runtime as rt
-    from adaptivetokstream.cli import _seed
-    from adaptivetokstream.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
+    from sumi import socket_runtime as rt
+    from sumi.cli import _seed
+    from sumi.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
 
     if codec_key == "grace_webrtc":
-        from adaptivetokstream.media import read_prepared, read_prepared_metadata
         from benchmarks.baselines.grace_webrtc import (
             GraceModelBank,
             run_grace_udp_receiver,
             run_grace_udp_sender,
         )
+        from sumi.media import read_prepared, read_prepared_metadata
 
         _seed(272026)
-        compile_models = os.environ.get("ATS_GRACE_COMPILE", "1") == "1"
+        compile_models = os.environ.get("SUMI_GRACE_COMPILE", "1") == "1"
         bank = GraceModelBank("cuda:0", compile_models=compile_models)
         bank.warmup(role=role)
         videos: dict[str, Any] = {}
@@ -671,11 +671,11 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
     audit = rt.ReceiverReadAudit() if role == "rx" else None
     sample_method = {
         "native_ld": "Native_Dynamic_QP_Plus",
-        "pht_ld_v2_kref5": "ATS_PHT_v2_kref5",
-        "pht_ld_v2_kref1": "ATS_PHT_v2_kref1",
+        "pht_ld_v2_kref5": "SUMI_PHT_v2_kref5",
+        "pht_ld_v2_kref1": "SUMI_PHT_v2_kref1",
         "pht_ld_v3_kref5": "PHT_v3_k5_Overlap",
-        "pht_ld_v3_kref1": "ATS_PHT_v3_kref1",
-        "pht_ld_r1_kref1": "ATS_PHT_r1_kref1",
+        "pht_ld_v3_kref1": "SUMI_PHT_v3_kref1",
+        "pht_ld_r1_kref1": "SUMI_PHT_r1_kref1",
     }[codec_key]
     cfg0 = build_config({"method": sample_method, "initial_mbps": 4.0, "delay_ms": 200})
     _seed(cfg0.seed)
@@ -951,9 +951,9 @@ def plot_cliff_5panel(
         ("PHT_v3_k5_Atomic", "#1f77b4", "-."),
         ("PHT_v3_k5_Overlap", "#2ca02c", "-"),
         ("PHT_v2_FullOnly", "#1f77b4", "-."),
-        ("ATS_PHT_v2_kref5", "#ff7f0e", "-."),
-        ("ATS_PHT_v2_kref1", "#2ca02c", "-"),
-        ("ATS_PHT_r1_kref1", "#d62728", "-"),
+        ("SUMI_PHT_v2_kref5", "#ff7f0e", "-."),
+        ("SUMI_PHT_v2_kref1", "#2ca02c", "-"),
+        ("SUMI_PHT_r1_kref1", "#d62728", "-"),
         ("H264_WebRTC_GCC", "#8c564b", ":"),
         ("H264_MAE_Style", "#9467bd", ":"),
     ]
@@ -1090,7 +1090,7 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
     cands = (
         ("PHT_v3_k5_Overlap", "PHT_v3_k5_Atomic")
         if profile == "exp2_v3"
-        else ("ATS_PHT_v2_kref1", "ATS_PHT_r1_kref1", "ATS_PHT_v2_kref5")
+        else ("SUMI_PHT_v2_kref1", "SUMI_PHT_r1_kref1", "SUMI_PHT_v2_kref5")
     )
     for sc, m_map in agg_rows.items():
         nat = m_map.get("Native_Dynamic_QP_Plus")
@@ -1119,9 +1119,9 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
 
     locked_deltas: dict[str, Any] = {}
     lf_name, la_name = (
-        ("LockedQP48_FullOnly_v3", "LockedQP48_ATS_v3_kref1")
+        ("LockedQP48_FullOnly_v3", "LockedQP48_SUMI_v3_kref1")
         if profile == "exp2_v3"
-        else ("LockedQP48_FullOnly", "LockedQP48_ATS_kref1")
+        else ("LockedQP48_FullOnly", "LockedQP48_SUMI_kref1")
     )
     for sc in sorted(LOCKED_QP_SCENARIOS):
         m_map = agg_rows.get(sc, {})
@@ -1193,7 +1193,7 @@ def run_suite(out_dir: Path, *, resume: bool, profile: str = "phase2") -> None:
     assert set(video_map) == set(PHASE2_VIDEOS), f"Missing videos: {set(PHASE2_VIDEOS) - set(video_map)}"
 
     jobs = plan_jobs(scenarios, video_map, profile=profile)
-    sources = [Path(__file__), ROOT / "benchmarks/kernel_tcp_emulator.py", *sorted((ROOT / "src/adaptivetokstream").rglob("*.py"))]
+    sources = [Path(__file__), ROOT / "benchmarks/kernel_tcp_emulator.py", *sorted((ROOT / "src/sumi").rglob("*.py"))]
     manifest = json.dumps({
         "jobs": jobs,
         "hashes": {str(s.relative_to(ROOT)): hashlib.sha256(s.read_bytes()).hexdigest() for s in sources},

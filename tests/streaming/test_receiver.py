@@ -2,7 +2,7 @@ from fractions import Fraction
 
 import pytest
 
-from adaptivetokstream.backends.contracts import (
+from sumi.backends.contracts import (
     CodecCapabilities,
     CodecIdentity,
     DecodeCost,
@@ -12,13 +12,13 @@ from adaptivetokstream.backends.contracts import (
     ReferenceDependency,
     UnitDescriptor,
 )
-from adaptivetokstream.buffer import Backpressure, ProgressiveReceiver, ReferenceUnavailable
-from adaptivetokstream.config import Config, StreamingConfig
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.playback import Playback
-from adaptivetokstream.protocol import RECOVER, Hello, ProgressivePacket
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
-from adaptivetokstream.streaming import FeedbackState, StreamSender
+from sumi.buffer import Backpressure, ProgressiveReceiver, ReferenceUnavailable
+from sumi.config import Config, StreamingConfig
+from sumi.estimator import StagePriorEstimator
+from sumi.playback import Playback
+from sumi.protocol import RECOVER, Hello, ProgressivePacket
+from sumi.scheduler import AdaptiveScheduler, Policy
+from sumi.streaming import FeedbackState, StreamSender
 
 CODEC = CodecIdentity("test", "rx", "a" * 40, ("b" * 64,), "v1")
 CAPS = CodecCapabilities(1, 3, 2, (32,), True, max_active_decode_sessions=1)

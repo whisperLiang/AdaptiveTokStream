@@ -1,10 +1,10 @@
 from dataclasses import replace
 from pathlib import Path
 
-from adaptivetokstream.asset import cache_key
-from adaptivetokstream.backends.registry import BackendConfig
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.media import write_json
+from sumi.asset import cache_key
+from sumi.backends.registry import BackendConfig
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.media import write_json
 
 
 def test_replay_only_resumes_a_complete_matching_result(tmp_path, prepared, fake_backend):

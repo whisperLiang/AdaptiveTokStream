@@ -1,4 +1,4 @@
-"""Static Rate-Distortion & Bjontegaard BD-Rate evaluation for scaled SF-AdapTok and PHT-Tok."""
+"""Static Rate-Distortion & Bjontegaard BD-Rate evaluation for scaled PHT-Tok."""
 
 from __future__ import annotations
 
@@ -11,13 +11,13 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.asset import encode_video
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.media import read_prepared, write_json
-from adaptivetokstream.metrics import QualityMetrics
-from adaptivetokstream.metrics import psnr as mse_to_psnr
-from adaptivetokstream.profiling import profile_codec, summarize_rd, write_csv
+from sumi.asset import encode_video
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.cli import _seed
+from sumi.media import read_prepared, write_json
+from sumi.metrics import QualityMetrics
+from sumi.metrics import psnr as mse_to_psnr
+from sumi.profiling import profile_codec, summarize_rd, write_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 

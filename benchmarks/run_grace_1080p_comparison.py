@@ -48,20 +48,20 @@ for _p in (str(ROOT), str(ROOT / "src"), str(ROOT / "artifacts/env/native")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from adaptivetokstream.backends.contracts import FrameBatch
-from adaptivetokstream.backends.ld_wire import compact_unit, native_fragment
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.media import PreparedVideo, read_prepared
 from benchmarks import dynamic_eval_common as common
 from benchmarks.eval_scale_models import bjontegaard_delta
 from benchmarks.run_rtc_v3_overlap_eval import _gpu_compute_pids
+from sumi.backends.contracts import FrameBatch
+from sumi.backends.ld_wire import compact_unit, native_fragment
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.media import PreparedVideo, read_prepared
 
 COHORT_MANIFEST = ROOT / "artifacts/dynamic_streaming_eval/manifests/video_cohorts.json"
 GRACE_ROOT = ROOT / "third_party/grace"
 DEFAULT_OUT = ROOT / "artifacts/grace_1080p_comparison"
 PHT_V3_WEIGHTS = ROOT / "artifacts/weights/pht_tok_ld_v3_dual"
-NATIVE_WEIGHTS = Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
-EXT_DUAL = os.environ.get("ATS_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
+NATIVE_WEIGHTS = Path(os.environ.get("SUMI_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
+EXT_DUAL = os.environ.get("SUMI_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
 
 VIDEOS = ("ReadySteadyGo", "Beauty", "mae_lecture", "Jockey", "Bosphorus", "HoneyBee")
 DCVC_QPS = (8, 16, 24, 32, 40, 48, 56, 63)
@@ -198,7 +198,7 @@ def _score_p_frames_vmaf(ref_p_yuv: Path, rec_p_u8: np.ndarray, *, threads: int 
 
 
 def _write_p_ref_yuv(video: PreparedVideo, scratch: Path, name: str) -> Path:
-    from adaptivetokstream.metrics import _write_yuv420p
+    from sumi.metrics import _write_yuv420p
 
     ref_p = np.asarray(video.frames[1:])
     path = scratch / f"{name}_p{len(ref_p)}_{video.width}x{video.height}.yuv"
@@ -293,7 +293,7 @@ def run_dcvc_or_pht(
     force: bool = False,
 ) -> dict[str, Any]:
     """Measure one upstream codec ('native' or 'pht') in its own isolated Python process."""
-    os.environ.setdefault("ATS_EXTENSION_DIR", EXT_DUAL)
+    os.environ.setdefault("SUMI_EXTENSION_DIR", EXT_DUAL)
     if EXT_DUAL not in sys.path:
         sys.path.insert(0, EXT_DUAL)
 

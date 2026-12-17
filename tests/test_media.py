@@ -3,7 +3,7 @@ from fractions import Fraction
 import av
 import numpy as np
 
-from adaptivetokstream.media import FrameAssembler, prepare_video, read_prepared, write_video
+from sumi.media import FrameAssembler, prepare_video, read_prepared, write_video
 
 
 def test_pts_frame_count_and_native_window_tail(tmp_path, fake_backend):

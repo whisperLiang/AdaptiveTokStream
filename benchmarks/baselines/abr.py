@@ -1,7 +1,7 @@
 """Deterministic VOD ABR simulators (B1: BOLA, B2: Pensieve-MPC, B3: BOLA-FS, B4: Grad-SVC).
 
 All baselines replay the exact same frozen ``BandwidthTrace`` objects and RTT model
-used by ``adaptivetokstream.simulator`` so QoE, stall, and bitrate-switch metrics
+used by ``sumi.simulator`` so QoE, stall, and bitrate-switch metrics
 are directly comparable on the same trace panel.
 """
 
@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.network import BandwidthTrace
+from sumi.network import BandwidthTrace
 
 
 @dataclass(frozen=True, slots=True)

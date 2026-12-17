@@ -4,10 +4,10 @@ import argparse
 from dataclasses import asdict
 from pathlib import Path
 
-from adaptivetokstream.asset import VideoAsset
-from adaptivetokstream.backends.upstream import sha256
-from adaptivetokstream.media import write_json
-from adaptivetokstream.protocol import write_hello, write_unit
+from sumi.asset import VideoAsset
+from sumi.backends.upstream import sha256
+from sumi.media import write_json
+from sumi.protocol import write_hello, write_unit
 
 
 def retain(source: Path, output: Path, count: int) -> None:

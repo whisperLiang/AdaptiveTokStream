@@ -2,10 +2,10 @@ from dataclasses import replace
 
 import pytest
 
-from adaptivetokstream.backends.contracts import CodecCapabilities, QualityEstimate
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.protocol import data_wire_bytes
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy, SendState, UnitView
+from sumi.backends.contracts import CodecCapabilities, QualityEstimate
+from sumi.estimator import StagePriorEstimator
+from sumi.protocol import data_wire_bytes
+from sumi.scheduler import AdaptiveScheduler, Policy, SendState, UnitView
 
 
 def profile(prepared, fake_backend):
@@ -81,7 +81,7 @@ def test_future_network_service_is_only_exposed_to_restricted_oracle(prepared, f
 
 
 def test_prefix_only_deadline_can_display_before_reference_is_delivered(prepared, fake_backend):
-    from adaptivetokstream.backends.contracts import PrefixPoint, ReferenceDependency
+    from sumi.backends.contracts import PrefixPoint, ReferenceDependency
 
     prior = StagePriorEstimator()
     base = profile(prepared, fake_backend)
@@ -98,7 +98,7 @@ def test_prefix_only_deadline_can_display_before_reference_is_delivered(prepared
 
 
 def test_atomic_stage_full_only_and_no_deadline_ablation_policies(prepared, fake_backend):
-    from adaptivetokstream.backends.contracts import PrefixPoint
+    from sumi.backends.contracts import PrefixPoint
 
     prior = StagePriorEstimator()
     base = profile(prepared, fake_backend)
@@ -141,7 +141,7 @@ def test_progressive_scheduler_skips_non_positive_utility_upgrades(prepared, fak
 
 
 def test_live_beam_noop_preserves_next_unit_deadline(prepared, fake_backend):
-    from adaptivetokstream.backends.contracts import PrefixPoint
+    from sumi.backends.contracts import PrefixPoint
 
     class Quality:
         def estimate(self, unit, stage, *, content=False):

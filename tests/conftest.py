@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from adaptivetokstream.backends.contracts import (
+from sumi.backends.contracts import (
     CodecCapabilities,
     CodecIdentity,
     DecodeCost,
@@ -13,7 +13,7 @@ from adaptivetokstream.backends.contracts import (
     PrefixPoint,
     make_unit,
 )
-from adaptivetokstream.media import PreparedVideo
+from sumi.media import PreparedVideo
 
 
 class FakeEndpoint:

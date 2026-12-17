@@ -6,11 +6,11 @@ from pathlib import Path
 
 import numpy as np
 
-from adaptivetokstream.asset import VideoAsset
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.media import write_json
-from adaptivetokstream.profiling import latency_summary, write_csv
+from sumi.asset import VideoAsset
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.cli import _seed
+from sumi.media import write_json
+from sumi.profiling import latency_summary, write_csv
 
 
 def _measure_repeat(decoder, asset, output, repeat, host_pool):

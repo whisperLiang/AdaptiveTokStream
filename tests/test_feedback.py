@@ -2,11 +2,11 @@ from fractions import Fraction
 
 import pytest
 
-from adaptivetokstream.config import Config
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.protocol import ACK, STATUS, Ack, Hello, Status, write_ack, write_status
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
-from adaptivetokstream.streaming import StreamSender
+from sumi.config import Config
+from sumi.estimator import StagePriorEstimator
+from sumi.protocol import ACK, STATUS, Ack, Hello, Status, write_ack, write_status
+from sumi.scheduler import AdaptiveScheduler, Policy
+from sumi.streaming import StreamSender
 
 
 def setup_sender(prepared, fake_backend):

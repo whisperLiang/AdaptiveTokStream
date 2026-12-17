@@ -205,7 +205,7 @@ class ProgressivePacket:
         require_int(len(self.payload), 1, DATA_LIMIT, "DATA payload length")
         require_int(self.byte_offset, 0, MAX_UNIT_BYTES - len(self.payload), "byte offset")
         require_int(self.flags, 0, 0, "DATA flags")
-        return _PACKET.pack(b"ATSP", VERSION, self.stream_id, self.unit_id, self.byte_offset,
+        return _PACKET.pack(b"SUMP", VERSION, self.stream_id, self.unit_id, self.byte_offset,
                             len(self.payload), self.flags, crc)
 
     def serialize(self) -> bytes:
@@ -218,7 +218,7 @@ class ProgressivePacket:
         if len(raw) < _PACKET.size:
             raise ValueError("truncated DATA header")
         magic, version, stream, unit, offset, length, flags, checksum = _PACKET.unpack_from(raw)
-        if magic != b"ATSP" or version != VERSION or length != len(raw) - _PACKET.size:
+        if magic != b"SUMP" or version != VERSION or length != len(raw) - _PACKET.size:
             raise ValueError("DATA magic, version or length mismatch")
         packet = cls(stream, unit, offset, raw[_PACKET.size:], flags)
         if zlib.crc32(packet.payload, zlib.crc32(packet._header(0))) != checksum:

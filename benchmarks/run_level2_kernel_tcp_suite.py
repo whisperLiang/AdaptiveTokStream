@@ -16,9 +16,6 @@ import av
 import numpy as np
 import yaml
 
-from adaptivetokstream.media import read_prepared, write_json
-from adaptivetokstream.metrics import QualityMetrics
-from adaptivetokstream.profiling import write_csv
 from benchmarks.baselines.realtime_traditional import _score_timeline
 from benchmarks.dynamic_eval_common import (
     cached_ref_yuv,
@@ -26,6 +23,9 @@ from benchmarks.dynamic_eval_common import (
     score_displayed_timeline,
 )
 from benchmarks.kernel_tcp_emulator import run_in_emulated_netns
+from sumi.media import read_prepared, write_json
+from sumi.metrics import QualityMetrics
+from sumi.profiling import write_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 COHORT_MANIFEST = ROOT / "artifacts/dynamic_streaming_eval/manifests/video_cohorts.json"
@@ -33,18 +33,18 @@ TRACE_MANIFEST = ROOT / "artifacts/dynamic_streaming_eval/manifests/trace_manife
 CAL_DIR = ROOT / "artifacts/dynamic_streaming_eval/calibration"
 OUT_DIR = ROOT / "artifacts/dynamic_streaming_eval/level2_kernel_tcp"
 
-NATIVE_PY = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
-PHT_WEIGHTS = Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", ROOT / "artifacts/weights/PHT-Tok"))
-NATIVE_WEIGHTS = Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
+NATIVE_PY = os.environ.get("SUMI_NATIVE_PYTHON", sys.executable)
+PHT_WEIGHTS = Path(os.environ.get("SUMI_PHT_TOK_WEIGHTS", ROOT / "artifacts/weights/PHT-Tok"))
+NATIVE_WEIGHTS = Path(os.environ.get("SUMI_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
 
 
 def _pht_env() -> dict[str, str]:
     env = os.environ.copy()
-    ext_site = os.environ.get("ATS_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
+    ext_site = os.environ.get("SUMI_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
     env["CUDA_VISIBLE_DEVICES"] = "0"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["OMP_NUM_THREADS"] = "4"
-    env["ATS_EXTENSION_DIR"] = ext_site
+    env["SUMI_EXTENSION_DIR"] = ext_site
     env["PYTHONPATH"] = f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ext_site}:{ROOT}"
     return env
 
@@ -128,13 +128,13 @@ def _run_neural_kernel_session(
     dur_s = len(video.pts_us) / float(video.fps)
     timeout_s = max(180.0, dur_s * 3.0 + 90.0)
     rx_cmd = [
-        NATIVE_PY, "-m", "adaptivetokstream", "run-receiver",
+        NATIVE_PY, "-m", "sumi", "run-receiver",
         "--config", str(cfg_path),
         "--host", "10.200.1.2", "--port", "0", "--timeout", str(timeout_s),
         "--ready-file", str(ready_file), "--output", str(rx_dir),
     ]
     tx_cmd_tpl = [
-        NATIVE_PY, "-m", "adaptivetokstream", "run-sender",
+        NATIVE_PY, "-m", "sumi", "run-sender",
         "--config", str(cfg_path),
         "--prepared", str(video.path),
         "--prior", str(prior_path),
@@ -335,7 +335,7 @@ def main() -> int:
     strat8 = traces["stratified_test_traces_16"][:8]  # 1 per N1..N8
 
     neural_specs = [
-        ("ATS_PHT_LD", "pht_ld", "deadline_mpc", PHT_WEIGHTS, CAL_DIR / "pht_ld_l8/stage-prior.json"),
+        ("SUMI_PHT_LD", "pht_ld", "deadline_mpc", PHT_WEIGHTS, CAL_DIR / "pht_ld_l8/stage-prior.json"),
         ("PHT_LD_Full_Only", "pht_ld", "full_only", PHT_WEIGHTS, CAL_DIR / "pht_ld_l8/stage-prior.json"),
         ("Native_DCVC_LD", "native_ld", "qp_only", NATIVE_WEIGHTS, CAL_DIR / "native_ld/stage-prior.json"),
     ]
@@ -453,8 +453,8 @@ def main() -> int:
         r120 = cached_ref_yuv(v120, "uvg_concat_120s")
         tr_mobile = Path(next(tr["path"] for tr in strat8 if tr["scenario"] == "N5_walking_mobility"))
         res120 = _run_neural_kernel_session(
-            run_dir=OUT_DIR / "e4_3_long120/ATS_PHT_LD",
-            method="ATS_PHT_LD", backend="pht_ld", policy="deadline_mpc",
+            run_dir=OUT_DIR / "e4_3_long120/SUMI_PHT_LD",
+            method="SUMI_PHT_LD", backend="pht_ld", policy="deadline_mpc",
             ckpt=PHT_WEIGHTS, prior_path=CAL_DIR / "pht_ld_l8/stage-prior.json",
             cal_manifest=cal, video=v120, ref_yuv=r120,
             trace_path=tr_mobile, constant_mbps=2.5, rtt_ms=45.0, jitter_ms=10.0,

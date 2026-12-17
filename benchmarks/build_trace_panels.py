@@ -8,9 +8,9 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.backends.upstream import sha256
-from adaptivetokstream.media import write_json
-from adaptivetokstream.network import BandwidthTrace
+from sumi.backends.upstream import sha256
+from sumi.media import write_json
+from sumi.network import BandwidthTrace
 
 
 def _audit_trace(path: Path, swift_root: Path) -> dict[str, Any] | None:
@@ -94,7 +94,7 @@ def main() -> int:
     n3 = n3_real + probes
 
     manifest = {
-        "schema": "ats-panel-v2-orthogonal",
+        "schema": "sumi-panel-v2-orthogonal",
         "source_dir": str(test_dir),
         "total_valid_traces": len(all_traces),
         "summary": {

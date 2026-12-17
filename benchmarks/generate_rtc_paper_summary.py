@@ -28,7 +28,7 @@ def _suite_names(suite: str) -> dict[str, str]:
             "k1_s8": "pht_ld_v3_kref1_s8",
             "k5_s5": "pht_ld_v3_kref5_s5",
             "k5_s8": "pht_ld_v3_kref5_s8",
-            "ats_m": "PHT_v3_k5_Overlap",
+            "sumi_m": "PHT_v3_k5_Overlap",
             "full_m": "PHT_v3_FullOnly",
             "prog_m": "PHT_v3_k5_Atomic",
             "locked_sc": "cliff_10to2_150ms_p1",
@@ -41,7 +41,7 @@ def _suite_names(suite: str) -> dict[str, str]:
         "k1_s8": "pht_ld_v2_kref1_s8",
         "k5_s5": "pht_ld_v2_kref5_s5",
         "k5_s8": "pht_ld_v2_kref5_s8",
-        "ats_m": "ATS_PHT_v2_kref1",
+        "sumi_m": "SUMI_PHT_v2_kref1",
         "full_m": "PHT_v2_FullOnly",
         "prog_m": "PHT_v2_Progressive",
         "locked_sc": "cliff_10to2_150ms_p1",
@@ -67,7 +67,7 @@ def _exp3_stats(e3: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _per_trace_boundary(exp4_dir: Path, ats_m: str, full_m: str) -> dict[str, Any]:
+def _per_trace_boundary(exp4_dir: Path, sumi_m: str, full_m: str) -> dict[str, Any]:
     csv_path = exp4_dir / "results.csv"
     panel_path = exp4_dir / "exp4_trace_panel_24.json"
     if not csv_path.is_file() or not panel_path.is_file():
@@ -81,28 +81,28 @@ def _per_trace_boundary(exp4_dir: Path, ats_m: str, full_m: str) -> dict[str, An
 
     trace_rows: list[dict[str, Any]] = []
     for tname, meta in panel.items():
-        r_ats = by_trace_method.get((tname, ats_m), [])
+        r_sumi = by_trace_method.get((tname, sumi_m), [])
         r_nat = by_trace_method.get((tname, "Native_Dynamic_QP_Plus"), [])
         r_full = by_trace_method.get((tname, full_m), [])
-        if not r_ats or not r_nat:
+        if not r_sumi or not r_nat:
             continue
-        ats_q = float(np.mean([float(x["qoe"]) for x in r_ats]))
+        sumi_q = float(np.mean([float(x["qoe"]) for x in r_sumi]))
         nat_q = float(np.mean([float(x["qoe"]) for x in r_nat]))
         full_q = float(np.mean([float(x["qoe"]) for x in r_full])) if r_full else None
-        ats_dmr = float(np.mean([float(x["deadline_miss_rate"]) for x in r_ats]))
+        sumi_dmr = float(np.mean([float(x["deadline_miss_rate"]) for x in r_sumi]))
         nat_dmr = float(np.mean([float(x["deadline_miss_rate"]) for x in r_nat]))
-        ats_vmaf = float(np.mean([float(x["mean_vmaf"]) for x in r_ats]))
+        sumi_vmaf = float(np.mean([float(x["mean_vmaf"]) for x in r_sumi]))
         nat_vmaf = float(np.mean([float(x["mean_vmaf"]) for x in r_nat]))
-        k5_vals = [float(x["k5_frac"]) for x in r_ats if x.get("k5_frac") not in (None, "")]
+        k5_vals = [float(x["k5_frac"]) for x in r_sumi if x.get("k5_frac") not in (None, "")]
         trace_rows.append({
             "trace_name": tname,
             "network_family": meta["network_family"],
             "mean_mbps": float(meta["mean_mbps"]),
             "cv": float(meta["cv"]),
-            "dqoe_vs_native": round(ats_q - nat_q, 4),
-            "dqoe_vs_full": round(ats_q - full_q, 4) if full_q is not None else None,
-            "dvmaf_vs_native": round(ats_vmaf - nat_vmaf, 2),
-            "ddmr_vs_native": round(ats_dmr - nat_dmr, 4),
+            "dqoe_vs_native": round(sumi_q - nat_q, 4),
+            "dqoe_vs_full": round(sumi_q - full_q, 4) if full_q is not None else None,
+            "dvmaf_vs_native": round(sumi_vmaf - nat_vmaf, 2),
+            "ddmr_vs_native": round(sumi_dmr - nat_dmr, 4),
             "k5_pct": round(100.0 * float(np.mean(k5_vals)), 1) if k5_vals else None,
         })
 
@@ -147,7 +147,7 @@ def generate_summary(
     e8 = _load(e8_path)
 
     k1_tag, k5_tag = names["k1_tag"], names["k5_tag"]
-    ats_m, full_m = names["ats_m"], names["full_m"]
+    sumi_m, full_m = names["sumi_m"], names["full_m"]
 
     tp_k1 = e1["throughput_and_vram"][k1_tag]
     tp_k5 = e1["throughput_and_vram"].get(k5_tag, tp_k1)
@@ -159,13 +159,13 @@ def generate_summary(
     # G8 from Exp 2 stable_5mbps_200ms
     st_map = e2["by_scenario_method"]["stable_5mbps_200ms"]
     st_nat = st_map["Native_Dynamic_QP_Plus"]
-    st_ats = st_map[ats_m]
-    g8_vmaf_drop = round(st_nat["mean_vmaf"] - st_ats["mean_vmaf"], 3)
+    st_sumi = st_map[sumi_m]
+    g8_vmaf_drop = round(st_nat["mean_vmaf"] - st_sumi["mean_vmaf"], 3)
 
     # G9/G10/G11/G12 from Exp 4/6 main24
     g4 = e4["gates"]
-    ci_ats_vs_full = e4["exp6_paired_bootstrap_ci"]["ATS_vs_PHTFull"]
-    ci_ats_vs_nat = e4["exp6_paired_bootstrap_ci"]["ATS_vs_NativePlus"]
+    ci_sumi_vs_full = e4["exp6_paired_bootstrap_ci"]["SUMI_vs_PHTFull"]
+    ci_sumi_vs_nat = e4["exp6_paired_bootstrap_ci"]["SUMI_vs_NativePlus"]
 
     e3_stats = _exp3_stats(e3)
     e5_ge_hvy = e5["by_scenario_method"]["ge_burst_heavy"]
@@ -198,9 +198,9 @@ def generate_summary(
             "native_dec_fps": tp_nat["dec_full_fps"],
         },
         "G3_e2e_30fps_live_input": {
-            "pass": st_ats["playback_fps"] >= 29.0,
-            "stable_30fps_playback_fps": st_ats["playback_fps"],
-            "fps60_playback_fps": e8["exp8_by_suite"]["fps60_scaling"]["ATS_PHT_v2_kref1"]["playback_fps"],
+            "pass": st_sumi["playback_fps"] >= 29.0,
+            "stable_30fps_playback_fps": st_sumi["playback_fps"],
+            "fps60_playback_fps": e8["exp8_by_suite"]["fps60_scaling"]["SUMI_PHT_v2_kref1"]["playback_fps"],
         },
         "G4_all_prefix_decode_ok": {"pass": bool(e1["g4_all_prefix_decode_ok"])},
         "G5_full_bitstream_overhead_pct": {
@@ -223,29 +223,29 @@ def generate_summary(
         "G8_stable_vmaf_drop_le_2": {
             "pass": g8_vmaf_drop <= 2.0,
             "native_vmaf": st_nat["mean_vmaf"],
-            "ats_vmaf": st_ats["mean_vmaf"],
+            "sumi_vmaf": st_sumi["mean_vmaf"],
             "vmaf_drop": g8_vmaf_drop,
         },
         "G9_main24_age95_rel_le_neg15pct": {
             "pass": bool(g4.get("G9_pass_le_neg15pct")),
             "rel_change": g4.get("G9_age95_rel_change"),
-            "ci_95_ms": ci_ats_vs_nat["l_e2e_age_p95_ms"],
+            "ci_95_ms": ci_sumi_vs_nat["l_e2e_age_p95_ms"],
         },
         "G10_main24_dmr_rel_le_neg20pct": {
             "pass": bool(g4.get("G10_pass_le_neg20pct")),
             "rel_change": g4.get("G10_dmr_rel_change"),
-            "ci_95": ci_ats_vs_nat["deadline_miss_rate"],
+            "ci_95": ci_sumi_vs_nat["deadline_miss_rate"],
         },
         "G11_main24_qoe_delta_ge_0p025": {
             "pass": bool(g4.get("G11_pass_ge_0p025")),
             "qoe_delta": g4.get("G11_qoe_delta_vs_nativeplus"),
-            "ci_95": ci_ats_vs_nat["qoe"],
+            "ci_95": ci_sumi_vs_nat["qoe"],
         },
         "G12_independent_progressive_gain_vs_phtfull": {
             "pass": bool(g4.get("G12_pass_ci_lo_gt_0")),
-            "qoe_ci_95": ci_ats_vs_full["qoe"],
-            "age95_ci_95_ms": ci_ats_vs_full["l_e2e_age_p95_ms"],
-            "dmr_ci_95": ci_ats_vs_full["deadline_miss_rate"],
+            "qoe_ci_95": ci_sumi_vs_full["qoe"],
+            "age95_ci_95_ms": ci_sumi_vs_full["l_e2e_age_p95_ms"],
+            "dmr_ci_95": ci_sumi_vs_full["deadline_miss_rate"],
         },
     }
 
@@ -267,10 +267,10 @@ def generate_summary(
         "H2_post_encode_responsiveness": {
             "verdict": "STRONGLY_SUPPORTED",
             "evidence": (
-                f"Under 5->0.8 Mbps cliff (3-phase pooled), {ats_m} cuts Age95 from {c508['Native_Dynamic_QP_Plus']['l_e2e_age_p95_ms']:.1f} ms "
-                f"(Native+) and {c508[full_m]['l_e2e_age_p95_ms']:.1f} ms ({full_m}) down to {c508[ats_m]['l_e2e_age_p95_ms']:.1f} ms "
-                f"(QoE {c508[ats_m]['qoe']:+.3f} vs Native+ {c508['Native_Dynamic_QP_Plus']['qoe']:+.3f}); "
-                f"under 10->2 Mbps cliff, QoE {c102[ats_m]['qoe']:+.3f} vs Native+ {c102['Native_Dynamic_QP_Plus']['qoe']:+.3f}. "
+                f"Under 5->0.8 Mbps cliff (3-phase pooled), {sumi_m} cuts Age95 from {c508['Native_Dynamic_QP_Plus']['l_e2e_age_p95_ms']:.1f} ms "
+                f"(Native+) and {c508[full_m]['l_e2e_age_p95_ms']:.1f} ms ({full_m}) down to {c508[sumi_m]['l_e2e_age_p95_ms']:.1f} ms "
+                f"(QoE {c508[sumi_m]['qoe']:+.3f} vs Native+ {c508['Native_Dynamic_QP_Plus']['qoe']:+.3f}); "
+                f"under 10->2 Mbps cliff, QoE {c102[sumi_m]['qoe']:+.3f} vs Native+ {c102['Native_Dynamic_QP_Plus']['qoe']:+.3f}. "
                 f"Locked-QP48 isolation yields {lq1.get('d_qoe', 0):+.3f} (10->2) / {lq2.get('d_qoe', 0):+.3f} (5->0.8) QoE."
             ),
         },
@@ -290,17 +290,17 @@ def generate_summary(
                 f"G10(DMR rel={g4.get('G10_dmr_rel_change')}, pass={bool(g4.get('G10_pass_le_neg20pct'))}), "
                 f"G11(dQoE={g4.get('G11_qoe_delta_vs_nativeplus')}, pass={bool(g4.get('G11_pass_ge_0p025'))}); "
                 f"G12 vs {full_m} (pass={bool(g4.get('G12_pass_ci_lo_gt_0'))}): "
-                f"dQoE={ci_ats_vs_full['qoe']['mean_diff']:+.4f} 95% CI [{ci_ats_vs_full['qoe']['ci_lo']:+.4f}, {ci_ats_vs_full['qoe']['ci_hi']:+.4f}], "
-                f"dAge95={ci_ats_vs_full['l_e2e_age_p95_ms']['mean_diff']:+.1f} ms. "
+                f"dQoE={ci_sumi_vs_full['qoe']['mean_diff']:+.4f} 95% CI [{ci_sumi_vs_full['qoe']['ci_lo']:+.4f}, {ci_sumi_vs_full['qoe']['ci_hi']:+.4f}], "
+                f"dAge95={ci_sumi_vs_full['l_e2e_age_p95_ms']['mean_diff']:+.1f} ms. "
                 f"Exp 3 timescale wins {e3_stats['wins_vs_native']}/{e3_stats['n_cells']} ({e3_stats['win_rate_pct']}%) vs Native+ "
                 f"(mean dQoE={e3_stats['mean_dqoe_vs_native']:+.4f}, 90%@50-250ms={e3_stats['sev_90_50_250_dqoe']}); "
-                f"Exp 5 beats Native+ at 5% loss (QoE {e5_5pct[ats_m]['qoe']:+.3f} vs {e5_5pct['Native_Dynamic_QP_Plus']['qoe']:+.3f}) "
-                f"and heavy GE burst (QoE {e5_ge_hvy[ats_m]['qoe']:+.3f} vs {e5_ge_hvy['Native_Dynamic_QP_Plus']['qoe']:+.3f})."
+                f"Exp 5 beats Native+ at 5% loss (QoE {e5_5pct[sumi_m]['qoe']:+.3f} vs {e5_5pct['Native_Dynamic_QP_Plus']['qoe']:+.3f}) "
+                f"and heavy GE burst (QoE {e5_ge_hvy[sumi_m]['qoe']:+.3f} vs {e5_ge_hvy['Native_Dynamic_QP_Plus']['qoe']:+.3f})."
             ),
         },
     }
 
-    boundary = _per_trace_boundary(rtc_root / "exp4_exp6_real", ats_m, full_m)
+    boundary = _per_trace_boundary(rtc_root / "exp4_exp6_real", sumi_m, full_m)
     comparison_vs_v2: list[dict[str, Any]] = []
     if baseline_root is not None and (baseline_root / "exp4_exp6_real/summary.json").is_file():
         b_e1 = _load(baseline_root / "exp1_codec/exp1_summary.json")
@@ -331,21 +331,21 @@ def generate_summary(
             ),
             _row(
                 "Exp 2 Stable 5 Mbps VMAF / G8 Drop",
-                f"{b_st['ATS_PHT_v2_kref1']['mean_vmaf']:.2f} (drop {b_st['Native_Dynamic_QP_Plus']['mean_vmaf'] - b_st['ATS_PHT_v2_kref1']['mean_vmaf']:.2f})",
-                f"{st_ats['mean_vmaf']:.2f} (drop {g8_vmaf_drop:.2f})",
+                f"{b_st['SUMI_PHT_v2_kref1']['mean_vmaf']:.2f} (drop {b_st['Native_Dynamic_QP_Plus']['mean_vmaf'] - b_st['SUMI_PHT_v2_kref1']['mean_vmaf']:.2f})",
+                f"{st_sumi['mean_vmaf']:.2f} (drop {g8_vmaf_drop:.2f})",
                 f"G8 {'PASS' if g8_vmaf_drop <= 2.0 else 'MISS'} (<= 2.0)",
             ),
             _row(
-                "Exp 2 Cliff 10->2 QoE (ATS vs Native+)",
-                f"{b_c102['ATS_PHT_v2_kref1']['qoe']:+.3f} vs {b_c102['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
-                f"{c102[ats_m]['qoe']:+.3f} vs {c102['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
-                f"Age95 {c102[ats_m]['l_e2e_age_p95_ms']:.1f} vs {c102['Native_Dynamic_QP_Plus']['l_e2e_age_p95_ms']:.1f} ms",
+                "Exp 2 Cliff 10->2 QoE (Sumi vs Native+)",
+                f"{b_c102['SUMI_PHT_v2_kref1']['qoe']:+.3f} vs {b_c102['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
+                f"{c102[sumi_m]['qoe']:+.3f} vs {c102['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
+                f"Age95 {c102[sumi_m]['l_e2e_age_p95_ms']:.1f} vs {c102['Native_Dynamic_QP_Plus']['l_e2e_age_p95_ms']:.1f} ms",
             ),
             _row(
-                "Exp 2 Cliff 5->0.8 QoE (ATS vs Native+)",
-                f"{b_c508['ATS_PHT_v2_kref1']['qoe']:+.3f} vs {b_c508['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
-                f"{c508[ats_m]['qoe']:+.3f} vs {c508['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
-                f"Age95 {c508[ats_m]['l_e2e_age_p95_ms']:.1f} vs {c508['Native_Dynamic_QP_Plus']['l_e2e_age_p95_ms']:.1f} ms",
+                "Exp 2 Cliff 5->0.8 QoE (Sumi vs Native+)",
+                f"{b_c508['SUMI_PHT_v2_kref1']['qoe']:+.3f} vs {b_c508['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
+                f"{c508[sumi_m]['qoe']:+.3f} vs {c508['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
+                f"Age95 {c508[sumi_m]['l_e2e_age_p95_ms']:.1f} vs {c508['Native_Dynamic_QP_Plus']['l_e2e_age_p95_ms']:.1f} ms",
             ),
             _row(
                 "Exp 3 Timescale Win Rate / Mean dQoE vs Native+",
@@ -355,21 +355,21 @@ def generate_summary(
             ),
             _row(
                 "Exp 4 Main24 dQoE vs Native+ [95% CI]",
-                f"{b_e4['exp6_paired_bootstrap_ci']['ATS_vs_NativePlus']['qoe']['mean_diff']:+.4f} [{b_e4['exp6_paired_bootstrap_ci']['ATS_vs_NativePlus']['qoe']['ci_lo']:+.4f}, {b_e4['exp6_paired_bootstrap_ci']['ATS_vs_NativePlus']['qoe']['ci_hi']:+.4f}]",
-                f"{ci_ats_vs_nat['qoe']['mean_diff']:+.4f} [{ci_ats_vs_nat['qoe']['ci_lo']:+.4f}, {ci_ats_vs_nat['qoe']['ci_hi']:+.4f}]",
+                f"{b_e4['exp6_paired_bootstrap_ci']['SUMI_vs_NativePlus']['qoe']['mean_diff']:+.4f} [{b_e4['exp6_paired_bootstrap_ci']['SUMI_vs_NativePlus']['qoe']['ci_lo']:+.4f}, {b_e4['exp6_paired_bootstrap_ci']['SUMI_vs_NativePlus']['qoe']['ci_hi']:+.4f}]",
+                f"{ci_sumi_vs_nat['qoe']['mean_diff']:+.4f} [{ci_sumi_vs_nat['qoe']['ci_lo']:+.4f}, {ci_sumi_vs_nat['qoe']['ci_hi']:+.4f}]",
                 "Gap closed across 72 paired blocks",
             ),
             _row(
-                "Exp 4 Main24 G12 (ATS - PHT FullOnly) QoE",
-                f"{b_e4['exp6_paired_bootstrap_ci']['ATS_vs_PHTFull']['qoe']['mean_diff']:+.4f} [{b_e4['exp6_paired_bootstrap_ci']['ATS_vs_PHTFull']['qoe']['ci_lo']:+.4f}, {b_e4['exp6_paired_bootstrap_ci']['ATS_vs_PHTFull']['qoe']['ci_hi']:+.4f}]",
-                f"{ci_ats_vs_full['qoe']['mean_diff']:+.4f} [{ci_ats_vs_full['qoe']['ci_lo']:+.4f}, {ci_ats_vs_full['qoe']['ci_hi']:+.4f}]",
+                "Exp 4 Main24 G12 (Sumi - PHT FullOnly) QoE",
+                f"{b_e4['exp6_paired_bootstrap_ci']['SUMI_vs_PHTFull']['qoe']['mean_diff']:+.4f} [{b_e4['exp6_paired_bootstrap_ci']['SUMI_vs_PHTFull']['qoe']['ci_lo']:+.4f}, {b_e4['exp6_paired_bootstrap_ci']['SUMI_vs_PHTFull']['qoe']['ci_hi']:+.4f}]",
+                f"{ci_sumi_vs_full['qoe']['mean_diff']:+.4f} [{ci_sumi_vs_full['qoe']['ci_lo']:+.4f}, {ci_sumi_vs_full['qoe']['ci_hi']:+.4f}]",
                 "CI lo > 0 (G12 PASS)",
             ),
             _row(
-                "Exp 5 GE Heavy Burst QoE (ATS vs Native+)",
-                f"{b_e5['by_scenario_method']['ge_burst_heavy']['ATS_PHT_v2_kref1']['qoe']:+.3f} vs {b_e5['by_scenario_method']['ge_burst_heavy']['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
-                f"{e5_ge_hvy[ats_m]['qoe']:+.3f} vs {e5_ge_hvy['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
-                f"Age95 {e5_ge_hvy[ats_m]['l_e2e_age_p95_ms']:.1f} vs {e5_ge_hvy['Native_Dynamic_QP_Plus']['l_e2e_age_p95_ms']:.1f} ms",
+                "Exp 5 GE Heavy Burst QoE (Sumi vs Native+)",
+                f"{b_e5['by_scenario_method']['ge_burst_heavy']['SUMI_PHT_v2_kref1']['qoe']:+.3f} vs {b_e5['by_scenario_method']['ge_burst_heavy']['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
+                f"{e5_ge_hvy[sumi_m]['qoe']:+.3f} vs {e5_ge_hvy['Native_Dynamic_QP_Plus']['qoe']:+.3f}",
+                f"Age95 {e5_ge_hvy[sumi_m]['l_e2e_age_p95_ms']:.1f} vs {e5_ge_hvy['Native_Dynamic_QP_Plus']['l_e2e_age_p95_ms']:.1f} ms",
             ),
         ]
 
@@ -384,7 +384,7 @@ def generate_summary(
     (rtc_root / "final_gates_verdict.json").write_text(json.dumps(verdict, indent=2))
 
     md = [
-        f"# AdaptiveTokStream Final Paper Evaluation Report (`{suite}`, Sections 6.1–6.8)\n",
+        f"# Sumi Final Paper Evaluation Report (`{suite}`, Sections 6.1–6.8)\n",
         (
             f"- Verified kernel-netem live sessions (zero pixel/token leakage, `rc==0`): **{total_sessions}** "
             f"(Exp2={e2['total_runs']}, Exp3={e3['total_runs']}, Exp4/6={e4['total_runs']}, Exp5={e5['total_runs']}, Exp7/8-frozen={exp78_sessions})\n"
@@ -394,16 +394,16 @@ def generate_summary(
         "|---|---|---|",
         f"| G1 (1080p native) | {gates['G1_native_1080p']['pass']} | 1920x1080 real-time capture/decode/display |",
         f"| G2 (Enc/Dec >=30 FPS) | {gates['G2_codec_fps_ge_30']['pass']} | k5 Enc/Dec={tp_k5['enc_fps']:.1f}/{tp_k5['dec_full_fps']:.1f}, k1 Enc/Dec/S1={tp_k1['enc_fps']:.1f}/{tp_k1['dec_full_fps']:.1f}/{tp_k1['dec_s1_fps']:.1f} FPS |",
-        f"| G3 (Live 30+ FPS) | {gates['G3_e2e_30fps_live_input']['pass']} | 30FPS stable={st_ats['playback_fps']:.2f} FPS; 60FPS scale={gates['G3_e2e_30fps_live_input']['fps60_playback_fps']:.2f} FPS |",
+        f"| G3 (Live 30+ FPS) | {gates['G3_e2e_30fps_live_input']['pass']} | 30FPS stable={st_sumi['playback_fps']:.2f} FPS; 60FPS scale={gates['G3_e2e_30fps_live_input']['fps60_playback_fps']:.2f} FPS |",
         f"| G4 (100% prefix decodable) | {gates['G4_all_prefix_decode_ok']['pass']} | `all_prefix_decode_ok={e1['g4_all_prefix_decode_ok']}` across all 8 stages & 8 clips |",
         f"| G5 (Overhead <=3%) | {gates['G5_full_bitstream_overhead_pct']['pass']} | k_ref=5 mean={ov_k5['mean_pct']:+.2f}%, k_ref=1 mean={ov_k1['mean_pct']:+.2f}% |",
         f"| G6 (Ref drift == 0) | {gates['G6_reference_drift_zero']['pass']} | {g6_detail} |",
         f"| G7 (Audit & RC == 0) | {gates['G7_all_audit_and_rc_zero']['pass']} | {total_sessions} / {total_sessions} clean |",
-        f"| G8 (Stable VMAF drop <=2) | {gates['G8_stable_vmaf_drop_le_2']['pass']} | ATS={st_ats['mean_vmaf']:.2f} vs Native+={st_nat['mean_vmaf']:.2f} (drop={g8_vmaf_drop:.2f}) |",
-        f"| G9 (Main24 Age95 -15%) | {gates['G9_main24_age95_rel_le_neg15pct']['pass']} | rel={g4.get('G9_age95_rel_change')}, diff CI={ci_ats_vs_nat['l_e2e_age_p95_ms']} |",
-        f"| G10 (Main24 DMR -20%) | {gates['G10_main24_dmr_rel_le_neg20pct']['pass']} | rel={g4.get('G10_dmr_rel_change')}, diff CI={ci_ats_vs_nat['deadline_miss_rate']} |",
-        f"| G11 (Main24 QoE +0.025) | {gates['G11_main24_qoe_delta_ge_0p025']['pass']} | delta={g4.get('G11_qoe_delta_vs_nativeplus')}, diff CI={ci_ats_vs_nat['qoe']} |",
-        f"| G12 (ATS > PHT FullOnly CI>0) | {gates['G12_independent_progressive_gain_vs_phtfull']['pass']} | QoE diff={ci_ats_vs_full['qoe']['mean_diff']:+.4f} CI [{ci_ats_vs_full['qoe']['ci_lo']:+.4f}, {ci_ats_vs_full['qoe']['ci_hi']:+.4f}] |",
+        f"| G8 (Stable VMAF drop <=2) | {gates['G8_stable_vmaf_drop_le_2']['pass']} | Sumi={st_sumi['mean_vmaf']:.2f} vs Native+={st_nat['mean_vmaf']:.2f} (drop={g8_vmaf_drop:.2f}) |",
+        f"| G9 (Main24 Age95 -15%) | {gates['G9_main24_age95_rel_le_neg15pct']['pass']} | rel={g4.get('G9_age95_rel_change')}, diff CI={ci_sumi_vs_nat['l_e2e_age_p95_ms']} |",
+        f"| G10 (Main24 DMR -20%) | {gates['G10_main24_dmr_rel_le_neg20pct']['pass']} | rel={g4.get('G10_dmr_rel_change')}, diff CI={ci_sumi_vs_nat['deadline_miss_rate']} |",
+        f"| G11 (Main24 QoE +0.025) | {gates['G11_main24_qoe_delta_ge_0p025']['pass']} | delta={g4.get('G11_qoe_delta_vs_nativeplus')}, diff CI={ci_sumi_vs_nat['qoe']} |",
+        f"| G12 (Sumi > PHT FullOnly CI>0) | {gates['G12_independent_progressive_gain_vs_phtfull']['pass']} | QoE diff={ci_sumi_vs_full['qoe']['mean_diff']:+.4f} CI [{ci_sumi_vs_full['qoe']['ci_lo']:+.4f}, {ci_sumi_vs_full['qoe']['ci_hi']:+.4f}] |",
         "\n## Research Hypotheses (H1–H4)\n",
     ]
     for hk, hv in hypotheses.items():
@@ -417,7 +417,7 @@ def generate_summary(
             md.append(f"| {r['metric']} | {r['v2']} | {r['v3']} | {r['note']} |")
 
     if boundary:
-        md.append(f"\n## Per-Trace Operating Boundary on `main24` (`{ats_m} - Native_Dynamic_QP_Plus`)\n")
+        md.append(f"\n## Per-Trace Operating Boundary on `main24` (`{sumi_m} - Native_Dynamic_QP_Plus`)\n")
         md.append(
             f"- Trace wins vs Native+: **{boundary['wins_vs_native']} / {boundary['n_traces']}** traces; "
             f"Low-CV half ({boundary['low_cv_half']['cv_range'][0]:.2f}–{boundary['low_cv_half']['cv_range'][1]:.2f}): "
@@ -437,7 +437,7 @@ def generate_summary(
 
     rel_root = rtc_root.relative_to(ROOT) if rtc_root.is_relative_to(ROOT) else rtc_root
     exp78_note = (
-        f"`{e8_path.relative_to(ROOT) if e8_path.is_relative_to(ROOT) else e8_path}` (frozen Phase 0 cross-GPU + HT-S/SF-AdapTok/TCP/60FPS; physical UDP A6000 BLOCKED)"
+        f"`{e8_path.relative_to(ROOT) if e8_path.is_relative_to(ROOT) else e8_path}` (frozen Phase 0 cross-GPU + HT-S/TCP/60FPS; physical UDP A6000 BLOCKED)"
     )
     md.append("\n## Cross-Experiment Links\n")
     md.append(f"- Section 6.2 (Exp 1): `{rel_root}/exp1_codec/EXP1_REPORT.md` & `fig_exp1_codec_rd_prefix.png`")

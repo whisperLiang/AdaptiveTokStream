@@ -173,7 +173,7 @@ Tensor conditional_recover_with_type_conversion_cuda(const Tensor& x, const Tens
     return original(x, mask, count, dtype, out);
 }
 
-PYBIND11_MODULE(ats_native_trace, module)
+PYBIND11_MODULE(sumi_native_trace, module)
 {
     module.def("configure", [](const std::string& path, bool graphs) {
         native_codec = dlopen(path.c_str(), RTLD_NOLOAD | RTLD_LAZY);

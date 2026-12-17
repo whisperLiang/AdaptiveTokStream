@@ -12,25 +12,25 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.asset import encode_video, encode_video_ladder
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.backends.upstream import sha256
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.evaluation import _qoe_metrics, _summarize_display, diagnostic_telemetry
-from adaptivetokstream.media import read_prepared, write_json
-from adaptivetokstream.metrics import QualityMetrics
-from adaptivetokstream.network import BandwidthTrace
-from adaptivetokstream.profiling import write_csv
-from adaptivetokstream.simulator import Simulation, configured_trace, make_hello, scheduler_for
 from benchmarks.baselines.abr import simulate_vod_abr
 from benchmarks.baselines.hevc import build_vod_ladder, run_hevc_ll
 from benchmarks.baselines.shvc import build_shvc_vod_ladder
 from benchmarks.pilot_mechanism import _freeze_train_calibration, _score_timeline
 from benchmarks.portable_statistics import crossed_bootstrap, live_display_qoe, swift_vod_qoe
 from benchmarks.replay_batch import warm_live
+from sumi.asset import encode_video, encode_video_ladder
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.backends.upstream import sha256
+from sumi.cli import _seed
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.evaluation import _qoe_metrics, _summarize_display, diagnostic_telemetry
+from sumi.media import read_prepared, write_json
+from sumi.metrics import QualityMetrics
+from sumi.network import BandwidthTrace
+from sumi.profiling import write_csv
+from sumi.simulator import Simulation, configured_trace, make_hello, scheduler_for
 
-EVAL_SCHEMA_VERSION = "ats-eval-v2-unified"
+EVAL_SCHEMA_VERSION = "sumi-eval-v2-unified"
 
 
 def _git_fingerprint() -> str:
@@ -213,9 +213,6 @@ def _run_neural_suite(
     metrics = QualityMetrics(args.device, perceptual=True, batch_size=batch_sz)
     encoder = None if args.mode == "vod" else backend.create_encoder()
     decoder = backend.create_decoder(isolated=args.mode == "live" and backend.capabilities.isolate_native_peers)
-    if getattr(backend, "fast_decode", False) and hasattr(decoder, "enable_fast_decode"):
-        cal0 = read_prepared(args.cal_root / cal_videos[0])
-        decoder.enable_fast_decode(warmup_hw=(cal0.height, cal0.width))
     if encoder is not None:
         warm_live(backend, read_prepared(args.cal_root / cal_videos[0]), encoder, decoder)
 
@@ -224,8 +221,6 @@ def _run_neural_suite(
     try:
         for vpath in videos:
             source = read_prepared(vpath)
-            if getattr(backend, "fast_decode", False) and hasattr(decoder, "enable_fast_decode"):
-                decoder.enable_fast_decode(warmup_hw=(source.height, source.width))
             asset = None
             asset_ladder = None
             if args.mode == "vod":

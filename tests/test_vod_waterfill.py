@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from adaptivetokstream.asset import encode_video
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.simulator import simulate
+from sumi.asset import encode_video
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.simulator import simulate
 
 
 def test_vod_waterfill_utilizes_bandwidth_and_never_drops_frames(tmp_path, prepared, fake_backend):

@@ -46,10 +46,11 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from adaptivetokstream.media import PreparedVideo, write_json
-from adaptivetokstream.playback import summarize_e2e_latencies
-from adaptivetokstream.socket_runtime import ReceiverReadAudit
-from adaptivetokstream.udp_transport import (
+from benchmarks.baselines.realtime_traditional import RealtimeX264Encoder, _decode_packet
+from sumi.media import PreparedVideo, write_json
+from sumi.playback import summarize_e2e_latencies
+from sumi.socket_runtime import ReceiverReadAudit
+from sumi.udp_transport import (
     MAX_CHUNK_BYTES,
     PKT_DATA,
     PKT_FEEDBACK,
@@ -65,11 +66,10 @@ from adaptivetokstream.udp_transport import (
     decode_rtt_ms,
     encode_ts_us,
 )
-from benchmarks.baselines.realtime_traditional import RealtimeX264Encoder, _decode_packet
 
 ROOT = Path(__file__).resolve().parents[2]
 GRACE_ROOT = ROOT / "third_party/grace"
-EXT_DUAL = os.environ.get("ATS_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
+EXT_DUAL = os.environ.get("SUMI_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
 
 # Exact 11 official frozen GRACE models, scale_factors (grace-gpu.py L618-630),
 # and measured 6-video 1080p mean bitrates (Mbps) from artifacts/grace_1080p_comparison/grace_rd_loss.json.

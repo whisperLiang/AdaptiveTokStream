@@ -11,13 +11,13 @@ from pathlib import Path
 
 import numpy as np
 
-from adaptivetokstream.backends.upstream import sha256
 from benchmarks.baselines.realtime_traditional import (
     RealtimeX264Encoder,
     _create_decoder,
     _decode_packet,
     _select_bitrate,
 )
+from sumi.backends.upstream import sha256
 
 
 def _write_synthetic_prepared(root: Path, *, n_frames: int = 16, width: int = 320, height: int = 240) -> Path:

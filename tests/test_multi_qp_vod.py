@@ -8,8 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from adaptivetokstream.asset import encode_video, encode_video_ladder
-from adaptivetokstream.backends.contracts import (
+from sumi.asset import encode_video, encode_video_ladder
+from sumi.backends.contracts import (
     CodecCapabilities,
     CodecIdentity,
     DecodeCost,
@@ -18,10 +18,10 @@ from adaptivetokstream.backends.contracts import (
     ReferenceDependency,
     make_unit,
 )
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.media import PreparedVideo
-from adaptivetokstream.network import BandwidthTrace
-from adaptivetokstream.simulator import simulate
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.media import PreparedVideo
+from sumi.network import BandwidthTrace
+from sumi.simulator import simulate
 
 
 class _SingleSessionEndpoint:
@@ -184,7 +184,7 @@ def test_multi_qp_vod_ladder_adapts_across_bandwidth_drop_and_recovery(tmp_path)
     assert min(selected_qps) < max(selected_qps)
 
 
-class _MultiSessionSFLikeEndpoint:
+class _MultiSessionProgressiveEndpoint:
     def __init__(self, backend):
         self.backend = backend
         self.last_id = -1
@@ -218,7 +218,7 @@ class _MultiSessionSFLikeEndpoint:
 
 
 @dataclass
-class _FakeSFLikeBackend:
+class _FakeMultiSessionBackend:
     def __init__(self):
         self._caps = CodecCapabilities(
             frames_per_unit=4,
@@ -231,7 +231,7 @@ class _FakeSFLikeBackend:
             intra_layers=7,
         )
         self._ident = CodecIdentity(
-            "sf_adaptok", "adaptive", "0" * 40, ("c" * 64,), "test-sf"
+            "progressive_stub", "adaptive", "0" * 40, ("c" * 64,), "test-prog"
         )
 
     @property
@@ -243,19 +243,19 @@ class _FakeSFLikeBackend:
         return self._ident
 
     def create_encoder(self):
-        return _MultiSessionSFLikeEndpoint(self)
+        return _MultiSessionProgressiveEndpoint(self)
 
     def create_decoder(self, *, isolated=False):
-        return _MultiSessionSFLikeEndpoint(self)
+        return _MultiSessionProgressiveEndpoint(self)
 
 
 def test_multi_session_vod_waterfill_prevents_redecode_and_gpu_overload(tmp_path):
     import json
     from dataclasses import asdict
 
-    backend = _FakeSFLikeBackend()
+    backend = _FakeMultiSessionBackend()
     video = _long_prepared(120)
-    asset = encode_video(video, backend, tmp_path / "sf_asset", qp=None, gop_frames=120, effective={})
+    asset = encode_video(video, backend, tmp_path / "prog_asset", qp=None, gop_frames=120, effective={})
 
     rows = []
     sizes = (1600, 3200, 6400, 12800, 25600, 51200, 80000)
@@ -305,7 +305,7 @@ def test_multi_session_vod_waterfill_prevents_redecode_and_gpu_overload(tmp_path
 
 
 def test_ladder_manifest_legacy_load_and_single_asset_dispatch(tmp_path):
-    from adaptivetokstream.asset import VideoAsset, VideoAssetLadder, load_vod_asset
+    from sumi.asset import VideoAsset, VideoAssetLadder, load_vod_asset
 
     backend = _FakePHTLikeBackend()
     video = _long_prepared(60)
@@ -329,8 +329,8 @@ def test_ladder_manifest_legacy_load_and_single_asset_dispatch(tmp_path):
 def test_multi_qp_offline_rd_estimator_distinguishes_qps(tmp_path):
     import json
 
-    from adaptivetokstream.estimator import OfflineRDEstimator, StagePriorEstimator
-    from adaptivetokstream.profiling import profile_codec_ladder
+    from sumi.estimator import OfflineRDEstimator, StagePriorEstimator
+    from sumi.profiling import profile_codec_ladder
 
     backend = _FakePHTLikeBackend()
     video = _long_prepared(30)
@@ -416,17 +416,17 @@ def test_persistent_tcp_multi_qp_vod_ladder(tmp_path):
     import socket
     from concurrent.futures import ThreadPoolExecutor
 
-    from adaptivetokstream.buffer import ProgressiveReceiver
-    from adaptivetokstream.estimator import StagePriorEstimator
-    from adaptivetokstream.protocol import read_hello
-    from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
-    from adaptivetokstream.socket_runtime import (
+    from sumi.buffer import ProgressiveReceiver
+    from sumi.estimator import StagePriorEstimator
+    from sumi.protocol import read_hello
+    from sumi.scheduler import AdaptiveScheduler, Policy
+    from sumi.socket_runtime import (
         Channel,
         ReceiverRuntime,
         SenderRuntime,
         _wait_hello,
     )
-    from adaptivetokstream.streaming import StreamSender
+    from sumi.streaming import StreamSender
 
     backend = _FakePHTLikeBackend()
     video = _long_prepared(90)
@@ -476,9 +476,9 @@ def test_persistent_tcp_multi_qp_vod_ladder(tmp_path):
 
 
 def test_cli_encode_profile_and_simulate_multi_qp_dispatch(tmp_path, monkeypatch):
-    from adaptivetokstream import cli
-    from adaptivetokstream.backends.upstream import sha256
-    from adaptivetokstream.media import write_json
+    from sumi import cli
+    from sumi.backends.upstream import sha256
+    from sumi.media import write_json
 
     backend = _FakePHTLikeBackend()
     monkeypatch.setattr(cli, "build_backend", lambda _cfg: backend)
@@ -519,7 +519,7 @@ def test_cli_encode_profile_and_simulate_multi_qp_dispatch(tmp_path, monkeypatch
     assert (single_dir / "asset.json").is_file() and not (single_dir / "ladder.json").exists()
 
     # profile-codec and simulate work directly on ladder_2gop
-    from adaptivetokstream import profiling
+    from sumi import profiling
 
     class _ConstantMetrics:
         batch_size = 4

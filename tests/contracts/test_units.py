@@ -3,7 +3,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from adaptivetokstream.backends.contracts import (
+from sumi.backends.contracts import (
     CodecIdentity,
     EncodedUnit,
     FrameBatch,

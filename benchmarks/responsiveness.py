@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.media import write_json
+from sumi.media import write_json
 
 
 def compute_responsiveness(

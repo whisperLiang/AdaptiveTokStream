@@ -10,17 +10,17 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.asset import encode_video, encode_video_ladder
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.evaluation import _qoe_metrics, _summarize_display
-from adaptivetokstream.media import read_prepared, write_json
-from adaptivetokstream.metrics import QualityMetrics
-from adaptivetokstream.profiling import freeze_prior, profile_codec, write_csv
-from adaptivetokstream.simulator import Simulation, configured_trace, make_hello, scheduler_for
 from benchmarks.portable_statistics import QUALITY, WEIGHTS, display_qoe
 from benchmarks.replay_batch import warm_live
+from sumi.asset import encode_video, encode_video_ladder
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.cli import _seed
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.evaluation import _qoe_metrics, _summarize_display
+from sumi.media import read_prepared, write_json
+from sumi.metrics import QualityMetrics
+from sumi.profiling import freeze_prior, profile_codec, write_csv
+from sumi.simulator import Simulation, configured_trace, make_hello, scheduler_for
 
 
 def _score_timeline(source: Any, rendered: list[np.ndarray], metrics: QualityMetrics) -> list[dict[str, Any]]:
@@ -141,7 +141,7 @@ def _run_condition(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backend", choices=("sf_adaptok", "pht_ld", "pht_hts"), required=True)
+    parser.add_argument("--backend", choices=("pht_ld", "pht_hts"), required=True)
     parser.add_argument("--variant", default=None)
     parser.add_argument("--layers", type=int, default=None)
     parser.add_argument("--checkpoint", type=Path, required=True)

@@ -13,13 +13,13 @@ from typing import Any
 import cv2
 import numpy as np
 
-from adaptivetokstream.backends.upstream import sha256
-from adaptivetokstream.media import prepare_video, read_prepared, write_json
+from sumi.backends.upstream import sha256
+from sumi.media import prepare_video, read_prepared, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
 SCALE_MANIFEST = ROOT / "artifacts/scale_data/scale_manifest.json"
 CPAT_TEST_MANIFEST = ROOT / "third_party/CP-AdapTok-pht-tok/data/manifests/cpat_test.json"
-DAVIS_VAL_DIR = Path(os.environ.get("ATS_DAVIS_VAL_DIR", Path.home() / "CP-AdapTok/data/large_scale/davis2017/validation"))
+DAVIS_VAL_DIR = Path(os.environ.get("SUMI_DAVIS_VAL_DIR", Path.home() / "CP-AdapTok/data/large_scale/davis2017/validation"))
 OUT_MANIFEST = ROOT / "artifacts/dynamic_streaming_eval/manifests/video_cohorts.json"
 
 UVG_CLIPS = [
@@ -107,7 +107,7 @@ def _prepare_mae_lecture(out_dir: Path) -> None:
     src_mp4 = ROOT / "artifacts/dynamic_streaming_eval/sources/Lecture.mp4"
     if not src_mp4.is_file():
         src_mp4.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="ats_mae_src_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="sumi_mae_src_") as tmp:
             subprocess.run(
                 ["git", "clone", "--depth", "1", "--filter=blob:none", "--sparse",
                  "https://github.com/hkust-spark/MAE-NSDI-26.git", tmp],

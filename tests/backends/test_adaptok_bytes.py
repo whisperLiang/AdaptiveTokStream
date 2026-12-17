@@ -4,14 +4,14 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from adaptivetokstream.backends.adaptok import (
+from sumi.backends.adaptok import (
     BUDGETS,
     deserialize_layers,
     deserialize_single_budget,
     serialize_layers,
     serialize_single_budget,
 )
-from adaptivetokstream.backends.token_ids import pack_ids, unpack_ids
+from sumi.backends.token_ids import pack_ids, unpack_ids
 
 
 @pytest.mark.parametrize("count", range(20))

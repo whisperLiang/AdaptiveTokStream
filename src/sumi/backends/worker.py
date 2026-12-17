@@ -114,7 +114,7 @@ class IsolatedDecoder:
         began = time.perf_counter()
         context = mp.get_context("spawn")
         shared_root = "/dev/shm" if Path("/dev/shm").is_dir() else None
-        self.storage = tempfile.TemporaryDirectory(prefix="ats-decode-", dir=shared_root)
+        self.storage = tempfile.TemporaryDirectory(prefix="sumi-decode-", dir=shared_root)
         self.connection, child = context.Pipe()
         self.process = context.Process(target=_decoder_main,
                                        args=(child, config, RuntimeSettings.current(torch)), daemon=True)

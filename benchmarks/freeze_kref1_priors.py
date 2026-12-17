@@ -10,21 +10,21 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.asset import encode_video
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.media import (
+from benchmarks.dynamic_eval_common import cached_ref_yuv, compute_vmaf_cached
+from benchmarks.freeze_dynamic_calibration import COHORT_MANIFEST, _coalesced_wire_bytes
+from sumi.asset import encode_video
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.buffer import ProgressiveReceiver
+from sumi.cli import _seed
+from sumi.estimator import StagePriorEstimator
+from sumi.media import (
     FrameAssembler,
     PreparedVideo,
     read_prepared,
     to_uint8,
     write_json,
 )
-from adaptivetokstream.profiling import freeze_prior, profile_codec
-from benchmarks.dynamic_eval_common import cached_ref_yuv, compute_vmaf_cached
-from benchmarks.freeze_dynamic_calibration import COHORT_MANIFEST, _coalesced_wire_bytes
+from sumi.profiling import freeze_prior, profile_codec
 
 ROOT = Path(__file__).resolve().parents[1]
 CAL_ROOT = ROOT / "artifacts/dynamic_streaming_eval/calibration"

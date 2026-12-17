@@ -45,7 +45,7 @@ def compute_vmaf(reference_rgb: np.ndarray, distorted_rgb: np.ndarray) -> list[f
         return None
     _, _, height, width = reference_rgb.shape
     threads = str(min(16, os.cpu_count() or 4))
-    with tempfile.TemporaryDirectory(prefix="ats-vmaf-", dir=_vmaf_scratch_root()) as scratch:
+    with tempfile.TemporaryDirectory(prefix="sumi-vmaf-", dir=_vmaf_scratch_root()) as scratch:
         ref_yuv = Path(scratch) / "ref.yuv"
         dis_yuv = Path(scratch) / "dis.yuv"
         out_json = Path(scratch) / "vmaf.json"

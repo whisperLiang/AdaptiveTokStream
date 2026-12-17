@@ -19,7 +19,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from struct import Struct
 
-UDP_MAGIC = b"AU"
+UDP_MAGIC = b"SU"
 UDP_HDR = Struct(">2sBBIIHHBBII")
 UDP_HDR_SIZE = UDP_HDR.size  # 26 bytes
 MAX_CHUNK_BYTES = 1140  # 26 + 1140 = 1166 B UDP payload (< 1200 B safe MTU)

@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-PY_NATIVE = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
-EXT_SITE = os.environ.get("ATS_EXTENSION_DIR", str(ROOT / "third_party/CP-AdapTok-pht-tok/.build/pht-tok/dual/site"))
-OFFICIAL_CKPT = Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", str(ROOT / "artifacts/weights/official")))
-PHT_WEIGHTS = Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", ROOT / "artifacts/weights/PHT-Tok"))
+PY_NATIVE = os.environ.get("SUMI_NATIVE_PYTHON", sys.executable)
+EXT_SITE = os.environ.get("SUMI_EXTENSION_DIR", str(ROOT / "third_party/CP-AdapTok-pht-tok/.build/pht-tok/dual/site"))
+OFFICIAL_CKPT = Path(os.environ.get("SUMI_OFFICIAL_WEIGHTS", str(ROOT / "artifacts/weights/official")))
+PHT_WEIGHTS = Path(os.environ.get("SUMI_PHT_TOK_WEIGHTS", ROOT / "artifacts/weights/PHT-Tok"))
 PREPARED = ROOT / "artifacts/data/long/soapbox"
 
 
@@ -23,7 +23,7 @@ def _env() -> dict[str, str]:
     env["CUDA_VISIBLE_DEVICES"] = "0"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["OMP_NUM_THREADS"] = "4"
-    env["ATS_EXTENSION_DIR"] = EXT_SITE
+    env["SUMI_EXTENSION_DIR"] = EXT_SITE
     env["PYTHONPATH"] = f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{EXT_SITE}"
     return env
 
@@ -42,7 +42,7 @@ def _run_case(name: str, backend: str, variant: str, ckpt: Path, work_dir: Path)
     t0 = time.perf_counter()
     enc_proc = subprocess.run(
         [
-            PY_NATIVE, "-m", "adaptivetokstream", "encode-video",
+            PY_NATIVE, "-m", "sumi", "encode-video",
             "--backend", backend, "--variant", variant,
             "--checkpoint", str(ckpt), "--prepared", str(PREPARED),
             "--qp", "32", "--output", str(asset_dir),
@@ -78,7 +78,7 @@ def _run_case(name: str, backend: str, variant: str, ckpt: Path, work_dir: Path)
         ready_file.unlink()
     rx_proc = subprocess.Popen(
         [
-            PY_NATIVE, "-m", "adaptivetokstream", "run-receiver",
+            PY_NATIVE, "-m", "sumi", "run-receiver",
             "--backend", backend, "--variant", variant,
             "--checkpoint", str(ckpt),
             "--host", "127.0.0.1", "--port", "0", "--timeout", "120",
@@ -100,7 +100,7 @@ def _run_case(name: str, backend: str, variant: str, ckpt: Path, work_dir: Path)
 
     subprocess.run(
         [
-            PY_NATIVE, "-m", "adaptivetokstream", "run-sender",
+            PY_NATIVE, "-m", "sumi", "run-sender",
             "--asset", str(asset_dir),
             "--host", "127.0.0.1", "--port", str(port),
             "--timeout", "120", "--mode", "vod", "--policy", "fixed",
@@ -123,7 +123,7 @@ def _run_case(name: str, backend: str, variant: str, ckpt: Path, work_dir: Path)
     assert rx_json["sender_reference_tensor_reads"] == 0
 
     # Compute online receive decode FPS from receiver DECODE_DONE events (steady-state after unit 0-1 warmup)
-    from adaptivetokstream.backends.registry import BackendConfig, capabilities
+    from sumi.backends.registry import BackendConfig, capabilities
 
     caps = capabilities(BackendConfig(backend, variant=variant))
     events = rx_json.get("events", [])

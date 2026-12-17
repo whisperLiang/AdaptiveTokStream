@@ -20,15 +20,14 @@ from benchmarks.eval_scale_models import bjontegaard_delta
 from benchmarks.run_e1_codec_bench import _slice_video, _to_u8_tchw, _vmaf_parallel_batch
 
 ROOT = Path(__file__).resolve().parents[1]
-PY_NATIVE = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
-EXT_DUAL = os.environ.get("ATS_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
+PY_NATIVE = os.environ.get("SUMI_NATIVE_PYTHON", sys.executable)
+EXT_DUAL = os.environ.get("SUMI_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
 PHT_V2_WEIGHTS = ROOT / "artifacts/weights/pht_tok_ld_v2_joint"
 PHT_V3_WEIGHTS = ROOT / "artifacts/weights/pht_tok_ld_v3_dual"
-NATIVE_WEIGHTS = Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
+NATIVE_WEIGHTS = Path(os.environ.get("SUMI_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
 COHORT_MANIFEST = ROOT / "artifacts/dynamic_streaming_eval/manifests/video_cohorts.json"
 OLD_E1_CSV = ROOT / "artifacts/dynamic_streaming_eval/e1_codec/e1_all_rd.csv"
 OLD_TP_JSON = ROOT / "artifacts/dynamic_streaming_eval/e1_codec/throughput_and_incremental.json"
-OLD_SF_TP_JSON = ROOT / "artifacts/dynamic_streaming_eval/e1_codec/throughput_sf.json"
 
 EXP1_VIDEOS = (
     "Beauty",
@@ -91,7 +90,7 @@ def _worker_env() -> dict[str, str]:
     env["CUDA_VISIBLE_DEVICES"] = "0"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["OMP_NUM_THREADS"] = "4"
-    env["ATS_EXTENSION_DIR"] = EXT_DUAL
+    env["SUMI_EXTENSION_DIR"] = EXT_DUAL
     env["PYTHONPATH"] = f"{EXT_DUAL}:{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ROOT}"
     return env
 
@@ -99,11 +98,11 @@ def _worker_env() -> dict[str, str]:
 def run_worker(tag: str, out_json: Path, *, max_frames: int = 80, device: str = "cuda:0") -> None:
     import torch
 
-    from adaptivetokstream.backends.contracts import FrameBatch
-    from adaptivetokstream.backends.registry import BackendConfig, build_backend
-    from adaptivetokstream.cli import _seed
-    from adaptivetokstream.media import read_prepared, write_json
-    from adaptivetokstream.metrics import QualityMetrics, aggregate_quality
+    from sumi.backends.contracts import FrameBatch
+    from sumi.backends.registry import BackendConfig, build_backend
+    from sumi.cli import _seed
+    from sumi.media import read_prepared, write_json
+    from sumi.metrics import QualityMetrics, aggregate_quality
 
     _seed(272026)
     spec = CODEC_TAGS[tag]
@@ -322,7 +321,6 @@ def _plot_exp1(all_rows: list[dict[str, Any]], tp_map: dict[str, Any], out_dir: 
         (k5_tag, f"PHT-Tok-LD {s_ver} (k_ref=5, S8)", "#1f77b4", "-", "^"),
         ("native_hts", "Native DCVC-HT-S", "#7f7f7f", ":", "d"),
         ("pht_hts_l8", "PHT-Tok-HT-S (L8)", "#ff7f0e", "-.", "v"),
-        ("sf_adaptive", "SF-AdapTok (Full)", "#9467bd", "-.", "P"),
         ("x264_zerolatency", "x264 zerolatency", "#d62728", ":", "x"),
     ]
     for tag, label, col, ls, mk in curves_a:
@@ -375,7 +373,6 @@ def _plot_exp1(all_rows: list[dict[str, Any]], tp_map: dict[str, Any], out_dir: 
         (k5_tag, f"PHT-{s_ver} k5"),
         ("native_hts", "Native HT-S"),
         ("pht_hts_l8", "PHT HT-S"),
-        ("sf_adaptok", "SF-AdapTok"),
     ]
     xs, enc_f, dec_f, xlabels = [], [], [], []
     for t, lab in tp_tags:
@@ -415,7 +412,7 @@ def aggregate_exp1(worker_jsons: dict[str, Path], out_dir: Path, *, suite_name: 
         new_rows.extend(obj["rows"])
         tp_map[tag] = obj["throughput"]
 
-    # Merge frozen historical HT-S / SF-AdapTok / AdapTok / x264 / x265 rows from OLD_E1_CSV
+    # Merge frozen historical HT-S / AdapTok / x264 / x265 rows from OLD_E1_CSV
     old_rows = list(csv.DictReader(OLD_E1_CSV.open())) if OLD_E1_CSV.is_file() else []
     keep_old = [r for r in old_rows if r["tag"] not in CODEC_TAGS and r["tag"] != "pht_ld_l8"]
 
@@ -459,10 +456,6 @@ def aggregate_exp1(worker_jsons: dict[str, Path], out_dir: Path, *, suite_name: 
         for k, v in json.loads(OLD_TP_JSON.read_bytes()).items():
             if k not in tp_map and k != "native_ld":
                 tp_map[k] = v
-    if OLD_SF_TP_JSON.is_file():
-        for k, v in json.loads(OLD_SF_TP_JSON.read_bytes()).items():
-            if k not in tp_map:
-                tp_map[k] = v
 
     with (out_dir / "exp1_rd_all.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols)
@@ -498,7 +491,6 @@ def aggregate_exp1(worker_jsons: dict[str, Path], out_dir: Path, *, suite_name: 
         (f"pht_ld_{s_ver}_kref5_s8", k5_tag, 8),
         ("native_hts", "native_hts", 1),
         ("pht_hts_l8_s8", "pht_hts_l8", 8),
-        ("sf_adaptive_s7", "sf_adaptive", 7),
         ("x264_zerolatency", "x264_zerolatency", 1),
     ):
         vbdr, bdv, pbdr, bdp = [], [], [], []

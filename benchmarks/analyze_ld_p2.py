@@ -10,13 +10,13 @@ from statistics import mean, median
 
 import numpy as np
 
-from adaptivetokstream.profiling import write_csv
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy, SendState
 from benchmarks.analyze_dynamic_streaming import _holm_adjust
 from benchmarks.analyze_ld_p0 import SEED, audit, exact_p, ld_calibration, matched
 from benchmarks.analyze_ld_p1 import STATE_FIELDS, check_shaping, digest, read
 from benchmarks.run_ld_p0 import ROOT, config
 from benchmarks.run_ld_p2 import CONDITIONS, SMOKE_CASES
+from sumi.profiling import write_csv
+from sumi.scheduler import AdaptiveScheduler, Policy, SendState
 
 PRIMARY = (("p2", "p1_defer"), ("p2", "stage5"), ("p2", "native"))
 ABLATIONS = (("p1_defer", "p1"), ("stage5", "stage5_nodefer"), ("p2", "p1"))

@@ -1,4 +1,4 @@
-"""Local ffmpeg H.265/HEVC ladder, HEVC-LL, and annotated libaom-av1 SVC encoders for ATS-UE."""
+"""Local ffmpeg H.265/HEVC ladder, HEVC-LL, and annotated libaom-av1 SVC encoders for SUMI-UE."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.media import PreparedVideo, write_json
-from adaptivetokstream.metrics import QualityMetrics
 from benchmarks.baselines.abr import SegmentManifest, SegmentRep
+from sumi.media import PreparedVideo, write_json
+from sumi.metrics import QualityMetrics
 
 HEVC_LADDER_KBPS = (800, 1600, 3200, 6400, 12000)
 SWIFT_HEVC_LADDER_5_KBPS = (1000, 5000, 8000, 12000, 16000)
@@ -28,7 +28,7 @@ def _encode_decode_clip(
     """Encode RGB24 uint8 ``(T, 3, H, W)`` via ffmpeg and decode back to ``(T, 3, H, W)``."""
     t, _, h, w = frames_chw.shape
     hwc = np.ascontiguousarray(frames_chw.transpose(0, 2, 3, 1))
-    with tempfile.TemporaryDirectory(prefix="ats-ffmpeg-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="sumi-ffmpeg-") as tmp:
         bitstream = Path(tmp) / f"seg.{container}"
         enc_cmd = [
             "ffmpeg", "-y", "-loglevel", "error",

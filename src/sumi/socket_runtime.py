@@ -369,8 +369,6 @@ def _warmup_live_cuda_codec(cfg: Config, backend, *, encoder=None, decoder=None,
         encoder.encode(b1, qp=qp, force_intra=False)
         encoder.reset()
     if decoder is not None:
-        if getattr(backend, "fast_decode", False) and hasattr(decoder, "enable_fast_decode"):
-            decoder.enable_fast_decode(warmup_hw=(height, width))
         tmp_enc = backend.create_encoder()
         try:
             u0 = tmp_enc.encode(b0, qp=qp, force_intra=True)
@@ -682,20 +680,9 @@ class SenderRuntime:
                 "t_capture": self.media_times[frame],
                 "capture_wait_ms": (frames.pts_us[-1] - frames.pts_us[0]) / 1000,
             })
-            stage_cap = (
-                self.tx.choose_live_max_stage(
-                    frame, len(frames.frame_ids), intra=intra, now=now, available=available,
-                    stage_a_cap=getattr(self.encoder, "stage_a_max_stage", 5),
-                )
-                if getattr(self.encoder, "supports_stage_cap", False)
-                else None
-            )
             if dyn_ref:
                 self.encode = pool.submit(self.encoder.encode, frames, qp=qp, force_intra=intra,
                                           reference_stage=ref_stage)
-            elif stage_cap is not None:
-                self.encode = pool.submit(self.encoder.encode, frames, qp=qp, force_intra=intra,
-                                          max_stage=stage_cap)
             else:
                 self.encode = pool.submit(self.encoder.encode, frames, qp=qp, force_intra=intra)
 
@@ -743,7 +730,7 @@ def socket_demo(cfg: Config, args) -> dict:
     effective.write_text(yaml.safe_dump(cfg.to_dict()))
     ready = output / "receiver.ready.json"
     ready.unlink(missing_ok=True)
-    root = [sys.executable, "-m", "adaptivetokstream"]
+    root = [sys.executable, "-m", "sumi"]
     common = ["--config", str(effective), "--host", args.host, "--timeout", str(args.timeout)]
     rx_args = [*root, "run-receiver", *common, "--port", "0", "--ready-file", str(ready),
                "--output", str(output / "receiver")]

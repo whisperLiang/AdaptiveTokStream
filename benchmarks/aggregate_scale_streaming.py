@@ -10,9 +10,9 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.media import write_json
-from adaptivetokstream.profiling import write_csv
 from benchmarks.portable_statistics import crossed_bootstrap, live_display_qoe
+from sumi.media import write_json
+from sumi.profiling import write_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -152,7 +152,7 @@ def main() -> None:
     for panel in ("N1_broadband", "N2_mobile", "N3_stress"):
         rows: list[dict[str, Any]] = []
         rows.extend(_load_csv_rows(args.paper_v2 / f"shvc_grad_{panel}/external_vod_summary.csv"))
-        for tag in ("sf_scale_7k", "sf_opt_l7", "sf_opt_l12", "pht_hts_protected", "pht_ld_protected"):
+        for tag in ("pht_hts_protected", "pht_ld_protected"):
             rows.extend(_load_csv_rows(
                 args.scale_dir / f"shakendry_{tag}_v3_{panel}/summary.csv", tag, "vod_waterfill",
             ))
@@ -171,7 +171,7 @@ def main() -> None:
             r for r in _load_csv_rows(args.paper_v2 / f"uvg7_external_vod_{full_panel}/external_vod_summary.csv")
             if r["trace"] in allowed_traces
         ]
-        for tag in ("sf_scale_7k", "sf_opt_l12", "pht_hts_protected", "pht_ld_protected"):
+        for tag in ("pht_hts_protected", "pht_ld_protected"):
             rows.extend(_load_csv_rows(args.scale_dir / f"uvg7_{tag}_v3_{spanel}/summary.csv", tag, "vod_waterfill"))
         rows.extend(_load_csv_rows(args.scale_dir / f"swift_restored_track_a/uvg7_{spanel}.csv"))
         if rows:
@@ -183,9 +183,6 @@ def main() -> None:
     # 3. UVG Live 500ms (3-video comparison)
     live_rows: list[dict[str, Any]] = []
     for tag, pol in (
-        ("sf_scale_7k", "prefix_only"),
-        ("sf_opt_l7", "prefix_only"),
-        ("sf_opt_l12", "prefix_only"),
         ("pht_hts_protected", "deadline_mpc"),
     ):
         live_rows.extend(_load_csv_rows(args.scale_dir / f"live_d500_{tag}/summary.csv", tag, pol))
@@ -197,13 +194,11 @@ def main() -> None:
 
     # 4. Paper Live SLA benchmark (150 / 250 / 500 ms across Beauty + ShakeNDry x 4 probes, unified QoE ruler)
     shared_cal = json.loads((args.scale_dir / "cal_pht_hts_protected/qoe_calibration.json").read_bytes())
-    paper_live_vids = {"Beauty", "ShakeNDry"}
     for sla in (150, 250, 500):
         sla_key = f"d{sla}"
         s_rows: list[dict[str, Any]] = []
         s_rows.extend(_load_live_unified_rows(args.scale_dir / f"live_paper_pht_hts_protected_v3_{sla_key}", "pht_hts_protected", shared_cal, float(sla)))
         s_rows.extend(_load_live_unified_rows(args.scale_dir / f"live_paper_pht_ld_protected_v3_{sla_key}", "pht_ld_protected", shared_cal, float(sla)))
-        s_rows.extend(_load_live_unified_rows(args.scale_dir / f"live_{sla_key}_sf_opt_l12", "sf_opt_l12", shared_cal, float(sla), allowed_videos=paper_live_vids))
         if s_rows:
             grp = _summarize_group(s_rows, "live_qoe")
             doc["paper_live_sla"][sla_key] = grp

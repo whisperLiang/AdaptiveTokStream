@@ -3,9 +3,9 @@ from dataclasses import replace
 
 import pytest
 
-from adaptivetokstream.backends.contracts import MAX_ID, MAX_UNIT_BYTES
-from adaptivetokstream.backends.token_ids import pack_ids, unpack_ids
-from adaptivetokstream.protocol import DATA_LIMIT, ProgressivePacket
+from sumi.backends.contracts import MAX_ID, MAX_UNIT_BYTES
+from sumi.backends.token_ids import pack_ids, unpack_ids
+from sumi.protocol import DATA_LIMIT, ProgressivePacket
 
 
 @pytest.mark.parametrize("n", [0, 1, 7, 8, 16, 31, 32, 64, 128, 256, 1024])

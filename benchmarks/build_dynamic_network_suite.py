@@ -13,9 +13,9 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.backends.upstream import sha256
-from adaptivetokstream.media import write_json
-from adaptivetokstream.network import BandwidthTrace
+from sumi.backends.upstream import sha256
+from sumi.media import write_json
+from sumi.network import BandwidthTrace
 
 ROOT = Path(__file__).resolve().parents[1]
 SWIFT_ROOT = ROOT / "third_party/swift"
@@ -103,7 +103,7 @@ def _stratified_select(items: list[dict[str, Any]], k: int, used: set[str]) -> l
 
 
 def _build_mae_trace(out_dir: Path) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix="ats_mae_tr_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="sumi_mae_tr_") as tmp:
         subprocess.run(
             ["git", "clone", "--depth", "1", "--filter=blob:none", "--sparse",
              "https://github.com/hkust-spark/MAE-NSDI-26.git", tmp],
@@ -144,7 +144,7 @@ def _extract_pam2025_traces(out_dir: Path) -> tuple[list[dict[str, Any]], list[d
     ]
     dl_recs: list[dict[str, Any]] = []
     ul_recs: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory(prefix="ats_pam_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="sumi_pam_") as tmp:
         env = os.environ.copy()
         env["GIT_LFS_SKIP_SMUDGE"] = "1"
         subprocess.run(

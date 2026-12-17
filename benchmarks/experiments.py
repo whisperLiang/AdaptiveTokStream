@@ -8,18 +8,18 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from adaptivetokstream.asset import (
+from sumi.asset import (
     VideoAsset,
     VideoAssetLadder,
     cache_key,
     encode_video,
     repository_version,
 )
-from adaptivetokstream.backends.contracts import ProgressiveBackend
-from adaptivetokstream.backends.upstream import checkout, read_json, sha256
-from adaptivetokstream.config import Config
-from adaptivetokstream.media import PreparedVideo, write_json
-from adaptivetokstream.profiling import benchmark, freeze_prior, profile_codec
+from sumi.backends.contracts import ProgressiveBackend
+from sumi.backends.upstream import checkout, read_json, sha256
+from sumi.config import Config
+from sumi.media import PreparedVideo, write_json
+from sumi.profiling import benchmark, freeze_prior, profile_codec
 
 
 def verify_source_metadata(metadata: dict, cohort: str) -> None:
@@ -123,7 +123,7 @@ def _runtime(config, backend, video, base):
 
 
 def _replay(config, backend, video, base, args, by_qp: dict, prior):
-    from adaptivetokstream.simulator import simulate
+    from sumi.simulator import simulate
 
     options: dict[str, Any] = {"video": video, "save_video": args.save_video}
     if args.prior or prior.exists():

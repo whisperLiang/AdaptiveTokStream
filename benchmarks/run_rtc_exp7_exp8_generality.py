@@ -1,4 +1,4 @@
-"""Exp 7 (Cross-GPU & Physical Network Audit) & Exp 8 (Track B HT-S, SF-AdapTok, UDP vs TCP, 60 FPS, Full Overhead)."""
+"""Exp 7 (Cross-GPU & Physical Network Audit) & Exp 8 (Track B HT-S, UDP vs TCP, 60 FPS, Full Overhead)."""
 
 from __future__ import annotations
 
@@ -37,7 +37,6 @@ from benchmarks.run_rtc_phase2_verify import (
 )
 
 PHT_SCALE_WEIGHTS = ROOT / "artifacts/weights/pht_tok_scale_protected"
-SF_WEIGHTS = ROOT / "artifacts/weights/SF-AdapTok"
 PHASE0_GATES = ROOT / "artifacts/dynamic_streaming_eval/phase0_gates.json"
 
 CODEC_WORKERS_E8 = {
@@ -77,15 +76,6 @@ CODEC_WORKERS_E8 = {
         "prior": CAL_ROOT / "pht_hts_l8/stage-prior.json",
         "ext_site": EXT_DUAL,
     },
-    "sf_adaptok": {
-        "backend": "sf_adaptok",
-        "variant": "adaptive",
-        "layers": None,
-        "reference_stage": None,
-        "checkpoint": SF_WEIGHTS,
-        "prior": CAL_ROOT / "sf_adaptive/stage-prior.json",
-        "ext_site": None,
-    },
 }
 
 METHOD_SPECS_E8 = {
@@ -105,7 +95,7 @@ METHOD_SPECS_E8 = {
         "selective_prefix_split": False,
         "cancel_post_encode_opt": False,
     },
-    "ATS_PHT_HTS": {
+    "SUMI_PHT_HTS": {
         "codec_key": "pht_hts_l8",
         "policy": "deadline_mpc",
         "joint_reference": False,
@@ -113,21 +103,13 @@ METHOD_SPECS_E8 = {
         "selective_prefix_split": False,
         "cancel_post_encode_opt": False,
     },
-    "ATS_PHT_LD": {
+    "SUMI_PHT_LD": {
         "codec_key": "pht_ld_v2_kref1",
         "policy": "deadline_mpc",
         "joint_reference": False,
         "compact_ld": False,
         "selective_prefix_split": True,
         "cancel_post_encode_opt": True,
-    },
-    "ATS_SF_AdapTok": {
-        "codec_key": "sf_adaptok",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "compact_ld": False,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": False,
     },
     "Native_Dynamic_QP_Plus": {
         "codec_key": "native_ld",
@@ -145,7 +127,7 @@ METHOD_SPECS_E8 = {
         "selective_prefix_split": False,
         "cancel_post_encode_opt": False,
     },
-    "ATS_PHT_v2_kref1": {
+    "SUMI_PHT_v2_kref1": {
         "codec_key": "pht_ld_v2_kref1",
         "policy": "deadline_mpc",
         "joint_reference": False,
@@ -157,8 +139,8 @@ METHOD_SPECS_E8 = {
 
 
 def build_config_e8(job: dict[str, Any]):
-    from adaptivetokstream.backends.registry import BackendConfig
-    from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
+    from sumi.backends.registry import BackendConfig
+    from sumi.config import Config, NetworkConfig, StreamingConfig
 
     spec = METHOD_SPECS_E8[job["method"]]
     cinfo = CODEC_WORKERS_E8[spec["codec_key"]]
@@ -239,17 +221,16 @@ def connect_e8(role: str, transport: str, control: str, folder: Path, port: str)
 def worker_loop_e8(role: str, codec_key: str, address: str) -> None:
     import torch
 
-    from adaptivetokstream import socket_runtime as rt
-    from adaptivetokstream.cli import _seed
-    from adaptivetokstream.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
+    from sumi import socket_runtime as rt
+    from sumi.cli import _seed
+    from sumi.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
 
     audit = rt.ReceiverReadAudit() if role == "rx" else None
     sample_method = {
         "native_ld": "Native_Dynamic_QP_Plus",
-        "pht_ld_v2_kref1": "ATS_PHT_v2_kref1",
+        "pht_ld_v2_kref1": "SUMI_PHT_v2_kref1",
         "native_hts": "Native_HTS_Dynamic_QP_Plus",
-        "pht_hts_l8": "ATS_PHT_HTS",
-        "sf_adaptok": "ATS_SF_AdapTok",
+        "pht_hts_l8": "SUMI_PHT_HTS",
     }[codec_key]
     cfg0 = build_config_e8({"method": sample_method, "initial_mbps": 4.0, "delay_ms": 500})
     _seed(cfg0.seed)
@@ -466,7 +447,7 @@ def _prepare_60fps_videos(out_dir: Path, cohort_rows: list[dict[str, Any]]) -> d
 
 def _audit_exp7_physical_network() -> dict[str, Any]:
     phase0 = json.loads(PHASE0_GATES.read_bytes()) if PHASE0_GATES.is_file() else {}
-    remote_host = os.environ.get("ATS_REMOTE_A6000_HOST", "").strip()
+    remote_host = os.environ.get("SUMI_REMOTE_A6000_HOST", "").strip()
     status = {
         "phase0_cross_gpu_all_prefix_drec_ok": bool(phase0.get("cross_gpu_all_prefix_drec", {}).get("pht_ld", {}).get("all_stages_ok"))
         and bool(phase0.get("cross_gpu_all_prefix_drec", {}).get("pht_hts", {}).get("all_stages_ok")),
@@ -475,7 +456,7 @@ def _audit_exp7_physical_network() -> dict[str, Any]:
         "physical_cross_host_udp": "BLOCKED_NO_REMOTE_PEER" if not remote_host else f"CONFIGURED:{remote_host}",
         "note": (
             "Cross-GPU H100<->A6000 8-stage DREC compatibility and cross-host TCP passed in Phase 0; "
-            "live physical-network UDP requires an explicit remote peer host (ATS_REMOTE_A6000_HOST unset, marked BLOCKED rather than bypassed)."
+            "live physical-network UDP requires an explicit remote peer host (SUMI_REMOTE_A6000_HOST unset, marked BLOCKED rather than bypassed)."
         ),
     }
     return status
@@ -494,10 +475,10 @@ def run_suite(out_dir: Path, *, resume: bool) -> None:
     cliff_path.write_text("0.000 10.0\n3.000 10.0\n6.500 2.0\n15.000 10.0\n")
 
     jobs: list[dict[str, Any]] = []
-    # 1. Track B (500ms) + Codec Generality (Native HT-S, PHT HT-S Full/ATS, ATS PHT-LD, ATS SF-AdapTok): 4 x 2 x 5 = 40
+    # 1. Track B (500ms) + Codec Generality (Native HT-S, PHT HT-S Full/Sumi, Sumi PHT-LD): 4 x 2 x 4 = 32
     for tr in rep4:
         for vname, vp in vid30.items():
-            for m in ("Native_HTS_Dynamic_QP_Plus", "PHT_HTS_FullOnly", "ATS_PHT_HTS", "ATS_PHT_LD", "ATS_SF_AdapTok"):
+            for m in ("Native_HTS_Dynamic_QP_Plus", "PHT_HTS_FullOnly", "SUMI_PHT_HTS", "SUMI_PHT_LD"):
                 ck = METHOD_SPECS_E8[m]["codec_key"]
                 jobs.append({
                     "suite": "track_b_codec",
@@ -521,7 +502,7 @@ def run_suite(out_dir: Path, *, resume: bool) -> None:
     for tr in rep4:
         for vname, vp in vid30.items():
             for prot in ("udp", "tcp"):
-                for m in ("Native_Dynamic_QP_Plus", "PHT_v2_FullOnly", "ATS_PHT_v2_kref1"):
+                for m in ("Native_Dynamic_QP_Plus", "PHT_v2_FullOnly", "SUMI_PHT_v2_kref1"):
                     ck = METHOD_SPECS_E8[m]["codec_key"]
                     jobs.append({
                         "suite": "protocol_udp_tcp",
@@ -547,7 +528,7 @@ def run_suite(out_dir: Path, *, resume: bool) -> None:
         ("cliff_10to2_60fps", str(cliff_path), 5.0, 150),
     ):
         for vname, vp in vid60.items():
-            for m in ("Native_Dynamic_QP_Plus", "PHT_v2_FullOnly", "ATS_PHT_v2_kref1"):
+            for m in ("Native_Dynamic_QP_Plus", "PHT_v2_FullOnly", "SUMI_PHT_v2_kref1"):
                 ck = METHOD_SPECS_E8[m]["codec_key"]
                 jobs.append({
                     "suite": "fps60_scaling",
@@ -569,7 +550,7 @@ def run_suite(out_dir: Path, *, resume: bool) -> None:
 
     random.Random(20261224).shuffle(jobs)
     plan_file = out_dir / "plan.json"
-    sources = [Path(__file__), ROOT / "benchmarks/kernel_tcp_emulator.py", *sorted((ROOT / "src/adaptivetokstream").rglob("*.py"))]
+    sources = [Path(__file__), ROOT / "benchmarks/kernel_tcp_emulator.py", *sorted((ROOT / "src/sumi").rglob("*.py"))]
     manifest = json.dumps({
         "jobs": jobs,
         "hashes": {str(s.relative_to(ROOT)): hashlib.sha256(s.read_bytes()).hexdigest() for s in sources},

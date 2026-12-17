@@ -51,14 +51,14 @@ def main():
     results = []
     scratch = ROOT / "artifacts"
     scratch.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="ats-mutations-", dir=scratch) as work:
+    with tempfile.TemporaryDirectory(prefix="sumi-mutations-", dir=scratch) as work:
         copied = Path(work) / "src"
         shutil.copytree(ROOT / "src", copied, ignore=shutil.ignore_patterns("__pycache__"))
         baseline = run(ROOT, copied)
         if baseline.returncode:
             raise RuntimeError(baseline.stdout)
         for case, (name, before, after) in CASES.items():
-            path = copied / "adaptivetokstream" / name
+            path = copied / "sumi" / name
             original = path.read_text()
             if before not in original:
                 raise ValueError(f"mutation target not found: {case}")

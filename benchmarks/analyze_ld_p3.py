@@ -10,28 +10,28 @@ from itertools import groupby, pairwise
 from pathlib import Path
 from statistics import mean, median
 
-from adaptivetokstream.backends.registry import BackendConfig, capabilities
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.profiling import write_csv
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy, SendState
 from benchmarks.analyze_dynamic_streaming import L2_DIR, _holm_adjust
 from benchmarks.analyze_ld_p0 import exact_p, matched
 from benchmarks.analyze_ld_p1 import STATE_FIELDS, check_shaping, digest, read
 from benchmarks.analyze_ld_p2 import bootstrap_ci
 from benchmarks.run_ld_p0 import ROOT
 from benchmarks.run_ld_p3 import CONDITIONS, PHT_V2_PRIOR, SMOKE_CASES, config
+from sumi.backends.registry import BackendConfig, capabilities
+from sumi.estimator import StagePriorEstimator
+from sumi.profiling import write_csv
+from sumi.scheduler import AdaptiveScheduler, Policy, SendState
 
 # Three clean scientific contrast families:
 # 1. Codec upgrade on TCP: v2 vs v1, v2 vs native
-# 2. Transport upgrade (UDP vs TCP): ATS UDP vs TCP, Native UDP vs TCP
+# 2. Transport upgrade (UDP vs TCP): Sumi UDP vs TCP, Native UDP vs TCP
 # 3. Head-to-head on Non-HOL UDP + overall P3 vs P2/TCP baselines
 CODEC_CONTRASTS = (("tcp_p2_v2", "tcp_p2_v1"), ("tcp_p2_v2", "tcp_native"))
-TRANSPORT_CONTRASTS = (("udp_ats_v2", "tcp_p2_v2"), ("udp_native", "tcp_native"))
+TRANSPORT_CONTRASTS = (("udp_sumi_v2", "tcp_p2_v2"), ("udp_native", "tcp_native"))
 PRIMARY_UDP_CONTRASTS = (
-    ("udp_ats_v2", "udp_stage5_v2"),
-    ("udp_ats_v2", "udp_native"),
-    ("udp_ats_v2", "tcp_native"),
-    ("udp_ats_v2", "tcp_p2_v1"),
+    ("udp_sumi_v2", "udp_stage5_v2"),
+    ("udp_sumi_v2", "udp_native"),
+    ("udp_sumi_v2", "tcp_native"),
+    ("udp_sumi_v2", "tcp_p2_v1"),
 )
 ALL_CONTRASTS = CODEC_CONTRASTS + TRANSPORT_CONTRASTS + PRIMARY_UDP_CONTRASTS
 DIFFERENCES = (

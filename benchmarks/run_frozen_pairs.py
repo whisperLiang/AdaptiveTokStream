@@ -8,7 +8,7 @@ from pathlib import Path
 
 from run_matrix import ROOT, Matrix
 
-from adaptivetokstream.media import write_json
+from sumi.media import write_json
 
 
 def arguments():

@@ -32,7 +32,7 @@ CONDITIONS = (
 )
 SMOKE_CASES = ("cliff150", "loss5_150", "loss10_200", "bidir1000")
 
-# Six matched treatments separating Codec v2 gain, Non-HOL UDP transport gain, and ATS progressive gain.
+# Six matched treatments separating Codec v2 gain, Non-HOL UDP transport gain, and Sumi progressive gain.
 METHOD_SPECS = {
     "tcp_p2_v1": {
         "codec_key": "pht_ld_v1", "backend": "pht_ld", "policy": "deadline_mpc",
@@ -49,7 +49,7 @@ METHOD_SPECS = {
         "transport": "tcp", "udp_fec": False,
         "joint_reference": False, "compact_ld": False, "selective_prefix_split": False, "defer_periodic_intra": True,
     },
-    "udp_ats_v2": {
+    "udp_sumi_v2": {
         "codec_key": "pht_ld_v2", "backend": "pht_ld", "policy": "deadline_mpc",
         "transport": "udp", "udp_fec": True,
         "joint_reference": True, "compact_ld": True, "selective_prefix_split": True, "defer_periodic_intra": True,
@@ -68,9 +68,9 @@ METHOD_SPECS = {
 
 
 def config(job):
-    from adaptivetokstream.backends.registry import BackendConfig
-    from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
     from benchmarks import run_level2_kernel_tcp_suite as suite
+    from sumi.backends.registry import BackendConfig
+    from sumi.config import Config, NetworkConfig, StreamingConfig
 
     spec = METHOD_SPECS[job["method"]]
     backend = spec["backend"]
@@ -178,10 +178,10 @@ def connect(role: str, transport: str, control: str, folder: Path, port: str) ->
 
 
 def worker(role: str, codec_key: str, address: str) -> None:
-    from adaptivetokstream import socket_runtime as rt
-    from adaptivetokstream.cli import _seed
-    from adaptivetokstream.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
     from benchmarks import run_level2_kernel_tcp_suite as suite
+    from sumi import socket_runtime as rt
+    from sumi.cli import _seed
+    from sumi.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
 
     audit = rt.ReceiverReadAudit() if role == "rx" else None
     sample_method = {
@@ -390,7 +390,7 @@ def run_panel(out: Path, jobs: list[dict], seed: int) -> None:
         Path(__file__),
         ROOT / "benchmarks/kernel_tcp_emulator.py",
         CLIFF,
-        *sorted((ROOT / "src/adaptivetokstream").rglob("*.py")),
+        *sorted((ROOT / "src/sumi").rglob("*.py")),
     ]
     manifest = json.dumps(
         {

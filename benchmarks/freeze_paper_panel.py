@@ -1,4 +1,4 @@
-"""Freeze stratified 20-trace formal panel, M0-M3 probes, and dataset audit for ATS-UE."""
+"""Freeze stratified 20-trace formal panel, M0-M3 probes, and dataset audit for SUMI-UE."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from typing import Any
 import numpy as np
 import yaml
 
-from adaptivetokstream.backends.upstream import ROOT, sha256
-from adaptivetokstream.media import write_json
-from adaptivetokstream.network import BandwidthTrace
+from sumi.backends.upstream import ROOT, sha256
+from sumi.media import write_json
+from sumi.network import BandwidthTrace
 
 
 def _trace_stats(path: Path, swift_root: Path) -> dict[str, Any]:

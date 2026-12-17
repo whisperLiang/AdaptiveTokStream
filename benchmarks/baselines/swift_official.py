@@ -25,10 +25,10 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
-from adaptivetokstream.media import PreparedVideo, read_prepared, write_json
-from adaptivetokstream.metrics import QualityMetrics
 from benchmarks.baselines.abr import SegmentManifest, SegmentRep
 from benchmarks.baselines.swift_cabac import BinaryCABACCoder, BinaryContextModel
+from sumi.media import PreparedVideo, read_prepared, write_json
+from sumi.metrics import QualityMetrics
 
 SWIFT_CODEC_ROOT = Path("third_party/swift/codec")
 SINGLESHOT_DIR = SWIFT_CODEC_ROOT / "singleshot"

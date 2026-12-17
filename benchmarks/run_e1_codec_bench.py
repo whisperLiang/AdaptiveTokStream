@@ -16,32 +16,37 @@ from typing import Any
 import numpy as np
 import torch
 
-from adaptivetokstream.asset import encode_video
-from adaptivetokstream.backends.contracts import FrameBatch
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.media import PreparedVideo, read_prepared, write_json
-from adaptivetokstream.metrics import QualityMetrics, aggregate_quality, compute_vmaf, _resolve_vmaf_binary, _write_yuv420p
-from adaptivetokstream.profiling import profile_codec, write_csv
 from benchmarks.baselines.hevc import _encode_decode_clip
 from benchmarks.eval_scale_models import bjontegaard_delta
+from sumi.asset import encode_video
+from sumi.backends.contracts import FrameBatch
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.cli import _seed
+from sumi.media import PreparedVideo, read_prepared, write_json
+from sumi.metrics import (
+    QualityMetrics,
+    _resolve_vmaf_binary,
+    _write_yuv420p,
+    aggregate_quality,
+    compute_vmaf,
+)
+from sumi.profiling import profile_codec, write_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 COHORT_MANIFEST = ROOT / "artifacts/dynamic_streaming_eval/manifests/video_cohorts.json"
 OUT_DIR = ROOT / "artifacts/dynamic_streaming_eval/e1_codec"
-NATIVE_PY = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
-PHT_WEIGHTS = Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", ROOT / "artifacts/weights/PHT-Tok"))
-SF_WEIGHTS = Path(os.environ.get("ATS_SF_ADAPTOK_WEIGHTS", ROOT / "artifacts/weights/SF-AdapTok"))
-ADAPTOK_WEIGHTS = Path(os.environ.get("ATS_ADAPTOK_WEIGHTS", ROOT / "artifacts/weights/AdapTok"))
-NATIVE_WEIGHTS = Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
+NATIVE_PY = os.environ.get("SUMI_NATIVE_PYTHON", sys.executable)
+PHT_WEIGHTS = Path(os.environ.get("SUMI_PHT_TOK_WEIGHTS", ROOT / "artifacts/weights/PHT-Tok"))
+ADAPTOK_WEIGHTS = Path(os.environ.get("SUMI_ADAPTOK_WEIGHTS", ROOT / "artifacts/weights/AdapTok"))
+NATIVE_WEIGHTS = Path(os.environ.get("SUMI_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
 ADAPTOK_PY = os.environ.get(
-    "ATS_ADAPTOK_PYTHON",
+    "SUMI_ADAPTOK_PYTHON",
     str(Path.home() / "CP-AdapTok/.venv-adaptok-official/bin/python"),
 )
 
 
 def _cached_ref_yuv(vname: str, ref_rgb: np.ndarray) -> Path:
-    ref_dir = Path("/dev/shm/ats_vmaf_refs")
+    ref_dir = Path("/dev/shm/sumi_vmaf_refs")
     ref_dir.mkdir(parents=True, exist_ok=True)
     ref_path = ref_dir / f"{vname}_{ref_rgb.shape[0]}_{ref_rgb.shape[3]}x{ref_rgb.shape[2]}.yuv"
     if not ref_path.is_file():
@@ -54,7 +59,7 @@ def _cached_ref_yuv(vname: str, ref_rgb: np.ndarray) -> Path:
 def _vmaf_worker_task(args: tuple[str, np.ndarray, str]) -> float:
     ref_yuv_str, rec_rgb, binary = args
     _, _, h, w = rec_rgb.shape
-    with tempfile.TemporaryDirectory(prefix="ats-vmaf-", dir="/dev/shm") as scratch:
+    with tempfile.TemporaryDirectory(prefix="sumi-vmaf-", dir="/dev/shm") as scratch:
         dis = Path(scratch) / "dis.yuv"
         out_j = Path(scratch) / "out.json"
         _write_yuv420p(rec_rgb, dis)
@@ -418,39 +423,6 @@ def _measure_throughput_and_incremental(video_path: Path, out_dir: Path, device:
     return results
 
 
-def _measure_sf_throughput(video_path: Path, out_dir: Path, device: str) -> dict[str, Any]:
-    out_path = out_dir / "throughput_sf.json"
-    if out_path.is_file():
-        return json.loads(out_path.read_bytes())
-    video = read_prepared(video_path)
-    backend = build_backend(BackendConfig("sf_adaptok", variant="adaptive", checkpoint=SF_WEIGHTS, device=device))
-    enc = backend.create_encoder()
-    dec = backend.create_decoder()
-    b0 = video.batch(0, 4)
-    b1 = video.batch(4, 8)
-    u0 = enc.encode(b0)
-    dec.decode_fragment(u0.descriptor, 0, u0.prefix(7), 7, render=True)
-    enc.reset(); dec.reset()
-    torch.cuda.synchronize()
-    torch.cuda.reset_peak_memory_stats()
-    te0 = time.perf_counter(); u1 = enc.encode(b1); torch.cuda.synchronize(); enc_ms = (time.perf_counter() - te0) * 1000.0
-    td0 = time.perf_counter(); dec.decode_fragment(u1.descriptor, 0, u1.prefix(7), 7, render=True); torch.cuda.synchronize(); dec_ms = (time.perf_counter() - td0) * 1000.0
-    peak_vram_mb = torch.cuda.max_memory_allocated() / (1024.0 ** 2)
-    enc.close(); dec.close()
-    res = {
-        "sf_adaptok": {
-            "encode_fps": round(4 * 1000.0 / enc_ms, 2),
-            "decode_fps": round(4 * 1000.0 / dec_ms, 2),
-            "serial_fps": round(4 * 1000.0 / (enc_ms + dec_ms), 2),
-            "chunk_encode_ms": round(enc_ms, 2),
-            "chunk_decode_ms": round(dec_ms, 2),
-            "peak_vram_mb": round(peak_vram_mb, 1),
-        }
-    }
-    write_json(out_path, res)
-    return res
-
-
 def _compute_bd_summary(all_rows: list[dict[str, Any]]) -> dict[str, Any]:
     summary: dict[str, Any] = {}
     full_rows = [r for r in all_rows if r["is_full"]]
@@ -492,7 +464,7 @@ def _compute_bd_summary(all_rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--worker", choices=("pht", "sf", "adaptok", "trad", "throughput_pht", "throughput_sf"))
+    parser.add_argument("--worker", choices=("pht", "adaptok", "trad", "throughput_pht"))
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args()
 
@@ -514,15 +486,6 @@ def main() -> int:
         write_json(OUT_DIR / "pht_native_e1.json", rows)
         return 0
 
-    if args.worker == "sf":
-        specs = [
-            {"tag": "sf_adaptive", "backend": "sf_adaptok", "variant": "adaptive", "layers": None, "checkpoint": str(SF_WEIGHTS), "qps": [None]},
-            {"tag": "sf_uniform", "backend": "sf_adaptok", "variant": "uniform", "layers": None, "checkpoint": str(SF_WEIGHTS), "qps": [None]},
-        ]
-        rows = _profile_backend_family("sf", specs, videos, OUT_DIR / "runs", args.device)
-        write_json(OUT_DIR / "sf_e1.json", rows)
-        return 0
-
     if args.worker == "adaptok":
         specs = [
             {"tag": "adaptok_s128", "backend": "adaptok_budget", "variant": "s128", "layers": None, "checkpoint": str(ADAPTOK_WEIGHTS), "qps": [1, 2, 3, 4, 5, 6, 7]},
@@ -539,24 +502,18 @@ def main() -> int:
         _measure_throughput_and_incremental(Path(videos[0]["path"]), OUT_DIR, args.device)
         return 0
 
-    if args.worker == "throughput_sf":
-        _measure_sf_throughput(Path(videos[0]["path"]), OUT_DIR, args.device)
-        return 0
-
     # Orchestrator mode: invoke isolated subprocess per codec family
     base_env = os.environ.copy()
-    ext_site = os.environ.get("ATS_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
-    pht_env = {**base_env, "ATS_EXTENSION_DIR": ext_site, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ext_site}:{ROOT}"}
-    sf_env = {**base_env, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ROOT}"}
+    ext_site = os.environ.get("SUMI_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
+    pht_env = {**base_env, "SUMI_EXTENSION_DIR": ext_site, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ext_site}:{ROOT}"}
+    native_env = {**base_env, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ROOT}"}
     ad_env = {**base_env, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/adaptok'}:{ROOT}"}
 
     for w, py, env in [
         ("pht", NATIVE_PY, pht_env),
         ("throughput_pht", NATIVE_PY, pht_env),
-        ("sf", NATIVE_PY, sf_env),
-        ("throughput_sf", NATIVE_PY, sf_env),
         ("adaptok", ADAPTOK_PY, ad_env),
-        ("trad", NATIVE_PY, sf_env),
+        ("trad", NATIVE_PY, native_env),
     ]:
         print(f"[E1] Running worker={w} ...", flush=True)
         subprocess.run(
@@ -565,14 +522,11 @@ def main() -> int:
         )
 
     all_rows: list[dict[str, Any]] = []
-    for fn in ("pht_native_e1.json", "sf_e1.json", "adaptok_e1.json", "traditional_e1.json"):
+    for fn in ("pht_native_e1.json", "adaptok_e1.json", "traditional_e1.json"):
         all_rows.extend(json.loads((OUT_DIR / fn).read_bytes()))
     write_csv(OUT_DIR / "e1_all_rd.csv", all_rows)
     bd = _compute_bd_summary(all_rows)
-    tp = {
-        **json.loads((OUT_DIR / "throughput_and_incremental.json").read_bytes()),
-        **json.loads((OUT_DIR / "throughput_sf.json").read_bytes()),
-    }
+    tp = json.loads((OUT_DIR / "throughput_and_incremental.json").read_bytes())
     summary = {"bd_rate_summary": bd, "throughput_and_incremental": tp}
     write_json(OUT_DIR / "e1_summary.json", summary)
     print(json.dumps(summary, indent=2))

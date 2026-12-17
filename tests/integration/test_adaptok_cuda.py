@@ -9,19 +9,19 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from adaptivetokstream.backends.adaptok import BUDGETS, AdapTokBackend, deserialize_layers
-from adaptivetokstream.backends.contracts import FrameBatch
-from adaptivetokstream.backends.upstream import upstream_import
+from sumi.backends.adaptok import BUDGETS, AdapTokBackend, deserialize_layers
+from sumi.backends.contracts import FrameBatch
+from sumi.backends.upstream import upstream_import
 
 pytestmark = pytest.mark.model
 
 
 @pytest.mark.parametrize("stride,tiles", [(128, 135), (96, 220)])
 def test_adaptok_native_equivalence_and_tail(stride, tiles):
-    source = os.environ.get("ATS_GPU_FIXTURE")
-    checkpoint = os.environ.get("ATS_ADAPTOK_CHECKPOINT")
+    source = os.environ.get("SUMI_GPU_FIXTURE")
+    checkpoint = os.environ.get("SUMI_ADAPTOK_CHECKPOINT")
     if not source or not checkpoint:
-        pytest.skip("requires ATS_GPU_FIXTURE and verified official AdapTok checkpoint")
+        pytest.skip("requires SUMI_GPU_FIXTURE and verified official AdapTok checkpoint")
     import torch
 
     if not torch.cuda.is_available():
@@ -88,7 +88,7 @@ def test_adaptok_native_equivalence_and_tail(stride, tiles):
     assert [row["frames"] for row in records] == [16, 1]
     state = encoder.adapter.verify_unchanged()
     assert decoder.adapter.verify_unchanged()["weights_unchanged"]
-    if evidence := os.environ.get("ATS_TEST_EVIDENCE"):
+    if evidence := os.environ.get("SUMI_TEST_EVIDENCE"):
         path = Path(evidence) / f"adaptok-s{stride}-equivalence.json"
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_text(json.dumps({"input": metadata["frames_sha256"], "records": records,

@@ -10,9 +10,9 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.media import write_json
-from adaptivetokstream.profiling import write_csv
 from benchmarks.portable_statistics import crossed_bootstrap
+from sumi.media import write_json
+from sumi.profiling import write_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 EVAL_ROOT = ROOT / "artifacts/dynamic_streaming_eval"
@@ -307,11 +307,11 @@ def main() -> int:
     e2_panel_b = [r for r in e2_rows if str(r["video"]) in anchors4 and str(r["trace"]) in strat16_names]
 
     main_comps = [
-        ("ATS_PHT_LD", "PHT_LD_Full_Only"),
-        ("ATS_PHT_LD", "PHT_LD_Atomic_Stage"),
-        ("ATS_PHT_LD", "Native_DCVC_LD"),
-        ("ATS_PHT_LD", "H264_MAE_Style"),
-        ("ATS_PHT_LD", "H265_LL_Dynamic"),
+        ("SUMI_PHT_LD", "PHT_LD_Full_Only"),
+        ("SUMI_PHT_LD", "PHT_LD_Atomic_Stage"),
+        ("SUMI_PHT_LD", "Native_DCVC_LD"),
+        ("SUMI_PHT_LD", "H264_MAE_Style"),
+        ("SUMI_PHT_LD", "H265_LL_Dynamic"),
     ]
     e2_analysis = {
         "panel_a_content_12x8_summary": _summary_stats(e2_panel_a),
@@ -331,11 +331,11 @@ def main() -> int:
     # 2. E2 500ms HT-S & Pareto
     e2_500 = _read_csv(L1_DIR / "e2_500_hts.csv") + _read_csv(L1_DIR / "e2_500_trad.csv")
     e2_500_comps = [
-        ("ATS_PHT_HTS", "PHT_HTS_Full_Only"),
-        ("ATS_PHT_HTS", "Native_DCVC_HTS"),
-        ("ATS_PHT_HTS", "ATS_PHT_LD"),
-        ("ATS_PHT_HTS", "H264_MAE_Style"),
-        ("ATS_PHT_HTS", "H265_LL_Dynamic"),
+        ("SUMI_PHT_HTS", "PHT_HTS_Full_Only"),
+        ("SUMI_PHT_HTS", "Native_DCVC_HTS"),
+        ("SUMI_PHT_HTS", "SUMI_PHT_LD"),
+        ("SUMI_PHT_HTS", "H264_MAE_Style"),
+        ("SUMI_PHT_HTS", "H265_LL_Dynamic"),
     ]
     e2_500_analysis = {
         "summary": _summary_stats(e2_500),
@@ -378,12 +378,12 @@ def main() -> int:
         ("A1_Native_DynQP_NoDL", "A0_Native_FixedQP"),
         ("A2_Native_DynQP_DL", "A1_Native_DynQP_NoDL"),
         ("A3_PHT_Full_Only", "A2_Native_DynQP_DL"),
-        ("A6_ATS_Full", "A3_PHT_Full_Only"),
+        ("A6_SUMI_Full", "A3_PHT_Full_Only"),
         ("A6_Paired_LockedQP", "A3_PHT_Full_Only"),
         ("A4_PHT_FixedQP_Prog", "A4b_PHT_FixedQP_FullOnly"),
-        ("A6_ATS_Full", "A4_PHT_FixedQP_Prog"),
-        ("A6_ATS_Full", "A5_PHT_NoDeadline_Prog"),
-        ("A6_ATS_Full", "A2_Native_DynQP_DL"),
+        ("A6_SUMI_Full", "A4_PHT_FixedQP_Prog"),
+        ("A6_SUMI_Full", "A5_PHT_NoDeadline_Prog"),
+        ("A6_SUMI_Full", "A2_Native_DynQP_DL"),
     ]
     e5_analysis = {
         "ablation_summary": _summary_stats(e5_ab),
@@ -392,12 +392,10 @@ def main() -> int:
         "bandwidth_bias": _summary_stats(_read_csv(L1_DIR / "e5_bias.csv")),
     }
 
-    # 6. Extended Near-Live 1500ms & VOD + External VOD Reference
-    ext_sf = _read_csv(L1_DIR / "ext_sf_streaming.csv")
+    # 6. Extended Near-Live 1500ms + External VOD Reference
     ext_nl_hts = _read_csv(L1_DIR / "ext_near_live_hts.csv")
     ext_adaptok = _read_csv(L1_DIR / "ext_adaptok_streaming.csv")
-    ext_vod_rows = [r for r in ext_sf if "_VOD" in str(r["method"])]
-    ext_nl_rows = [r for r in ext_sf if "_1500" in str(r["method"])] + ext_nl_hts + ext_adaptok
+    ext_nl_rows = ext_nl_hts + ext_adaptok
 
     ext_ref_vod: dict[str, Any] = {}
     scale_csv = ROOT / "artifacts/scale_eval/streaming_summary.csv"
@@ -408,14 +406,11 @@ def main() -> int:
                     ext_ref_vod.setdefault(row["suite"], {})[row["method"]] = row
 
     ext_analysis = {
-        "vod_summary": _summary_stats(ext_vod_rows),
-        "vod_bootstrap": _paired_panel_bootstrap(ext_vod_rows, [("ATS_SF_Adaptive_VOD", "SF_Full_Only_VOD"), ("ATS_SF_Adaptive_VOD", "SF_Atomic_Stage_VOD")]),
         "near_live_1500_summary": _summary_stats(ext_nl_rows),
         "near_live_1500_bootstrap": _paired_panel_bootstrap(
             ext_nl_rows,
-            [("ATS_SF_Adaptive_1500", "SF_Full_Only_1500"), ("ATS_SF_Adaptive_1500", "SF_Uniform_1500"), ("ATS_PHT_HTS", "OrigAdapTok_S128")],
+            [("SUMI_PHT_HTS", "OrigAdapTok_S128")],
         ),
-        "sf_500ms_compute_check": [r for r in ext_sf if "500ms_check" in str(r["method"])],
         "reference_vod_baselines_scale_eval": ext_ref_vod,
     }
 
@@ -423,8 +418,8 @@ def main() -> int:
     bd_all = e1_summary.get("bd_rate_summary", {}).get("all12", {})
     tp_h100 = e1_summary.get("throughput_and_incremental", {})
     pht_ld_tp = tp_h100.get("pht_ld_l8", {})
-    p_vs_nat_b = e2_analysis["panel_b_network_4x16_bootstrap"]["comparisons"].get("ATS_PHT_LD_vs_Native_DCVC_LD", {})
-    p_vs_full_b = e2_analysis["panel_b_network_4x16_bootstrap"]["comparisons"].get("ATS_PHT_LD_vs_PHT_LD_Full_Only", {})
+    p_vs_nat_b = e2_analysis["panel_b_network_4x16_bootstrap"]["comparisons"].get("SUMI_PHT_LD_vs_Native_DCVC_LD", {})
+    p_vs_full_b = e2_analysis["panel_b_network_4x16_bootstrap"]["comparisons"].get("SUMI_PHT_LD_vs_PHT_LD_Full_Only", {})
     scorecard = {
         "bd_rate_pht_ld_vs_native_ld_psnr_pct": bd_all.get("pht_ld_l8_vs_native_ld", {}).get("bd_rate_psnr_pct"),
         "bd_rate_pht_ld_vs_native_ld_vmaf_pct": bd_all.get("pht_ld_l8_vs_native_ld", {}).get("bd_rate_vmaf_pct"),

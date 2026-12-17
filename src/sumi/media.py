@@ -54,12 +54,12 @@ def _sealed_sources(manifest: Path, data_root: Path) -> tuple[Path, ...]:
 
 
 def _sealed_manifest_and_root() -> tuple[Path | None, Path | None]:
-    explicit = os.environ.get("ATS_SEALED_TEST_MANIFEST")
+    explicit = os.environ.get("SUMI_SEALED_TEST_MANIFEST")
     if explicit:
         manifest = Path(explicit).resolve()
         data = Path(os.environ.get("CP_ADAPTOK_DATA_ROOT", manifest.parents[2] / "data"))
         return manifest, data
-    pht_tok = Path(os.environ.get("ATS_CP_PHT_TOK", ROOT / "third_party/CP-AdapTok-pht-tok")).resolve()
+    pht_tok = Path(os.environ.get("SUMI_CP_PHT_TOK", ROOT / "third_party/CP-AdapTok-pht-tok")).resolve()
     manifest = pht_tok / "data/manifests/cpat_test.json"
     if not manifest.is_file():
         return None, None

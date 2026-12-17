@@ -1,4 +1,4 @@
-"""Unified command-line entrypoint for AdaptiveTokStream research and verification suites."""
+"""Unified command-line entrypoint for Sumi research and verification suites."""
 
 from __future__ import annotations
 

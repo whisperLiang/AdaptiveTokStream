@@ -5,10 +5,10 @@ from statistics import mean
 
 import pytest
 
-from adaptivetokstream.network import BandwidthTrace
 from benchmarks.analyze_ld_p1 import DIFFERENCES, PRIMARY, check_shaping, summarize
 from benchmarks.run_ld_p0 import ROOT, config
 from benchmarks.run_ld_p1 import CLIFF, CONDITIONS, plan
+from sumi.network import BandwidthTrace
 
 
 def test_p1_balanced_conditions_and_only_pht_uses_compact():
@@ -112,7 +112,7 @@ def test_p1_cliff_audit_checks_durations_as_well_as_rates():
 
 
 def test_p1_example_config_does_not_change_default_protocol():
-    from adaptivetokstream.config import load_config
+    from sumi.config import load_config
 
     base = load_config(ROOT / "configs/default.yaml")
     assert not base.streaming.compact_ld and not base.streaming.joint_reference

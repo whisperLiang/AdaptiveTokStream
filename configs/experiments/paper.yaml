@@ -1,16 +1,8 @@
-experiment_id: ats-ue-2026-12-03
+experiment_id: sumi-ue-2026-12-03
 seed: 272026
 random_seeds: [272026, 272027, 272028]
 
 ours:
-  sf-adaptok:
-    paper_id: O1
-    backend: sf_adaptok
-    variant: adaptive
-    frames_per_unit: 4
-    capture_wait_ms_30fps: 100.0
-    policy_vod: prefix_only
-    policy_live: prefix_only
   ld-drec-l8:
     paper_id: O2
     backend: pht_ld
@@ -67,15 +59,9 @@ controlled_ablation:
     C2: {name: PHT Full-only, family: pht, policy: full_only}
     C3: {name: PHT Atomic-Stage, family: pht, policy: atomic_stage}
     C4: {name: PHT Adaptive-Prefix, family: pht, policy: joint}
-    C5: {name: ATS w/o Dynamic-QP, family: pht, policy: prefix_only, qp: 32}
-    C6: {name: ATS w/o Deadline-aware, family: pht, policy: no_deadline}
-    C7: {name: ATS Full, family: pht, policy: deadline_mpc}
-  sf_adaptok_matrix:
-    C2_sf: {name: SF Full-only, backend: sf_adaptok, variant: adaptive, policy: full_only}
-    C3_sf: {name: SF Atomic-Stage, backend: sf_adaptok, variant: adaptive, policy: atomic_stage}
-    C6_sf: {name: SF w/o Deadline-aware, backend: sf_adaptok, variant: adaptive, policy: no_deadline}
-    C7_sf: {name: ATS-SF-AdapTok Full, backend: sf_adaptok, variant: adaptive, policy: prefix_only}
-    C7_sf_u: {name: ATS-SF-AdapTok Uniform, backend: sf_adaptok, variant: uniform, policy: prefix_only}
+    C5: {name: Sumi w/o Dynamic-QP, family: pht, policy: prefix_only, qp: 32}
+    C6: {name: Sumi w/o Deadline-aware, family: pht, policy: no_deadline}
+    C7: {name: Sumi Full, family: pht, policy: deadline_mpc}
 
 datasets:
   resolution: [1920, 1080]

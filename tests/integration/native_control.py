@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from adaptivetokstream.backends.predictive import CudaLane
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
+from sumi.backends.predictive import CudaLane
+from sumi.backends.registry import BackendConfig, build_backend
 
 name, weights, folder, output = sys.argv[1:]
 torch.set_num_threads(4)

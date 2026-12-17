@@ -17,11 +17,11 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
-from adaptivetokstream.asset import ASSET_SCHEMA, VideoAsset, cache_key
-from adaptivetokstream.backends.contracts import CodecIdentity
-from adaptivetokstream.backends.upstream import read_json, sha256
-from adaptivetokstream.media import write_json
-from adaptivetokstream.protocol import write_hello
+from sumi.asset import ASSET_SCHEMA, VideoAsset, cache_key
+from sumi.backends.contracts import CodecIdentity
+from sumi.backends.upstream import read_json, sha256
+from sumi.media import write_json
+from sumi.protocol import write_hello
 
 ARCHIVE_COMMIT = "53a7a207705c54a4e087d1704cc12b58cb610b6f"
 AUDITED_EQUIVALENT_ORDERED_COMMITS = frozenset(

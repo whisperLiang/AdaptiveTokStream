@@ -1,7 +1,7 @@
 import pytest
 
-from adaptivetokstream.evaluation import bdrate
-from adaptivetokstream.metrics import aggregate_quality
+from sumi.evaluation import bdrate
+from sumi.metrics import aggregate_quality
 
 
 def test_pooled_and_mean_psnr_differ_and_remain_traceable():

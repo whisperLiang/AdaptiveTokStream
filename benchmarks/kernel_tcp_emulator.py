@@ -13,8 +13,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from adaptivetokstream.media import write_json
-from adaptivetokstream.network import BandwidthTrace
+from sumi.media import write_json
+from sumi.network import BandwidthTrace
 
 ROOT = Path(__file__).resolve().parents[1]
 SWIFT_ROOT = ROOT / "third_party/swift"
@@ -134,7 +134,7 @@ def run_in_emulated_netns(
         "tx_env": tx_env or {},
         "timeout_s": timeout_s,
     }
-    with tempfile.TemporaryDirectory(prefix="ats_kemu_") as scratch:
+    with tempfile.TemporaryDirectory(prefix="sumi_kemu_") as scratch:
         spec_path = Path(scratch) / "spec.json"
         spec_path.write_text(json.dumps(spec))
         ns_script = f"""
@@ -417,7 +417,7 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
 
 
 def _run_self_test() -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix="ats_kemu_test_") as scratch:
+    with tempfile.TemporaryDirectory(prefix="sumi_kemu_test_") as scratch:
         sdir = Path(scratch)
         trace_file = sdir / "step.txt"
         trace_file.write_text("0.0 4.0\n3.0 1.5\n6.0 4.0\n9.0 4.0\n")
@@ -438,7 +438,7 @@ Path(sys.argv[2]).write_text(json.dumps({"rx_bytes": tot}))
         tx_code = """
 import json, re, socket, subprocess, sys, time
 from pathlib import Path
-from adaptivetokstream.socket_runtime import _linux_tcp_telemetry
+from sumi.socket_runtime import _linux_tcp_telemetry
 subprocess.run(["ping", "-c", "1", "-W", "1", sys.argv[1]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 ping_out = subprocess.check_output(["ping", "-c", "5", "-i", "0.05", sys.argv[1]], text=True)
 m_ping = re.search(r"rtt min/avg/max/mdev = [0-9.]+/([0-9.]+)/", ping_out)

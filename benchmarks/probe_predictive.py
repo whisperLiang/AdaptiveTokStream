@@ -13,12 +13,12 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.asset import VideoAsset
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.backends.upstream import read_json, sha256, upstream_import
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.media import write_json
+from sumi.asset import VideoAsset
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.backends.upstream import read_json, sha256, upstream_import
+from sumi.buffer import ProgressiveReceiver
+from sumi.cli import _seed
+from sumi.media import write_json
 
 CASES = ("native_ld", "native_hts", "pht_ld", "pht_hts")
 DEVICES = ("h100", "a6000")
@@ -164,10 +164,10 @@ def _decode_full(receiver, packet, trace, event):
 def _configure_native_trace(backend, args):
     if not (args.native_trace or args.no_cuda_graphs):
         return None
-    import ats_native_trace
+    import sumi_native_trace
 
-    ats_native_trace.configure(backend.extensions["inference_extensions_cuda"], not args.no_cuda_graphs)
-    return ats_native_trace
+    sumi_native_trace.configure(backend.extensions["inference_extensions_cuda"], not args.no_cuda_graphs)
+    return sumi_native_trace
 
 
 @contextmanager
@@ -204,7 +204,7 @@ def decode(args: argparse.Namespace) -> None:
     if args.native_trace or args.no_cuda_graphs:
         # The interposer needs LibTorch and Python symbols. Keep it out of git and nvidia-smi.
         libraries = re.split(r"[ :]+", os.environ.get("LD_PRELOAD", ""))
-        os.environ["LD_PRELOAD"] = ":".join(p for p in libraries if not p.endswith("/ats_native_trace.so"))
+        os.environ["LD_PRELOAD"] = ":".join(p for p in libraries if not p.endswith("/sumi_native_trace.so"))
     _seed(272026)
     torch.backends.cuda.matmul.allow_tf32 = args.tf32
     torch.backends.cudnn.allow_tf32 = args.tf32

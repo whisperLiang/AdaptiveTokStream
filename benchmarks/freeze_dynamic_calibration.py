@@ -12,16 +12,16 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.asset import encode_video
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.media import FrameAssembler, PreparedVideo, read_prepared, to_uint8, write_json
-from adaptivetokstream.metrics import QualityMetrics
-from adaptivetokstream.network import BandwidthTrace
-from adaptivetokstream.profiling import freeze_prior, profile_codec
-from adaptivetokstream.protocol import data_wire_bytes, write_unit
 from benchmarks.dynamic_eval_common import cached_ref_yuv, compute_vmaf_cached
+from sumi.asset import encode_video
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.buffer import ProgressiveReceiver
+from sumi.cli import _seed
+from sumi.media import FrameAssembler, PreparedVideo, read_prepared, to_uint8, write_json
+from sumi.metrics import QualityMetrics
+from sumi.network import BandwidthTrace
+from sumi.profiling import freeze_prior, profile_codec
+from sumi.protocol import data_wire_bytes, write_unit
 
 ROOT = Path(__file__).resolve().parents[1]
 COHORT_MANIFEST = ROOT / "artifacts/dynamic_streaming_eval/manifests/video_cohorts.json"
@@ -30,13 +30,12 @@ E1_SUMMARY = ROOT / "artifacts/dynamic_streaming_eval/e1_codec/e1_all_rd.csv"
 CAL_DIR = ROOT / "artifacts/dynamic_streaming_eval/calibration"
 SWIFT_ROOT = ROOT / "third_party/swift"
 
-NATIVE_PY = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
-PHT_WEIGHTS = Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", ROOT / "artifacts/weights/PHT-Tok"))
-SF_WEIGHTS = Path(os.environ.get("ATS_SF_ADAPTOK_WEIGHTS", ROOT / "artifacts/weights/SF-AdapTok"))
-ADAPTOK_WEIGHTS = Path(os.environ.get("ATS_ADAPTOK_WEIGHTS", ROOT / "artifacts/weights/AdapTok"))
-NATIVE_WEIGHTS = Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
+NATIVE_PY = os.environ.get("SUMI_NATIVE_PYTHON", sys.executable)
+PHT_WEIGHTS = Path(os.environ.get("SUMI_PHT_TOK_WEIGHTS", ROOT / "artifacts/weights/PHT-Tok"))
+ADAPTOK_WEIGHTS = Path(os.environ.get("SUMI_ADAPTOK_WEIGHTS", ROOT / "artifacts/weights/AdapTok"))
+NATIVE_WEIGHTS = Path(os.environ.get("SUMI_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
 ADAPTOK_PY = os.environ.get(
-    "ATS_ADAPTOK_PYTHON",
+    "SUMI_ADAPTOK_PYTHON",
     str(Path.home() / "CP-AdapTok/.venv-adaptok-official/bin/python"),
 )
 
@@ -298,7 +297,7 @@ def _enrich_vmaf_and_tiers(cal_videos: list[dict[str, Any]], device: str) -> Non
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--worker", choices=("pht", "sf", "adaptok"))
+    parser.add_argument("--worker", choices=("pht", "adaptok"))
     parser.add_argument("--enrich-vmaf-tiers", action="store_true")
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args()
@@ -322,13 +321,6 @@ def main() -> int:
         ], cal_videos, args.device)
         return 0
 
-    if args.worker == "sf":
-        _calibrate_group([
-            {"tag": "sf_adaptive", "backend": "sf_adaptok", "variant": "adaptive", "layers": None, "checkpoint": str(SF_WEIGHTS)},
-            {"tag": "sf_uniform", "backend": "sf_adaptok", "variant": "uniform", "layers": None, "checkpoint": str(SF_WEIGHTS)},
-        ], cal_videos, args.device)
-        return 0
-
     if args.worker == "adaptok":
         _calibrate_group([
             {"tag": "adaptok_s128", "backend": "adaptok_budget", "variant": "s128", "layers": None, "checkpoint": str(ADAPTOK_WEIGHTS)},
@@ -336,14 +328,12 @@ def main() -> int:
         return 0
 
     base_env = os.environ.copy()
-    ext_site = os.environ.get("ATS_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
-    pht_env = {**base_env, "ATS_EXTENSION_DIR": ext_site, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ext_site}:{ROOT}"}
-    sf_env = {**base_env, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ROOT}"}
+    ext_site = os.environ.get("SUMI_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
+    pht_env = {**base_env, "SUMI_EXTENSION_DIR": ext_site, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ext_site}:{ROOT}"}
     ad_env = {**base_env, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/adaptok'}:{ROOT}"}
 
     for w, py, env in [
         ("pht", NATIVE_PY, pht_env),
-        ("sf", NATIVE_PY, sf_env),
         ("adaptok", ADAPTOK_PY, ad_env),
     ]:
         print(f"[Phase 2 Calibration] worker={w} ...", flush=True)

@@ -19,12 +19,13 @@ from typing import Any
 import av
 import numpy as np
 
-from adaptivetokstream.media import PreparedVideo, read_prepared, read_prepared_metadata, write_json
-from adaptivetokstream.metrics import QualityMetrics, aggregate_quality
-from adaptivetokstream.network import BandwidthTrace, ThroughputEstimator, TraceLink
-from adaptivetokstream.playback import summarize_e2e_latencies
-from adaptivetokstream.socket_runtime import ReceiverReadAudit, _linux_tcp_telemetry
-from adaptivetokstream.udp_transport import (
+from benchmarks.dynamic_eval_common import cached_ref_yuv, compute_vmaf_cached
+from sumi.media import PreparedVideo, read_prepared, read_prepared_metadata, write_json
+from sumi.metrics import QualityMetrics, aggregate_quality
+from sumi.network import BandwidthTrace, ThroughputEstimator, TraceLink
+from sumi.playback import summarize_e2e_latencies
+from sumi.socket_runtime import ReceiverReadAudit, _linux_tcp_telemetry
+from sumi.udp_transport import (
     MAX_CHUNK_BYTES,
     PKT_DATA,
     PKT_FEEDBACK,
@@ -39,7 +40,6 @@ from adaptivetokstream.udp_transport import (
     decode_rtt_ms,
     encode_ts_us,
 )
-from benchmarks.dynamic_eval_common import cached_ref_yuv, compute_vmaf_cached
 
 ROOT = Path(__file__).resolve().parents[2]
 SWIFT_ROOT = ROOT / "third_party/swift"

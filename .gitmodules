@@ -7,6 +7,3 @@
 [submodule "cp-adaptok-pht-tok"]
 	path = third_party/CP-AdapTok-pht-tok
 	url = https://github.com/whisperLiang/CP-AdapTok.git
-[submodule "cp-adaptok-sf"]
-	path = third_party/CP-AdapTok-sf
-	url = https://github.com/whisperLiang/CP-AdapTok.git

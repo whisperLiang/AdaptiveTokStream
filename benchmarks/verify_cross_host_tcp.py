@@ -11,17 +11,17 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-H100_IP = os.environ.get("ATS_LOCAL_HOST", "192.168.66.170")
-A6000_IP = os.environ.get("ATS_REMOTE_HOST", "192.168.66.205")
+H100_IP = os.environ.get("SUMI_LOCAL_HOST", "192.168.66.170")
+A6000_IP = os.environ.get("SUMI_REMOTE_HOST", "192.168.66.205")
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"]
-H100_PY = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
-H100_EXT = os.environ.get("ATS_EXTENSION_DIR", str(ROOT / "third_party/CP-AdapTok-pht-tok/.build/pht-tok/dual/site"))
-H100_WEIGHTS = os.environ.get("ATS_PHT_TOK_WEIGHTS", str(ROOT / "artifacts/weights/PHT-Tok"))
+H100_PY = os.environ.get("SUMI_NATIVE_PYTHON", sys.executable)
+H100_EXT = os.environ.get("SUMI_EXTENSION_DIR", str(ROOT / "third_party/CP-AdapTok-pht-tok/.build/pht-tok/dual/site"))
+H100_WEIGHTS = os.environ.get("SUMI_PHT_TOK_WEIGHTS", str(ROOT / "artifacts/weights/PHT-Tok"))
 
-A6000_ROOT = os.environ.get("ATS_REMOTE_ROOT", "")
-A6000_PY = os.environ.get("ATS_REMOTE_PYTHON", "python3")
-A6000_EXT = os.environ.get("ATS_REMOTE_EXTENSION_DIR", f"{A6000_ROOT}/ext/site" if A6000_ROOT else "")
-A6000_WEIGHTS = os.environ.get("ATS_REMOTE_PHT_TOK_WEIGHTS", f"{A6000_ROOT}/weights/pht_tok" if A6000_ROOT else "")
+A6000_ROOT = os.environ.get("SUMI_REMOTE_ROOT", "")
+A6000_PY = os.environ.get("SUMI_REMOTE_PYTHON", "python3")
+A6000_EXT = os.environ.get("SUMI_REMOTE_EXTENSION_DIR", f"{A6000_ROOT}/ext/site" if A6000_ROOT else "")
+A6000_WEIGHTS = os.environ.get("SUMI_REMOTE_PHT_TOK_WEIGHTS", f"{A6000_ROOT}/weights/pht_tok" if A6000_ROOT else "")
 
 
 def _h100_env() -> dict[str, str]:
@@ -29,13 +29,13 @@ def _h100_env() -> dict[str, str]:
     env["CUDA_VISIBLE_DEVICES"] = "0"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["OMP_NUM_THREADS"] = "4"
-    env["ATS_EXTENSION_DIR"] = H100_EXT
+    env["SUMI_EXTENSION_DIR"] = H100_EXT
     env["PYTHONPATH"] = f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{H100_EXT}"
     return env
 
 
 def _online_decode_fps(rx_json: dict[str, Any], backend: str, variant: str | None = None) -> float:
-    from adaptivetokstream.backends.registry import BackendConfig, capabilities
+    from sumi.backends.registry import BackendConfig, capabilities
 
     caps = capabilities(BackendConfig(backend, variant=variant))
     events = rx_json.get("events", [])
@@ -61,8 +61,8 @@ def run_h100_to_a6000(backend: str, variant: str) -> dict[str, Any]:
         f"cd {A6000_ROOT}/repo && "
         f"OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_WAIT_POLICY=PASSIVE "
         f"CUDA_VISIBLE_DEVICES=0 PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 "
-        f"ATS_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
-        f"{A6000_PY} -m adaptivetokstream run-receiver "
+        f"SUMI_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
+        f"{A6000_PY} -m sumi run-receiver "
         f"--backend {backend} --variant {variant} --checkpoint {A6000_WEIGHTS} "
         f"--host {A6000_IP} --port 0 --timeout 180 "
         f"--ready-file {remote_dir}/ready.json --output {remote_dir}/receiver"
@@ -94,7 +94,7 @@ def run_h100_to_a6000(backend: str, variant: str) -> dict[str, Any]:
     tx_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
-            H100_PY, "-m", "adaptivetokstream", "run-sender",
+            H100_PY, "-m", "sumi", "run-sender",
             "--asset", str(asset_dir),
             "--host", A6000_IP, "--port", str(port),
             "--timeout", "180", "--mode", "vod", "--policy", "fixed",
@@ -150,8 +150,8 @@ def run_a6000_to_h100(backend: str, variant: str) -> dict[str, Any]:
         f"rm -rf {remote_dir} && mkdir -p {remote_asset} {remote_dir}/sender && cd {A6000_ROOT}/repo && "
         f"OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_WAIT_POLICY=PASSIVE "
         f"CUDA_VISIBLE_DEVICES=0 PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 "
-        f"ATS_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
-        f"{A6000_PY} -m adaptivetokstream encode-video "
+        f"SUMI_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
+        f"{A6000_PY} -m sumi encode-video "
         f"--backend {backend} --variant {variant} --checkpoint {A6000_WEIGHTS} "
         f"--prepared {A6000_ROOT}/repo/artifacts/data/long/soapbox --qp 32 --output {remote_asset}"
     )
@@ -163,7 +163,7 @@ def run_a6000_to_h100(backend: str, variant: str) -> dict[str, Any]:
         ready_file.unlink()
     rx_proc = subprocess.Popen(
         [
-            H100_PY, "-m", "adaptivetokstream", "run-receiver",
+            H100_PY, "-m", "sumi", "run-receiver",
             "--backend", backend, "--variant", variant, "--checkpoint", H100_WEIGHTS,
             "--host", H100_IP, "--port", "0", "--timeout", "180",
             "--ready-file", str(ready_file), "--output", str(rx_dir),
@@ -184,8 +184,8 @@ def run_a6000_to_h100(backend: str, variant: str) -> dict[str, Any]:
     tx_cmd = (
         f"cd {A6000_ROOT}/repo && OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_WAIT_POLICY=PASSIVE "
         f"CUDA_VISIBLE_DEVICES=0 PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 "
-        f"ATS_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
-        f"{A6000_PY} -m adaptivetokstream run-sender "
+        f"SUMI_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
+        f"{A6000_PY} -m sumi run-sender "
         f"--asset {remote_asset} --host {H100_IP} --port {port} "
         f"--timeout 180 --mode vod --policy fixed "
         f"--delay-ms 100 --rtt-ms 0.2 --bandwidth-mbps 500 --output {remote_dir}/sender"

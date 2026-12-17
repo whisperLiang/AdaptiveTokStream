@@ -6,7 +6,7 @@ from collections import defaultdict
 from itertools import pairwise
 from pathlib import Path
 
-from adaptivetokstream.profiling import write_csv
+from sumi.profiling import write_csv
 
 METRICS = {"psnr": 1, "lpips": -1, "dists": -1}
 

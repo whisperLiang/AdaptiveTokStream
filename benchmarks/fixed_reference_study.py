@@ -5,19 +5,19 @@ from pathlib import Path
 
 import torch
 
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.backends.upstream import (
+from benchmarks.experiments import verify_source_metadata
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.backends.upstream import (
     MAIN,
     checkout,
     read_json,
     upstream_import,
     verify_hash,
 )
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.media import read_prepared, read_prepared_metadata, write_json
-from adaptivetokstream.metrics import QualityMetrics, aggregate_quality
-from adaptivetokstream.profiling import write_csv
-from benchmarks.experiments import verify_source_metadata
+from sumi.cli import _seed
+from sumi.media import read_prepared, read_prepared_metadata, write_json
+from sumi.metrics import QualityMetrics, aggregate_quality
+from sumi.profiling import write_csv
 
 
 class Score:

@@ -26,7 +26,6 @@ for p in (str(ROOT), str(ROOT / "src")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from adaptivetokstream.network import BandwidthTrace
 from benchmarks import run_level2_kernel_tcp_suite as suite
 from benchmarks import run_rtc_phase2_verify as p2v
 from benchmarks.build_dynamic_network_suite import (
@@ -46,6 +45,7 @@ from benchmarks.run_rtc_v3_overlap_eval import (
     extract_metrics,
     summarize_blocks,
 )
+from sumi.network import BandwidthTrace
 
 DEFAULT_OUT = ROOT / "artifacts/rtc_eval_v3_blind"
 BLIND_VIDEOS = ("Jockey", "Bosphorus", "HoneyBee")

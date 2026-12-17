@@ -6,11 +6,11 @@ from pathlib import Path
 
 import torch
 
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.backends.upstream import upstream_import
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.media import FrameAssembler, read_prepared, write_json
-from adaptivetokstream.profiling import write_csv
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.backends.upstream import upstream_import
+from sumi.buffer import ProgressiveReceiver
+from sumi.media import FrameAssembler, read_prepared, write_json
+from sumi.profiling import write_csv
 
 
 def native_rows(model, video, caps, repeats):

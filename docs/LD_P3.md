@@ -12,30 +12,30 @@
   - 以冻结原生全通道特征为教师，联合优化 Stage 1（`w_s1=0.25`）、中段随机层（`w_mid=0.15`）、Stage 5 参考层（`w_ref=0.45`）与 Stage 8 全层（`w_full=0.15`）的教师归一化相对 Y/RGB 失真、Y 空间梯度保真（`w_grad_y=0.08`）以及参考/全层特征对齐（`beta_feat_ref=6.0, beta_feat_full=6.0`）。
 - **独立 DREC 定点校准与先验冻结**：训练产物连同独立生成的 `drec_spec_v1.json` 与 `provenance_ld.json` 存放于 `artifacts/weights/pht_tok_ld_v2_joint/`；校准集专属的阶段先验冻结于 `artifacts/dynamic_streaming_eval/calibration/pht_ld_v2_l8/stage-prior.json`。
 
-### 2. 真实 Linux 内核非队头阻塞 UDP 传输层（[udp_transport.py](../src/adaptivetokstream/udp_transport.py)、[udp_runtime.py](../src/adaptivetokstream/udp_runtime.py)）
-- **配置与入口（[config.py](../src/adaptivetokstream/config.py)、[socket_runtime.py](../src/adaptivetokstream/socket_runtime.py)）**：`NetworkConfig` 新增 `transport: Literal["tcp", "udp"] = "tcp"` 与 `udp_fec: bool = False`；`run_sender`、`run_receiver` 与 `socket_demo` 自动按 `transport` 路由至真实 OS `AF_INET, SOCK_DGRAM` 运行时。
+### 2. 真实 Linux 内核非队头阻塞 UDP 传输层（[udp_transport.py](../src/sumi/udp_transport.py)、[udp_runtime.py](../src/sumi/udp_runtime.py)）
+- **配置与入口（[config.py](../src/sumi/config.py)、[socket_runtime.py](../src/sumi/socket_runtime.py)）**：`NetworkConfig` 新增 `transport: Literal["tcp", "udp"] = "tcp"` 与 `udp_fec: bool = False`；`run_sender`、`run_receiver` 与 `socket_demo` 自动按 `transport` 路由至真实 OS `AF_INET, SOCK_DGRAM` 运行时。
 - **核心协议机制**：
   - QUIC RFC 9000 风格发送时单调 `wire_seq`（在 `pop_next()` 分配），消除高优先级抢占引发的伪乱序丢包；
   - 严格 `cum_ack_seq` + 64 位后向 SACK 位图 + 动态抗抖动选择性 NACK / PTO（重传包绕过 CWND 封锁防死锁）+ RFC 9002 单次回复与 `ack_delay` 扣除 RTT 估计；
   - 帧内 Stage-1 优先、跨帧有序的非 HOL 调度堆 `(band, unit_id, priority, seq, order)`，配合 `CATCH_UP_INTRA` 触发时的 `abandon_unit()` 物理清空过期参考链；
-  - 公平条件 XOR-FEC / UEP：仅当 `loss_ewma >= 0.025` 且跨度分片 `>= 3` 时发射无编号（`seq=0`）XOR 校验包（ATS 对 Stage-1 基础层启用 `k=4` UEP，Native/Stage-5 对整帧启用 `k=6` FEC），支持丢 1 包 0-RTT 恢复并抑制 NACK；
+  - 公平条件 XOR-FEC / UEP：仅当 `loss_ewma >= 0.025` 且跨度分片 `>= 3` 时发射无编号（`seq=0`）XOR 校验包（Sumi 对 Stage-1 基础层启用 `k=4` UEP，Native/Stage-5 对整帧启用 `k=6` FEC），支持丢 1 包 0-RTT 恢复并抑制 NACK；
   - 接收端截止期感知的缺口跳过交付，以及 [kernel_tcp_emulator.py](../benchmarks/kernel_tcp_emulator.py) 中新增的 `/proc/net/udp` 套接字检测，确保 UDP 与 TCP 接受完全等价的 Linux `netns` + `tc/netem` 整形与断连注入。
 
 ## 二、复现命令
 
 ```bash
-export ATS_EXTENSION_DIR="$HOME/CP-AdapTok/.build/pht-tok/dual/site"
-export PYTHONPATH="$PWD/src:$PWD/artifacts/env/native:$ATS_EXTENSION_DIR:$PWD"
-export ATS_CP_PHT_TOK="$PWD/third_party/CP-AdapTok-pht-tok"
+export SUMI_EXTENSION_DIR="$HOME/CP-AdapTok/.build/pht-tok/dual/site"
+export PYTHONPATH="$PWD/src:$PWD/artifacts/env/native:$SUMI_EXTENSION_DIR:$PWD"
+export SUMI_CP_PHT_TOK="$PWD/third_party/CP-AdapTok-pht-tok"
 export PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=4
 py="$HOME/CP-AdapTok/.venv-native/bin/python"
 
 # 1. 单元测试与代码检查
 "$py" -m pytest tests/ -m "not model" -q
-"$py" -m ruff check src/adaptivetokstream/config.py \
-  src/adaptivetokstream/udp_transport.py \
-  src/adaptivetokstream/udp_runtime.py \
-  src/adaptivetokstream/socket_runtime.py \
+"$py" -m ruff check src/sumi/config.py \
+  src/sumi/udp_transport.py \
+  src/sumi/udp_runtime.py \
+  src/sumi/socket_runtime.py \
   benchmarks/kernel_tcp_emulator.py \
   benchmarks/train_pht_ld_v2.py \
   benchmarks/eval_pht_ld_v2_rd.py \
@@ -76,7 +76,7 @@ flock /tmp/cp-adaptok-h100.lock "$py" -u -m benchmarks ld-p3 --out "$out" --repe
 - **离线 12 视频 E1 RD（相对 `Native DCVC-LD`）**：`PHT-LD-v2 Stage 5` 将 PSNR BD-Rate 由 `+20.99%` 降至 **`+7.74%`**（12/12 视频全胜，差距缩减 63%），Stage 8 VMAF BD-Rate 由 `+12.37%` 改善至 **`+9.62%`**（10/12 胜），`QP=16` Stage 1 兜底前缀提升 **`+2.14 VMAF / +0.56 dB`**（12/12 胜）；因保留高频纹理带来小幅码率增加（`+3.5%` 至 `+6.4%`），Stage 5 VMAF BD-Rate 为 `+3.90%`（`v1` 为 `+2.16%`）。
 - **180 场真实内核 TCP vs 非 HOL UDP 实机均值（VMAF / DMR，每格 `n = 6`）**：
 
-| 场景 | `tcp_native` | `tcp_p2_v1` | `tcp_p2_v2` | `udp_native` | `udp_stage5_v2` | `udp_ats_v2` |
+| 场景 | `tcp_native` | `tcp_p2_v1` | `tcp_p2_v2` | `udp_native` | `udp_stage5_v2` | `udp_sumi_v2` |
 |---|---:|---:|---:|---:|---:|---:|
 | `cliff150` (150 ms) | **83.77 / 2.56%** | 83.49 / 2.39% | 81.35 / 5.50% | 69.07 / 14.33% | 69.21 / 14.89% | 67.16 / 17.89% |
 | `loss5_150` (5%, 150 ms) | **64.06 / 9.39%** | 62.31 / 10.00% | 60.87 / 14.00% | 54.73 / 26.56% | 53.25 / 28.33% | 53.43 / 27.56% |

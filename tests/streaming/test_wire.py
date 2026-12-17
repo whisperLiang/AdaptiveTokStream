@@ -4,8 +4,8 @@ from fractions import Fraction
 import pytest
 from test_receiver import CAPS, CODEC, FakeDecoder, unit
 
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.protocol import (
+from sumi.buffer import ProgressiveReceiver
+from sumi.protocol import (
     ACK,
     DATA,
     DATA_LIMIT,
@@ -23,7 +23,7 @@ from adaptivetokstream.protocol import (
     write_hello,
     write_unit,
 )
-from adaptivetokstream.transport import FrameReader
+from sumi.transport import FrameReader
 
 
 def test_complete_handshake_descriptor_and_compact_reverse_feedback():

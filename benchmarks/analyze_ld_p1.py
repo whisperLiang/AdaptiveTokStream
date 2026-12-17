@@ -10,12 +10,12 @@ from dataclasses import asdict, fields
 from pathlib import Path
 from statistics import mean, median
 
-from adaptivetokstream.profiling import write_csv
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy, SendState
 from benchmarks.analyze_dynamic_streaming import _holm_adjust
 from benchmarks.analyze_ld_p0 import audit, exact_p, ld_calibration, matched
 from benchmarks.run_ld_p0 import ROOT, config
 from benchmarks.run_ld_p1 import CONDITIONS
+from sumi.profiling import write_csv
+from sumi.scheduler import AdaptiveScheduler, Policy, SendState
 
 PRIMARY = (("p1", "p0"), ("p1", "stage5"), ("p1", "native"))
 ABLATIONS = (("joint_ref", "p0"), ("compact", "p0"), ("p1", "joint_ref"), ("p1", "compact"))

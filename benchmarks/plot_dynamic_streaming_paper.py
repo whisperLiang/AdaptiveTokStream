@@ -1,4 +1,4 @@
-"""Generate all 6 publication-grade multi-panel figures (PDF/PNG/SVG @ 450 DPI) for AdaptiveTokStream."""
+"""Generate all 6 publication-grade multi-panel figures (PDF/PNG/SVG @ 450 DPI) for Sumi."""
 
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ FIG_DIR = EVAL_ROOT / "figures"
 
 # Colorblind-safe Okabe-Ito inspired publication palette
 COLORS = {
-    "ATS_PHT_LD": "#0072B2",
-    "ATS_PHT_HTS": "#009E73",
+    "SUMI_PHT_LD": "#0072B2",
+    "SUMI_PHT_HTS": "#009E73",
     "PHT_LD_Full_Only": "#E69F00",
     "PHT_HTS_Full_Only": "#F0E442",
     "PHT_LD_Atomic_Stage": "#CC79A7",
@@ -36,19 +36,12 @@ COLORS = {
     "Native_DCVC_HTS": "#A63603",
     "H264_MAE_Style": "#56B4E9",
     "H265_LL_Dynamic": "#4D4D4D",
-    "ATS_SF_Adaptive_1500": "#0072B2",
-    "ATS_SF_Adaptive_VOD": "#0072B2",
-    "SF_Full_Only_1500": "#E69F00",
-    "SF_Full_Only_VOD": "#E69F00",
-    "SF_Atomic_1500": "#CC79A7",
-    "SF_Atomic_Stage_VOD": "#CC79A7",
-    "SF_Uniform_1500": "#56B4E9",
     "OrigAdapTok_S128": "#D55E00",
 }
 
 LABELS = {
-    "ATS_PHT_LD": "AdaptiveTokStream-PHT-LD",
-    "ATS_PHT_HTS": "AdaptiveTokStream-PHT-HT-S",
+    "SUMI_PHT_LD": "Sumi-PHT-LD",
+    "SUMI_PHT_HTS": "Sumi-PHT-HT-S",
     "PHT_LD_Full_Only": "PHT-LD Full-Only",
     "PHT_HTS_Full_Only": "PHT-HT-S Full-Only",
     "PHT_LD_Atomic_Stage": "PHT-LD Atomic-Stage",
@@ -174,7 +167,7 @@ def plot_fig1() -> None:
     ax_a.set_ylim(38.0, 99.0)
     ax_a.legend(loc="lower right", ncol=1, frameon=True, framealpha=0.92, bbox_to_anchor=(0.99, 0.28))
 
-    # (b) Single-encode Progressive Prefix RD (PHT-LD L=8 across QPs + SF-AdapTok)
+    # (b) Single-encode Progressive Prefix RD (PHT-LD L=8 across QPs)
     for qp, col, mk in [(16, "#56B4E9", "o"), (32, "#0072B2", "s"), (48, "#009E73", "^"), (63, "#CC79A7", "D")]:
         sub = [r for r in rd_rows if r["tag"] == "pht_ld_l8" and int(r["qp"]) == qp]
         if not sub:
@@ -187,14 +180,6 @@ def plot_fig1() -> None:
         ax_b.annotate(f"S5*", (xs[4], ys[4]), textcoords="offset points", xytext=(-4, 5), fontsize=6.5, color=col, fontweight="bold")
         ax_b.annotate(f"S8", (xs[-1], ys[-1]), textcoords="offset points", xytext=(3, -2), fontsize=6.5, color=col)
 
-    for tag, lbl, col, ls in [("sf_adaptive", "SF-AdapTok Adaptive (7 prefixes)", "#D55E00", "--"), ("sf_uniform", "SF-AdapTok Uniform (7 prefixes)", "#7F7F7F", ":")]:
-        sub = [r for r in rd_rows if r["tag"] == tag]
-        if sub:
-            stgs = sorted({int(r["stage"]) for r in sub})
-            xs = [np.mean([float(r["mbps"]) for r in sub if int(r["stage"]) == s]) for s in stgs]
-            ys = [np.mean([float(r["vmaf"]) for r in sub if int(r["stage"]) == s]) for s in stgs]
-            ax_b.plot(xs, ys, marker="*", linestyle=ls, color=col, lw=1.5, ms=6.0, label=lbl)
-
     ax_b.set_title("(b) Single-Encode Progressive Prefix Trajectories (S5* = Ref)")
     ax_b.set_xlabel("Delivered Prefix Bitrate (Mbps)")
     ax_b.set_ylabel("Netflix VMAF (0–100)")
@@ -203,8 +188,8 @@ def plot_fig1() -> None:
     # (c) 1080p Throughput (H100 + Cross-Host A6000 Online TCP Decode)
     tp = e1_sum.get("throughput_and_incremental", {})
     ch = phase0.get("cross_host_tcp", {})
-    cats = ["PHT-LD\n(L=8)", "PHT-LD\n(L=16)", "PHT-HT-S\n(L=8)", "Native\nLD", "Native\nHT-S", "SF-\nAdapTok"]
-    keys = ["pht_ld_l8", "pht_ld_l16", "pht_hts_l8", "native_ld", "native_hts", "sf_adaptok"]
+    cats = ["PHT-LD\n(L=8)", "PHT-LD\n(L=16)", "PHT-HT-S\n(L=8)", "Native\nLD", "Native\nHT-S"]
+    keys = ["pht_ld_l8", "pht_ld_l16", "pht_hts_l8", "native_ld", "native_hts"]
     enc_fps = [tp.get(k, {}).get("encode_fps", 0.0) for k in keys]
     dec_fps = [tp.get(k, {}).get("decode_fps", 0.0) for k in keys]
     ser_fps = [tp.get(k, {}).get("serial_fps", 0.0) for k in keys]
@@ -279,10 +264,10 @@ def plot_fig2() -> None:
 
     # (a) Quality-Latency Pareto across 100..800ms
     pareto_methods = [
-        ("ATS_PHT_LD", "o", "-"),
+        ("SUMI_PHT_LD", "o", "-"),
         ("PHT_LD_Full_Only", "s", "--"),
         ("Native_DCVC_LD", "^", "--"),
-        ("ATS_PHT_HTS", "D", "-"),
+        ("SUMI_PHT_HTS", "D", "-"),
         ("Native_DCVC_HTS", "v", ":"),
         ("H264_MAE_Style", "<", "-."),
         ("H265_LL_Dynamic", ">", "-."),
@@ -299,10 +284,10 @@ def plot_fig2() -> None:
             ys.append(float(np.mean([float(r["mean_vmaf"]) for r in sd])))
         ax_a.plot(xs, ys, marker=mk, linestyle=ls, color=COLORS.get(m, "#333333"), lw=1.8, ms=5.5, label=LABELS.get(m, m))
         # Annotate target budget anchors cleanly without stacking
-        if m == "ATS_PHT_LD" and 400 in delays:
+        if m == "SUMI_PHT_LD" and 400 in delays:
             idx_t = delays.index(400)
             ax_a.annotate("400 ms", (xs[idx_t], ys[idx_t]), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=6.8, fontweight="bold", color=COLORS[m])
-        elif m == "ATS_PHT_HTS" and 500 in delays:
+        elif m == "SUMI_PHT_HTS" and 500 in delays:
             idx_t = delays.index(500)
             ax_a.annotate("500 ms", (xs[idx_t], ys[idx_t]), textcoords="offset points", xytext=(8, -11), ha="left", fontsize=6.8, fontweight="bold", color=COLORS[m])
 
@@ -314,13 +299,13 @@ def plot_fig2() -> None:
     ax_a.legend(loc="lower right", frameon=True, framealpha=0.92, ncol=1)
 
     # (b) Session CDF of Displayed VMAF & Worst-10% Frame VMAF (400ms main)
-    for m, ls in [("ATS_PHT_LD", "-"), ("PHT_LD_Full_Only", "--"), ("Native_DCVC_LD", "-."), ("H264_MAE_Style", ":"), ("H265_LL_Dynamic", ":")]:
+    for m, ls in [("SUMI_PHT_LD", "-"), ("PHT_LD_Full_Only", "--"), ("Native_DCVC_LD", "-."), ("H264_MAE_Style", ":"), ("H265_LL_Dynamic", ":")]:
         vals = sorted(float(r["mean_vmaf"]) for r in e2_main if r["method"] == m and r.get("mean_vmaf") is not None)
         if vals:
             cdf = np.linspace(0.0, 1.0, len(vals), endpoint=True)
             ax_b.plot(vals, cdf, linestyle=ls, color=COLORS.get(m, "#333333"), lw=1.8, label=f"{LABELS.get(m, m)} (Mean)")
         w10 = sorted(float(r["worst10_vmaf"]) for r in e2_main if r["method"] == m and r.get("worst10_vmaf") is not None)
-        if w10 and m in ("ATS_PHT_LD", "Native_DCVC_LD"):
+        if w10 and m in ("SUMI_PHT_LD", "Native_DCVC_LD"):
             cdfw = np.linspace(0.0, 1.0, len(w10), endpoint=True)
             ax_b.plot(w10, cdfw, linestyle=ls, color=COLORS.get(m, "#333333"), lw=1.2, alpha=0.55, label=f"{LABELS.get(m, m)} (Worst-10%)")
 
@@ -344,7 +329,7 @@ def plot_fig2() -> None:
         "N8_shared_uplink": "N8\nShared\nUL",
     }
     short_s = [scen_labels.get(s, s.split("_")[0]) for s in scens]
-    bars_m = ["ATS_PHT_LD", "PHT_LD_Full_Only", "Native_DCVC_LD", "H264_MAE_Style", "H265_LL_Dynamic"]
+    bars_m = ["SUMI_PHT_LD", "PHT_LD_Full_Only", "Native_DCVC_LD", "H264_MAE_Style", "H265_LL_Dynamic"]
     xs_s = np.arange(len(scens))
     bw = 0.15
     for idx_m, m in enumerate(bars_m):
@@ -362,11 +347,11 @@ def plot_fig2() -> None:
     boot_a = an.get("e2_main_400ms", {}).get("panel_a_content_12x8_bootstrap", {}).get("comparisons", {})
     boot_b = an.get("e2_main_400ms", {}).get("panel_b_network_4x16_bootstrap", {}).get("comparisons", {})
     comp_pairs = [
-        ("ATS_PHT_LD_vs_PHT_LD_Full_Only", "vs. PHT-LD Full-Only"),
-        ("ATS_PHT_LD_vs_PHT_LD_Atomic_Stage", "vs. PHT-LD Atomic-Stage"),
-        ("ATS_PHT_LD_vs_Native_DCVC_LD", "vs. Native DCVC-UF-LD"),
-        ("ATS_PHT_LD_vs_H265_LL_Dynamic", "vs. H.265-LL Dynamic"),
-        ("ATS_PHT_LD_vs_H264_MAE_Style", "vs. H.264 (MAE-Style)"),
+        ("SUMI_PHT_LD_vs_PHT_LD_Full_Only", "vs. PHT-LD Full-Only"),
+        ("SUMI_PHT_LD_vs_PHT_LD_Atomic_Stage", "vs. PHT-LD Atomic-Stage"),
+        ("SUMI_PHT_LD_vs_Native_DCVC_LD", "vs. Native DCVC-UF-LD"),
+        ("SUMI_PHT_LD_vs_H265_LL_Dynamic", "vs. H.265-LL Dynamic"),
+        ("SUMI_PHT_LD_vs_H264_MAE_Style", "vs. H.264 (MAE-Style)"),
     ]
     y_pos = np.arange(len(comp_pairs))
     ax_d.axvline(0.0, color="#222222", linestyle="--", lw=1.1)
@@ -383,8 +368,8 @@ def plot_fig2() -> None:
     ax_d.set_yticks(y_pos)
     ax_d.set_yticklabels([lbl for _, lbl in comp_pairs])
     ax_d.invert_yaxis()
-    ax_d.set_title("(d) Paired ΔVMAF (ATS-PHT-LD − Baseline) 95% Crossed Bootstrap CI")
-    ax_d.set_xlabel("Paired Displayed VMAF Gain (+ favors AdaptiveTokStream)")
+    ax_d.set_title("(d) Paired ΔVMAF (Sumi-PHT-LD − Baseline) 95% Crossed Bootstrap CI")
+    ax_d.set_xlabel("Paired Displayed VMAF Gain (+ favors Sumi)")
     ax_d.legend(loc="upper right", frameon=True, framealpha=0.92)
     xmin, xmax = ax_d.get_xlim()
     ax_d.set_xlim(min(-14.0, xmin), max(64.0, xmax + 8.5))
@@ -443,7 +428,7 @@ def plot_fig3() -> None:
             ax_a.step(tx, ty, where="post", color="#111111", lw=2.0, linestyle="-", label="Link Capacity (4.0 → 0.45 Mbps)")
             ax_a.fill_between(tx, 0, ty, step="post", color="#CCCCCC", alpha=0.25)
 
-    for m, ls in [("ATS_PHT_LD", "-"), ("PHT_LD_Full_Only", "--"), ("Native_DCVC_LD", "-."), ("H264_MAE_Style", ":")]:
+    for m, ls in [("SUMI_PHT_LD", "-"), ("PHT_LD_Full_Only", "--"), ("Native_DCVC_LD", "-."), ("H264_MAE_Style", ":")]:
         if m not in cliff_rows:
             continue
         ts, sm, _ = _binned_send_rate_and_queue(cliff_rows[m])
@@ -458,7 +443,7 @@ def plot_fig3() -> None:
     ax_a.legend(loc="upper right", fontsize=6.8, frameon=True, framealpha=0.92)
 
     # (b) Frame-by-Frame Displayed VMAF & Delivered Prefix Stage during Cliff
-    for m, ls in [("ATS_PHT_LD", "-"), ("PHT_LD_Full_Only", "--"), ("Native_DCVC_LD", "-."), ("H265_LL_Dynamic", ":")]:
+    for m, ls in [("SUMI_PHT_LD", "-"), ("PHT_LD_Full_Only", "--"), ("Native_DCVC_LD", "-."), ("H265_LL_Dynamic", ":")]:
         if m not in cliff_rows:
             continue
         vm = cliff_rows[m].get("vmaf_per_frame", [])
@@ -476,7 +461,7 @@ def plot_fig3() -> None:
 
     # (c) Group C Normalized Capacity Regime (rho = C / R_ref) -> VMAF
     rhos = sorted({float(r["rho"]) for r in gc_rows if r.get("rho") is not None})
-    for m, mk, ls in [("ATS_PHT_LD", "o", "-"), ("PHT_LD_Full_Only", "s", "--"), ("Native_DCVC_LD", "^", "-."), ("H264_MAE_Style", "<", ":"), ("H265_LL_Dynamic", ">", ":")]:
+    for m, mk, ls in [("SUMI_PHT_LD", "o", "-"), ("PHT_LD_Full_Only", "s", "--"), ("Native_DCVC_LD", "^", "-."), ("H264_MAE_Style", "<", ":"), ("H265_LL_Dynamic", ">", ":")]:
         ys = [np.mean([float(r["mean_vmaf"]) for r in gc_rows if r["method"] == m and abs(float(r["rho"]) - rv) < 1e-6 and r.get("mean_vmaf") is not None]) for rv in rhos]
         if any(np.isfinite(ys)):
             ax_c.plot(rhos, ys, marker=mk, linestyle=ls, color=COLORS[m], lw=1.7, ms=5.0, label=LABELS[m])
@@ -489,18 +474,18 @@ def plot_fig3() -> None:
     ax_c.set_ylabel("Actual Displayed VMAF")
     ax_c.legend(loc="lower right", fontsize=6.9, frameon=True, framealpha=0.92)
 
-    # (d) Useful Byte Ratio & Progressive Stage Utilization across rho (ATS_PHT_LD)
-    eta_ats = [np.mean([float(r["eta_useful"]) for r in gc_rows if r["method"] == "ATS_PHT_LD" and abs(float(r["rho"]) - rv) < 1e-6]) for rv in rhos]
+    # (d) Useful Byte Ratio & Progressive Stage Utilization across rho (SUMI_PHT_LD)
+    eta_sumi = [np.mean([float(r["eta_useful"]) for r in gc_rows if r["method"] == "SUMI_PHT_LD" and abs(float(r["rho"]) - rv) < 1e-6]) for rv in rhos]
     eta_full = [np.mean([float(r["eta_useful"]) for r in gc_rows if r["method"] == "PHT_LD_Full_Only" and abs(float(r["rho"]) - rv) < 1e-6]) for rv in rhos]
     eta_nat = [np.mean([float(r["eta_useful"]) for r in gc_rows if r["method"] == "Native_DCVC_LD" and abs(float(r["rho"]) - rv) < 1e-6]) for rv in rhos]
-    ax_d.plot(rhos, [100 * e for e in eta_ats], "o-", color=COLORS["ATS_PHT_LD"], lw=1.8, label="ATS-PHT-LD η_useful (%)")
+    ax_d.plot(rhos, [100 * e for e in eta_sumi], "o-", color=COLORS["SUMI_PHT_LD"], lw=1.8, label="Sumi-PHT-LD η_useful (%)")
     ax_d.plot(rhos, [100 * e for e in eta_full], "s--", color=COLORS["PHT_LD_Full_Only"], lw=1.6, label="PHT-LD Full-Only η_useful (%)")
     ax_d.plot(rhos, [100 * e for e in eta_nat], "^-.", color=COLORS["Native_DCVC_LD"], lw=1.6, label="Native DCVC-LD η_useful (%)")
 
-    # Stacked bar background for prefix stage mix in ATS_PHT_LD
+    # Stacked bar background for prefix stage mix in SUMI_PHT_LD
     s14, s56, s78 = [], [], []
     for rv in rhos:
-        sub = [r for r in gc_rows if r["method"] == "ATS_PHT_LD" and abs(float(r["rho"]) - rv) < 1e-6]
+        sub = [r for r in gc_rows if r["method"] == "SUMI_PHT_LD" and abs(float(r["rho"]) - rv) < 1e-6]
         c_low = c_mid = c_hi = 0
         for r in sub:
             sh = _parse_dict_field(r.get("stage_hist"))
@@ -531,7 +516,7 @@ def plot_fig3() -> None:
     ax_d2.yaxis.set_label_position("right")
     ax_d2.yaxis.tick_right()
     ax_d2.set_ylim(0, 115)
-    ax_d.plot(xi, [100 * e for e in eta_ats], "o-", color=COLORS["ATS_PHT_LD"], lw=1.9, label="ATS-PHT-LD η_useful (%)")
+    ax_d.plot(xi, [100 * e for e in eta_sumi], "o-", color=COLORS["SUMI_PHT_LD"], lw=1.9, label="Sumi-PHT-LD η_useful (%)")
     ax_d.plot(xi, [100 * e for e in eta_full], "s--", color=COLORS["PHT_LD_Full_Only"], lw=1.7, label="PHT-LD Full-Only η_useful (%)")
     ax_d.plot(xi, [100 * e for e in eta_nat], "^-.", color=COLORS["Native_DCVC_LD"], lw=1.7, label="Native DCVC-LD η_useful (%)")
     ax_d.set_zorder(ax_d2.get_zorder() + 1)
@@ -569,7 +554,7 @@ def plot_fig4() -> None:
     # Top wide panel: Frame-by-frame playback status bars on ReadySteadyGo step_profile_diagnostic
     ax_t = fig.add_subplot(gs[0, :])
     methods_top = [
-        ("ATS_PHT_LD", "ATS-PHT-LD"),
+        ("SUMI_PHT_LD", "Sumi-PHT-LD"),
         ("PHT_LD_Full_Only", "PHT-LD Full-Only"),
         ("Native_DCVC_LD", "Native DCVC-LD"),
         ("H264_MAE_Style", "H.264 MAE-Style"),
@@ -626,7 +611,7 @@ def plot_fig4() -> None:
     ]
     col_methods = [
         ("ground_truth", "Ground Truth (1080p)", None),
-        ("ATS_PHT_LD", "AdaptiveTokStream-PHT-LD", "ATS_PHT_LD"),
+        ("SUMI_PHT_LD", "Sumi-PHT-LD", "SUMI_PHT_LD"),
         ("Native_DCVC_LD", "Native DCVC-UF-LD", "Native_DCVC_LD"),
         ("H265_LL_Dynamic", "H.265-LL Dynamic", "H265_LL_Dynamic"),
     ]
@@ -678,7 +663,7 @@ def plot_fig5() -> None:
     ax_a, ax_b, ax_c, ax_d = axs[0, 0], axs[0, 1], axs[1, 0], axs[1, 1]
 
     # (a) Kernel TCP Group A vs Group B (competing iperf3) Displayed VMAF & P99 Latency
-    ms = ["ATS_PHT_LD", "PHT_LD_Full_Only", "Native_DCVC_LD", "H264_MAE_Style", "H265_LL_Dynamic"]
+    ms = ["SUMI_PHT_LD", "PHT_LD_Full_Only", "Native_DCVC_LD", "H264_MAE_Style", "H265_LL_Dynamic"]
     x = np.arange(len(ms))
     w = 0.34
     va = [np.mean([float(r["mean_vmaf"]) for r in ga if r["method"] == m]) if ga else 0 for m in ms]
@@ -690,7 +675,7 @@ def plot_fig5() -> None:
         if h > 0:
             ax_a.text(b.get_x() + b.get_width() / 2, h + 1.0, f"{h:.1f}", ha="center", va="bottom", fontsize=6.7)
     ax_a.set_xticks(x)
-    ax_a.set_xticklabels([LABELS[m].replace("AdaptiveTokStream-", "ATS-") for m in ms], rotation=15, ha="right", fontsize=7.2)
+    ax_a.set_xticklabels([LABELS[m] for m in ms], rotation=15, ha="right", fontsize=7.2)
     ax_a.set_ylabel("Actual Displayed VMAF")
     ax_a.set_ylim(0, 95)
     ax_a.set_title("(a) Level 2 Linux Kernel TCP: Standalone vs. Competing iperf3 Flow")
@@ -713,7 +698,7 @@ def plot_fig5() -> None:
     for xi_v, top_v, ev in zip(x, b3 + np.array(hdr_mb), eta_tot, strict=True):
         ax_b.text(xi_v, top_v + 0.08, f"η={ev:.1f}%", ha="center", va="bottom", fontsize=7.0, fontweight="bold")
     ax_b.set_xticks(x)
-    ax_b.set_xticklabels([LABELS[m].replace("AdaptiveTokStream-", "ATS-") for m in ms], rotation=15, ha="right", fontsize=7.2)
+    ax_b.set_xticklabels([LABELS[m] for m in ms], rotation=15, ha="right", fontsize=7.2)
     ax_b.set_ylabel("Transmitted IP-Layer Volume (MB / Session)")
     ax_b.set_ylim(0, max(list(b3 + np.array(hdr_mb)) + [1.0]) * 1.24)
     ax_b.set_title("(b) Multi-Layer Byte Ledger & IP Useful Utilization (Group B)")
@@ -722,7 +707,7 @@ def plot_fig5() -> None:
     # (c) Weak-Network Stress under Real Kernel TCP (Loss 0-10% & Outage 100-2000ms)
     loss_cases = [("loss_0.0pct", "0%"), ("loss_0.5pct", "0.5%"), ("loss_1.0pct", "1%"), ("loss_3.0pct", "3%"), ("loss_5.0pct", "5%"), ("loss_10.0pct", "10%"), ("ge_burst_1p5_25", "GE\nBurst")]
     xl = np.arange(len(loss_cases))
-    for m, mk, ls in [("ATS_PHT_LD", "o", "-"), ("PHT_LD_Full_Only", "s", "--"), ("Native_DCVC_LD", "^", "-."), ("H264_MAE_Style", "<", ":")]:
+    for m, mk, ls in [("SUMI_PHT_LD", "o", "-"), ("PHT_LD_Full_Only", "s", "--"), ("Native_DCVC_LD", "^", "-."), ("H264_MAE_Style", "<", ":")]:
         yv = [np.mean([float(r["mean_vmaf"]) for r in st if r.get("stress_case") == ck and r["method"] == m]) if any(r.get("stress_case") == ck and r["method"] == m for r in st) else np.nan for ck, _ in loss_cases]
         ax_c.plot(xl, yv, marker=mk, linestyle=ls, color=COLORS[m], lw=1.7, ms=5.0, label=LABELS[m])
     ax_c.set_xticks(xl)
@@ -774,7 +759,6 @@ def plot_fig6() -> None:
     ab_rows = _read_csv(L1_DIR / "e5_ablation.csv")
     pk_rows = _read_csv(L1_DIR / "e5_prefixes.csv")
     bs_rows = _read_csv(L1_DIR / "e5_bias.csv")
-    sf_rows = _read_csv(L1_DIR / "ext_sf_streaming.csv")
     nl_hts = _read_csv(L1_DIR / "ext_near_live_hts.csv")
     ad_rows = _read_csv(L1_DIR / "ext_adaptok_streaming.csv")
 
@@ -792,7 +776,7 @@ def plot_fig6() -> None:
         ("A4_PHT_FixedQP_Prog", "A4\nFixQP Prog", "#56B4E9"),
         ("A5_PHT_NoDeadline_Prog", "A5\nProg NoDL", "#66C2A5"),
         ("A6_Paired_LockedQP", "A6-Lock\n(Same QP)", "#3B8EC2"),
-        ("A6_ATS_Full", "A6\nATS Full", "#0072B2"),
+        ("A6_SUMI_Full", "A6\nSumi Full", "#0072B2"),
     ]
     xa = np.arange(len(ab_order))
     v_means = [np.mean([float(r["mean_vmaf"]) for r in ab_rows if r["method"] == m]) if any(r["method"] == m for r in ab_rows) else 0.0 for m, _, _ in ab_order]
@@ -852,11 +836,11 @@ def plot_fig6() -> None:
     eps_vals = [-0.30, -0.20, -0.10, 0.0, 0.10, 0.20, 0.30]
     xp = [int(round(e * 100)) for e in eps_vals]
     all_ys: list[float] = []
-    for fam, mk, ls in [("ATS_PHT_LD", "o", "-"), ("PHT_LD_Full_Only", "s", "--"), ("Native_DCVC_LD", "^", "-.")]:
+    for fam, mk, ls in [("SUMI_PHT_LD", "o", "-"), ("PHT_LD_Full_Only", "s", "--"), ("Native_DCVC_LD", "^", "-.")]:
         ys = [np.mean([float(r["mean_vmaf"]) for r in bs_rows if r.get("family") == fam and str(r.get("eps")) != "oracle" and abs(float(r["eps"]) - ev) < 1e-6]) for ev in eps_vals]
         all_ys.extend(ys)
         ax_c.plot(xp, ys, marker=mk, linestyle=ls, color=COLORS[fam], lw=1.8, ms=5.2, label=LABELS[fam])
-    orc = [float(r["mean_vmaf"]) for r in bs_rows if r.get("family") == "ATS_PHT_LD_Oracle"]
+    orc = [float(r["mean_vmaf"]) for r in bs_rows if r.get("family") == "SUMI_PHT_LD_Oracle"]
     if orc:
         orc_mean = float(np.mean(orc))
         all_ys.append(orc_mean)
@@ -872,17 +856,11 @@ def plot_fig6() -> None:
     ax_c.set_ylabel("Actual Displayed VMAF (400 ms)")
     ax_c.legend(loc="lower right", fontsize=6.7, frameon=True, framealpha=0.92)
 
-    # (d) Extended 1.5s Near-Live & Buffered VOD Generalization (SF-AdapTok, AdapTok, PHT-HT-S)
-    ext_all = sf_rows + nl_hts + ad_rows
+    # (d) Extended 1.5s Near-Live Generalization (AdapTok, PHT-HT-S)
+    ext_all = nl_hts + ad_rows
     ext_specs = [
-        ("ATS_SF_Adaptive_VOD", "ATS SF-Adap\n(VOD 2s)", "#0072B2"),
-        ("SF_Full_Only_VOD", "SF Full-Only\n(VOD 2s)", "#E69F00"),
-        ("SF_Atomic_Stage_VOD", "SF Atomic\n(VOD 2s)", "#CC79A7"),
-        ("ATS_SF_Adaptive_1500", "ATS SF-Adap\n(1.5s Live)", "#0072B2"),
-        ("SF_Full_Only_1500", "SF Full-Only\n(1.5s Live)", "#E69F00"),
-        ("SF_Uniform_1500", "SF Uniform\n(1.5s Live)", "#56B4E9"),
         ("OrigAdapTok_S128", "Orig AdapTok\n(1.5s Live)", "#D55E00"),
-        ("ATS_PHT_HTS", "ATS PHT-HT-S\n(1.5s Live)", "#009E73"),
+        ("SUMI_PHT_HTS", "Sumi PHT-HT-S\n(1.5s Live)", "#009E73"),
     ]
     xe = np.arange(len(ext_specs))
     ev_m = [np.mean([float(r["mean_vmaf"]) for r in ext_all if r["method"] == m]) if any(r["method"] == m for r in ext_all) else 0.0 for m, _, _ in ext_specs]
@@ -891,17 +869,11 @@ def plot_fig6() -> None:
     for b, vm, qm in zip(be, ev_m, eq_m, strict=True):
         if vm > 0:
             ax_d.text(b.get_x() + b.get_width() / 2, vm + 0.8, f"{vm:.1f}\n({qm:.2f})", ha="center", va="bottom", fontsize=6.1)
-    ax_d.axvline(2.5, color="#444444", linestyle="--", lw=1.0)
-    sf_500 = [r for r in sf_rows if "500ms_check" in str(r.get("method"))]
-    if sf_500:
-        r5 = sf_500[0]
-        ax_d.text(0.55, 0.84, f"SF 500ms Compute Boundary Check:\nDMR={100*float(r5['deadline_miss_rate']):.1f}%, VMAF={float(r5.get('mean_vmaf') or 0):.1f} (excluded <1.5s)",
-                  transform=ax_d.transAxes, fontsize=6.4, bbox=dict(boxstyle="round,pad=0.25", fc="#FFF5EE", ec="#D55E00"))
     ax_d.set_xticks(xe)
     ax_d.set_xticklabels([lbl for _, lbl, _ in ext_specs], fontsize=6.4)
     ax_d.set_ylim(0, max(ev_m + [75]) * 1.24)
     ax_d.set_ylabel("Displayed VMAF (annot: QoE_aux)")
-    ax_d.set_title("(d) Token-Based Generalization: 1.5s Near-Live & Buffered VOD")
+    ax_d.set_title("(d) Extended Generalization: 1.5s Near-Live")
 
     fig.suptitle("Figure 6: Component Ablations, Prefix Granularity, Prediction-Error Robustness, and VOD Generalization (E5)", fontweight="bold", y=1.01)
     fig.tight_layout()

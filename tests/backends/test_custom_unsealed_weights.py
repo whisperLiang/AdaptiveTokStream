@@ -1,8 +1,7 @@
-"""Tests for loading custom unsealed SF-AdapTok and PHT-Tok checkpoints safely."""
+"""Tests for loading custom unsealed PHT-Tok checkpoints safely."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -10,34 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from adaptivetokstream.backends import pht_tok as pht_mod
-from adaptivetokstream.backends import sf_adaptok as sf_mod
-from adaptivetokstream.backends.contracts import CodecCapabilities
-from adaptivetokstream.backends.upstream import SF_ADAPTOK_SHA256
-
-
-def test_sf_expected_digest_defaults_to_sealed_and_reads_custom_manifest(tmp_path: Path) -> None:
-    ckpt = tmp_path / "sf-adaptok.pt"
-    ckpt.write_bytes(b"weights")
-    assert sf_mod._expected_sf_digest(ckpt) == SF_ADAPTOK_SHA256
-
-    digest = hashlib.sha256(b"weights").hexdigest()
-    (tmp_path / "custom_unsealed.json").write_text(json.dumps({
-        "schema_version": 1,
-        "method": "SF-AdapTok",
-        "sealed": False,
-        "sha256": digest,
-    }))
-    assert sf_mod._expected_sf_digest(ckpt) == digest
-
-    (tmp_path / "custom_unsealed.json").write_text(json.dumps({
-        "schema_version": 1,
-        "method": "SF-AdapTok",
-        "sealed": True,
-        "sha256": digest,
-    }))
-    with pytest.raises(ValueError, match="custom_unsealed"):
-        sf_mod._expected_sf_digest(ckpt)
+from sumi.backends import pht_tok as pht_mod
+from sumi.backends.contracts import CodecCapabilities
 
 
 def test_pht_tok_loads_custom_unsealed_manifest_and_restores_global_loader(
@@ -94,7 +67,7 @@ def test_pht_tok_loads_custom_unsealed_manifest_and_restores_global_loader(
             self.drec_spec = None
 
     api_pkg = SimpleNamespace(PHTTok=FakeEndpoint)
-    from adaptivetokstream.backends import predictive as pred_mod
+    from sumi.backends import predictive as pred_mod
     monkeypatch.setattr(pred_mod.PredictiveRuntime, "__init__", lambda self, _f, _d: (
         setattr(self, "torch", SimpleNamespace()),
         setattr(self, "device", "cuda"),

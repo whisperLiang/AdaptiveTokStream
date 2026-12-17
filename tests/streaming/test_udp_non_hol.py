@@ -8,15 +8,15 @@ from pathlib import Path
 
 import pytest
 
-from adaptivetokstream.backends.registry import BackendConfig
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.protocol import Hello, read_hello
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
-from adaptivetokstream.streaming import StreamSender
-from adaptivetokstream.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
-from adaptivetokstream.udp_transport import (
+from sumi.backends.registry import BackendConfig
+from sumi.buffer import ProgressiveReceiver
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.estimator import StagePriorEstimator
+from sumi.protocol import Hello, read_hello
+from sumi.scheduler import AdaptiveScheduler, Policy
+from sumi.streaming import StreamSender
+from sumi.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
+from sumi.udp_transport import (
     MAX_CHUNK_BYTES,
     PKT_DATA,
     PKT_FEC,

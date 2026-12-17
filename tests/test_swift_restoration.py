@@ -7,7 +7,7 @@ import pytest
 
 from benchmarks.baselines.abr import SegmentManifest, SegmentRep, simulate_vod_abr
 from benchmarks.baselines.swift_cabac import BinaryCABACCoder
-from adaptivetokstream.network import BandwidthTrace
+from sumi.network import BandwidthTrace
 
 
 def test_binary_cabac_python_c_parity_and_entropy_bound():

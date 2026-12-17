@@ -15,28 +15,23 @@ from types import ModuleType
 ROOT = Path(__file__).resolve().parents[3]
 MAIN = "a1c1997c2117321d26ffbedcbe2d433d560904df"
 PHT_TOK = "f9cc80823b3c0c9da8a69a07257e797f4158d618"
-SF_ADAPTOK = "843faf8b7378488fda62232b4b377d6bf59bf357"
-SF_ADAPTOK_SHA256 = "d9db44d363ded159958c3fa6bf871a790585aa0d509a7c1a1853daea55aab856"
-SF_ADAPTOK_LEGACY_V52_SHA256 = "2cebc2f5afbb6a54eb995589a87cc08824ffe760ccf2b7612acb3ce08e0978ce"
-SF_CONFIG_SHA256 = "4eb738b8a9abbd61565826b8b997ea1ea4d5d46f377e98016d0ceb1811469ac9"
 ADAPTOK = "a72076cf6474f930a181aa78971de70d65289b49"
 DCVC = "cbdae87a5445114cdc7f48816da63ea80bdeac40"
 SWIFT = "622d125e0af04a45622312361a91ee79849d47c6"
 ADAPTOK_REVISION = "c514b22615a140c06f4c9792e93cbef9e5c79f32"
-_CHECKOUT_NAMES = {"pht_tok": "pht-tok", "sf_adaptok": "sf"}
-_ROOT_PINS = {"pht_tok": PHT_TOK, "sf_adaptok": SF_ADAPTOK}
-_SUBMODULE_PINS: dict[str, tuple[str, str] | None] = {
+_CHECKOUT_NAMES = {"pht_tok": "pht-tok"}
+_ROOT_PINS = {"pht_tok": PHT_TOK}
+_SUBMODULE_PINS: dict[str, tuple[str, str]] = {
     "adaptok": ("AdapTok", ADAPTOK),
     "pht_tok": ("DCVC", DCVC),
     "native": ("DCVC", DCVC),
-    "sf_adaptok": None,
 }
 _active: tuple[Path, str] | None = None
 
 
 def checkout(family: str) -> Path:
     name = _CHECKOUT_NAMES.get(family, "main")
-    env = f"ATS_CP_{name.replace('-', '_').upper()}"
+    env = f"SUMI_CP_{name.replace('-', '_').upper()}"
     return Path(os.environ.get(env, ROOT / f"third_party/CP-AdapTok-{name}")).resolve()
 
 
@@ -73,7 +68,7 @@ def activate(family: str) -> Path:
 
 def _check_loaded_namespaces(root: Path) -> None:
     for name in ("common.paths", "pht_tok.codec", "pht_tok.config", "pht_tok.native.adapter",
-                 "models.adaptok", "sf_adaptok", "sf_adaptok.model"):
+                 "models.adaptok"):
         if name in sys.modules:
             _check_origin(sys.modules[name], root)
 
@@ -96,9 +91,9 @@ def native_extensions(family: str) -> dict[str, str]:
     names = ["inference_extensions_cuda", "MLCodec_extensions_cpp"]
     if family == "pht_tok":
         names.append("pht_entropy_native")
-    expected = os.environ.get("ATS_EXTENSION_DIR")
+    expected = os.environ.get("SUMI_EXTENSION_DIR")
     if not expected:
-        raise ValueError("set ATS_EXTENSION_DIR to the isolated native extension directory")
+        raise ValueError("set SUMI_EXTENSION_DIR to the isolated native extension directory")
     directory = Path(expected).resolve()
     origins = {}
     for name in names:

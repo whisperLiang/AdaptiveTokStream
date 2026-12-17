@@ -8,15 +8,15 @@ from fractions import Fraction
 import av
 import pytest
 
-from adaptivetokstream.asset import encode_video
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.protocol import Hello, read_hello
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
-from adaptivetokstream.simulator import simulate
-from adaptivetokstream.socket_runtime import Channel, ReceiverRuntime, SenderRuntime, _wait_hello
-from adaptivetokstream.streaming import StreamSender
+from sumi.asset import encode_video
+from sumi.buffer import ProgressiveReceiver
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.estimator import StagePriorEstimator
+from sumi.protocol import Hello, read_hello
+from sumi.scheduler import AdaptiveScheduler, Policy
+from sumi.simulator import simulate
+from sumi.socket_runtime import Channel, ReceiverRuntime, SenderRuntime, _wait_hello
+from sumi.streaming import StreamSender
 
 
 class ShortWritingSocket:
@@ -110,7 +110,7 @@ def test_standalone_read_audit_counts_sender_and_source_files(tmp_path):
     script = """
 import json
 from pathlib import Path
-from adaptivetokstream.socket_runtime import ReceiverReadAudit
+from sumi.socket_runtime import ReceiverReadAudit
 
 ReceiverReadAudit.on_open.__cantrace__ = True
 audit = ReceiverReadAudit()

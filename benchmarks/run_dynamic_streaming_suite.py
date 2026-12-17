@@ -1,4 +1,4 @@
-"""Step 4 Level 1 Large-Scale Dynamic Streaming Suite: E2, E3.1/E3.3, Group C, E5 Ablations, & SF-AdapTok/VOD."""
+"""Step 4 Level 1 Large-Scale Dynamic Streaming Suite: E2, E3.1/E3.3, Group C, E5 Ablations, & Extended Near-Live."""
 
 from __future__ import annotations
 
@@ -17,8 +17,13 @@ import cv2
 import numpy as np
 import torch
 
-from adaptivetokstream.asset import encode_video, load_vod_asset
-from adaptivetokstream.backends.contracts import (
+from benchmarks.baselines.realtime_traditional import simulate_traditional_live
+from benchmarks.dynamic_eval_common import (
+    cached_ref_yuv,
+    frozen_auxiliary_qoe,
+    score_displayed_timeline,
+)
+from sumi.backends.contracts import (
     CodecCapabilities,
     EncodedUnit,
     FrameBatch,
@@ -26,20 +31,14 @@ from adaptivetokstream.backends.contracts import (
     ProgressiveBackend,
     UnitDescriptor,
 )
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.media import PreparedVideo, read_prepared, write_json
-from adaptivetokstream.metrics import QualityMetrics
-from adaptivetokstream.network import BandwidthTrace
-from adaptivetokstream.profiling import write_csv
-from adaptivetokstream.simulator import Simulation, make_hello, scheduler_for
-from benchmarks.baselines.realtime_traditional import simulate_traditional_live
-from benchmarks.dynamic_eval_common import (
-    cached_ref_yuv,
-    frozen_auxiliary_qoe,
-    score_displayed_timeline,
-)
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.cli import _seed
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.media import PreparedVideo, read_prepared, write_json
+from sumi.metrics import QualityMetrics
+from sumi.network import BandwidthTrace
+from sumi.profiling import write_csv
+from sumi.simulator import Simulation, make_hello, scheduler_for
 
 ROOT = Path(__file__).resolve().parents[1]
 COHORT_MANIFEST = ROOT / "artifacts/dynamic_streaming_eval/manifests/video_cohorts.json"
@@ -48,13 +47,12 @@ CAL_DIR = ROOT / "artifacts/dynamic_streaming_eval/calibration"
 OUT_DIR = ROOT / "artifacts/dynamic_streaming_eval/level1_streaming"
 SWIFT_ROOT = ROOT / "third_party/swift"
 
-NATIVE_PY = os.environ.get("ATS_NATIVE_PYTHON", sys.executable)
-PHT_WEIGHTS = Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", ROOT / "artifacts/weights/PHT-Tok"))
-SF_WEIGHTS = Path(os.environ.get("ATS_SF_ADAPTOK_WEIGHTS", ROOT / "artifacts/weights/SF-AdapTok"))
-ADAPTOK_WEIGHTS = Path(os.environ.get("ATS_ADAPTOK_WEIGHTS", ROOT / "artifacts/weights/AdapTok"))
-NATIVE_WEIGHTS = Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
+NATIVE_PY = os.environ.get("SUMI_NATIVE_PYTHON", sys.executable)
+PHT_WEIGHTS = Path(os.environ.get("SUMI_PHT_TOK_WEIGHTS", ROOT / "artifacts/weights/PHT-Tok"))
+ADAPTOK_WEIGHTS = Path(os.environ.get("SUMI_ADAPTOK_WEIGHTS", ROOT / "artifacts/weights/AdapTok"))
+NATIVE_WEIGHTS = Path(os.environ.get("SUMI_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
 ADAPTOK_PY = os.environ.get(
-    "ATS_ADAPTOK_PYTHON",
+    "SUMI_ADAPTOK_PYTHON",
     str(Path.home() / "CP-AdapTok/.venv-adaptok-official/bin/python"),
 )
 
@@ -190,8 +188,6 @@ def _prior_path_for(tag: str) -> Path:
         "pht_hts_l16": CAL_DIR / "pht_hts_l16/stage-prior.json",
         "native_ld": CAL_DIR / "native_ld/stage-prior.json",
         "native_hts": CAL_DIR / "native_hts/stage-prior.json",
-        "sf_adaptive": CAL_DIR / "sf_adaptive/stage-prior.json",
-        "sf_uniform": CAL_DIR / "sf_uniform/stage-prior.json",
         "adaptok_s128": CAL_DIR / "adaptok_s128/stage-prior.json",
     }
     return mapping[tag]
@@ -258,8 +254,9 @@ def _run_neural_sim(
         rd_path = vod_asset.path.parent / "rd/rd.json"
     # Note: for live oracle, allow trace.finish future service with prior quality
     if policy == "oracle" and mode == "live":
-        from adaptivetokstream.estimator import StagePriorEstimator
-        from adaptivetokstream.scheduler import AdaptiveScheduler, Policy as Pol
+        from sumi.estimator import StagePriorEstimator
+        from sumi.scheduler import AdaptiveScheduler
+        from sumi.scheduler import Policy as Pol
         prior_est = StagePriorEstimator.load(prior_path, hello.codec)
         scheduler = AdaptiveScheduler(Pol.ORACLE, prior_est, prior_est, horizon_ms=cfg.streaming.horizon_ms, vod=False, oracle_service=future)
     else:
@@ -422,7 +419,7 @@ def _run_pht_worker(suite: str, device: str) -> None:
                 seen_pairs.add(key)
                 pairs.append((vn, tr))
         for vn, tr in pairs:
-            rows.append(_run_pair("ATS_PHT_LD", vn, tr, 400, "deadline_mpc"))
+            rows.append(_run_pair("SUMI_PHT_LD", vn, tr, 400, "deadline_mpc"))
             rows.append(_run_pair("PHT_LD_Full_Only", vn, tr, 400, "full_only"))
             rows.append(_run_pair("PHT_LD_Atomic_Stage", vn, tr, 400, "atomic_stage"))
             rows.append(_run_pair(
@@ -439,7 +436,7 @@ def _run_pht_worker(suite: str, device: str) -> None:
         for dms in (100, 200, 400, 500, 800):
             for vn in pareto_vids:
                 for tr in strat8:
-                    rows_p.append(_run_pair("ATS_PHT_LD", vn, tr, dms, "deadline_mpc", suite_dir="e2_pareto", use_150=True))
+                    rows_p.append(_run_pair("SUMI_PHT_LD", vn, tr, dms, "deadline_mpc", suite_dir="e2_pareto", use_150=True))
                     rows_p.append(_run_pair("PHT_LD_Full_Only", vn, tr, dms, "full_only", suite_dir="e2_pareto", use_150=True))
                     rows_p.append(_run_pair(
                         "Native_DCVC_LD", vn, tr, dms, "qp_only",
@@ -460,7 +457,7 @@ def _run_pht_worker(suite: str, device: str) -> None:
                 bgr = cv2.cvtColor(np.ascontiguousarray(vobj.frames[fi].transpose(1, 2, 0)), cv2.COLOR_RGB2BGR)
                 cv2.imwrite(str(gt_dir / f"frame_{fi:04d}.png"), bgr)
             for tr in traces["diagnostic_traces"]:
-                rows_e3.append(_run_pair("ATS_PHT_LD", vn, tr, 400, "deadline_mpc", save_series=True, dump_frames=dumps, suite_dir="e3_adaptation"))
+                rows_e3.append(_run_pair("SUMI_PHT_LD", vn, tr, 400, "deadline_mpc", save_series=True, dump_frames=dumps, suite_dir="e3_adaptation"))
                 rows_e3.append(_run_pair("PHT_LD_Full_Only", vn, tr, 400, "full_only", save_series=True, dump_frames=dumps, suite_dir="e3_adaptation"))
                 rows_e3.append(_run_pair(
                     "Native_DCVC_LD", vn, tr, 400, "qp_only",
@@ -477,7 +474,7 @@ def _run_pht_worker(suite: str, device: str) -> None:
             sub_trecs = [tr for tr in trecs if tr.get("scenario") in keep_scen_c]
             for vn in vids_c:
                 for tr in sub_trecs:
-                    r1 = _run_pair("ATS_PHT_LD", vn, tr, 400, "deadline_mpc", suite_dir=f"e3_group_c/{rho_key}", use_150=True)
+                    r1 = _run_pair("SUMI_PHT_LD", vn, tr, 400, "deadline_mpc", suite_dir=f"e3_group_c/{rho_key}", use_150=True)
                     r1["rho"] = tr["rho"]
                     r2 = _run_pair("PHT_LD_Full_Only", vn, tr, 400, "full_only", suite_dir=f"e3_group_c/{rho_key}", use_150=True)
                     r2["rho"] = tr["rho"]
@@ -505,7 +502,7 @@ def _run_pht_worker(suite: str, device: str) -> None:
                 rows_a.append(_run_pair("A4_PHT_FixedQP_Prog", vn, tr, 400, "prefix_only", qp=32, suite_dir="e5_ablation", use_150=True))
                 rows_a.append(_run_pair("A4b_PHT_FixedQP_FullOnly", vn, tr, 400, "full_only", qp=32, suite_dir="e5_ablation", use_150=True))
                 rows_a.append(_run_pair("A5_PHT_NoDeadline_Prog", vn, tr, 400, "no_deadline", suite_dir="e5_ablation", use_150=True))
-                rows_a.append(_run_pair("A6_ATS_Full", vn, tr, 400, "deadline_mpc", suite_dir="e5_ablation", use_150=True))
+                rows_a.append(_run_pair("A6_SUMI_Full", vn, tr, 400, "deadline_mpc", suite_dir="e5_ablation", use_150=True))
 
                 # Paired fixed-encoding-decision isolation (A6-paired vs A3-paired using identical unit QPs)
                 raw_qps = r_a3.get("encoded_qps") or {
@@ -527,8 +524,8 @@ def _run_pht_worker(suite: str, device: str) -> None:
             etag = f"eps_{int(round(eps * 100)):+d}"
             for vn in vids_b:
                 for tr in strat_b:
-                    r1 = _run_pair(f"ATS_PHT_LD_{etag}", vn, tr, 400, "deadline_mpc", bias=eps, suite_dir=f"e5_bias/{etag}", use_150=True)
-                    r1["eps"] = eps; r1["family"] = "ATS_PHT_LD"
+                    r1 = _run_pair(f"SUMI_PHT_LD_{etag}", vn, tr, 400, "deadline_mpc", bias=eps, suite_dir=f"e5_bias/{etag}", use_150=True)
+                    r1["eps"] = eps; r1["family"] = "SUMI_PHT_LD"
                     r2 = _run_pair(f"PHT_LD_Full_{etag}", vn, tr, 400, "full_only", bias=eps, suite_dir=f"e5_bias/{etag}", use_150=True)
                     r2["eps"] = eps; r2["family"] = "PHT_LD_Full_Only"
                     r3 = _run_pair(f"Native_LD_{etag}", vn, tr, 400, "qp_only", bias=eps, b_obj=b_nat_ld, b_cfg=cfg_nat_ld, prior=_prior_path_for("native_ld"), enc=enc_nat_ld, dec=dec_nat_ld, suite_dir=f"e5_bias/{etag}", use_150=True)
@@ -537,8 +534,8 @@ def _run_pht_worker(suite: str, device: str) -> None:
         # Oracle upper bound (eps=oracle)
         for vn in vids_b:
             for tr in strat_b:
-                ro = _run_pair("ATS_PHT_LD_oracle", vn, tr, 400, "oracle", suite_dir="e5_bias/oracle", use_150=True)
-                ro["eps"] = "oracle"; ro["family"] = "ATS_PHT_LD_Oracle"
+                ro = _run_pair("SUMI_PHT_LD_oracle", vn, tr, 400, "oracle", suite_dir="e5_bias/oracle", use_150=True)
+                ro["eps"] = "oracle"; ro["family"] = "SUMI_PHT_LD_Oracle"
                 rows_b.append(ro)
         write_csv(OUT_DIR / "e5_bias.csv", rows_b)
 
@@ -564,13 +561,13 @@ def _run_pht_worker(suite: str, device: str) -> None:
             write_json(sub_prior, {**raw_p, "rows": sub_rows})
             for vn in vids_k:
                 for tr in strat8:
-                    rk = _run_pair(f"ATS_PHT_LD_K{k_cnt}", vn, tr, 400, "deadline_mpc", b_obj=b_sub, b_cfg=cfg_pht_ld, prior=sub_prior, enc=enc_sub, dec=dec_sub, suite_dir=f"e5_prefixes/k{k_cnt}", use_150=True)
+                    rk = _run_pair(f"SUMI_PHT_LD_K{k_cnt}", vn, tr, 400, "deadline_mpc", b_obj=b_sub, b_cfg=cfg_pht_ld, prior=sub_prior, enc=enc_sub, dec=dec_sub, suite_dir=f"e5_prefixes/k{k_cnt}", use_150=True)
                     rk["prefix_count"] = k_cnt
                     rows_k.append(rk)
             enc_sub.close(); dec_sub.close()
         for vn in vids_k:
             for tr in strat8:
-                r8 = _run_pair("ATS_PHT_LD_K8", vn, tr, 400, "deadline_mpc", suite_dir="e5_prefixes/k8", use_150=True)
+                r8 = _run_pair("SUMI_PHT_LD_K8", vn, tr, 400, "deadline_mpc", suite_dir="e5_prefixes/k8", use_150=True)
                 r8["prefix_count"] = 8
                 rows_k.append(r8)
         # K=16
@@ -579,20 +576,20 @@ def _run_pht_worker(suite: str, device: str) -> None:
         enc_16 = b_16.create_encoder(); dec_16 = b_16.create_decoder()
         for vn in vids_k:
             for tr in strat8:
-                r16 = _run_pair("ATS_PHT_LD_K16", vn, tr, 400, "deadline_mpc", b_obj=b_16, b_cfg=cfg_16, prior=_prior_path_for("pht_ld_l16"), enc=enc_16, dec=dec_16, suite_dir="e5_prefixes/k16", use_150=True)
+                r16 = _run_pair("SUMI_PHT_LD_K16", vn, tr, 400, "deadline_mpc", b_obj=b_16, b_cfg=cfg_16, prior=_prior_path_for("pht_ld_l16"), enc=enc_16, dec=dec_16, suite_dir="e5_prefixes/k16", use_150=True)
                 r16["prefix_count"] = 16
                 rows_k.append(r16)
         enc_16.close(); dec_16.close(); del b_16
         write_csv(OUT_DIR / "e5_prefixes.csv", rows_k)
 
-    # Run ATS_PHT_LD @ 500ms before tearing down LD models so e2_500 includes PHT-LD cross-architecture anchor
+    # Run SUMI_PHT_LD @ 500ms before tearing down LD models so e2_500 includes PHT-LD cross-architecture anchor
     rows_500_ld: list[dict[str, Any]] = []
     vids_500 = ["ReadySteadyGo", "ShakeNDry", "mae_lecture", "soapbox"]
     if suite in ("e2_500", "all"):
         strat8 = traces["stratified_test_traces_16"][:8]
         for vn in vids_500:
             for tr in strat8:
-                rows_500_ld.append(_run_pair("ATS_PHT_LD", vn, tr, 500, "deadline_mpc", suite_dir="e2_500", use_150=True))
+                rows_500_ld.append(_run_pair("SUMI_PHT_LD", vn, tr, 500, "deadline_mpc", suite_dir="e2_500", use_150=True))
 
     # HT-S + 500ms & Pareto & 1500ms near-live + VOD
     enc_ld.close(); dec_ld.close()
@@ -600,7 +597,7 @@ def _run_pht_worker(suite: str, device: str) -> None:
     del b_pht_ld, b_nat_ld
     torch.cuda.empty_cache()
 
-    if suite in ("e2_500", "e2_pareto", "ext_sf_vod", "all"):
+    if suite in ("e2_500", "e2_pareto", "ext_near_live", "all"):
         cfg_hts = BackendConfig("pht_hts", variant="drec", layers=8, checkpoint=PHT_WEIGHTS, device=device)
         b_hts = build_backend(cfg_hts); enc_hts = b_hts.create_encoder(); dec_hts = b_hts.create_decoder()
         cfg_nat_hts = BackendConfig("native_hts", variant="drec", checkpoint=NATIVE_WEIGHTS, device=device)
@@ -611,7 +608,7 @@ def _run_pht_worker(suite: str, device: str) -> None:
             strat8 = traces["stratified_test_traces_16"][:8]
             for vn in vids_500:
                 for tr in strat8:
-                    rows_500.append(_run_pair("ATS_PHT_HTS", vn, tr, 500, "deadline_mpc", b_obj=b_hts, b_cfg=cfg_hts, prior=_prior_path_for("pht_hts"), enc=enc_hts, dec=dec_hts, suite_dir="e2_500", use_150=True))
+                    rows_500.append(_run_pair("SUMI_PHT_HTS", vn, tr, 500, "deadline_mpc", b_obj=b_hts, b_cfg=cfg_hts, prior=_prior_path_for("pht_hts"), enc=enc_hts, dec=dec_hts, suite_dir="e2_500", use_150=True))
                     rows_500.append(_run_pair("PHT_HTS_Full_Only", vn, tr, 500, "full_only", b_obj=b_hts, b_cfg=cfg_hts, prior=_prior_path_for("pht_hts"), enc=enc_hts, dec=dec_hts, suite_dir="e2_500", use_150=True))
                     rows_500.append(_run_pair("Native_DCVC_HTS", vn, tr, 500, "qp_only", b_obj=b_nat_hts, b_cfg=cfg_nat_hts, prior=_prior_path_for("native_hts"), enc=enc_nat_hts, dec=dec_nat_hts, suite_dir="e2_500", use_150=True))
             write_csv(OUT_DIR / "e2_500_hts.csv", rows_500)
@@ -623,19 +620,19 @@ def _run_pht_worker(suite: str, device: str) -> None:
             for dms in (100, 200, 400, 500, 800):
                 for vn in pareto_vids:
                     for tr in strat8:
-                        rows_ph.append(_run_pair("ATS_PHT_HTS", vn, tr, dms, "deadline_mpc", b_obj=b_hts, b_cfg=cfg_hts, prior=_prior_path_for("pht_hts"), enc=enc_hts, dec=dec_hts, suite_dir="e2_pareto", use_150=True))
+                        rows_ph.append(_run_pair("SUMI_PHT_HTS", vn, tr, dms, "deadline_mpc", b_obj=b_hts, b_cfg=cfg_hts, prior=_prior_path_for("pht_hts"), enc=enc_hts, dec=dec_hts, suite_dir="e2_pareto", use_150=True))
                         rows_ph.append(_run_pair("Native_DCVC_HTS", vn, tr, dms, "qp_only", b_obj=b_nat_hts, b_cfg=cfg_nat_hts, prior=_prior_path_for("native_hts"), enc=enc_nat_hts, dec=dec_nat_hts, suite_dir="e2_pareto", use_150=True))
             write_csv(OUT_DIR / "e2_pareto_hts.csv", rows_ph)
 
-        if suite in ("ext_sf_vod", "all"):
-            # Pre-encoded 1500ms near-live & VOD comparison for PHT-HTS & Native-HTS
+        if suite in ("ext_near_live", "all"):
+            # Pre-encoded 1500ms near-live comparison for PHT-HTS & Native-HTS
             rows_nl: list[dict[str, Any]] = []
             uvg4 = ["Beauty", "ReadySteadyGo", "ShakeNDry", "YachtRide"]
-            keep_scen_sf = {"N1_wired_office", "N2_home_wifi", "N3_congested_wifi", "N4_stationary_4g5g", "N5_walking_mobility", "N8_shared_uplink"}
-            tr6 = [tr for tr in traces["stratified_test_traces_16"][:8] if tr["scenario"] in keep_scen_sf]
+            keep_scen = {"N1_wired_office", "N2_home_wifi", "N3_congested_wifi", "N4_stationary_4g5g", "N5_walking_mobility", "N8_shared_uplink"}
+            tr6 = [tr for tr in traces["stratified_test_traces_16"][:8] if tr["scenario"] in keep_scen]
             for vn in uvg4:
                 for tr in tr6:
-                    rows_nl.append(_run_pair("ATS_PHT_HTS", vn, tr, 1500, "deadline_mpc", b_obj=b_hts, b_cfg=cfg_hts, prior=_prior_path_for("pht_hts"), enc=enc_hts, dec=dec_hts, suite_dir="ext_near_live_1500", use_150=True))
+                    rows_nl.append(_run_pair("SUMI_PHT_HTS", vn, tr, 1500, "deadline_mpc", b_obj=b_hts, b_cfg=cfg_hts, prior=_prior_path_for("pht_hts"), enc=enc_hts, dec=dec_hts, suite_dir="ext_near_live_1500", use_150=True))
                     rows_nl.append(_run_pair("Native_DCVC_HTS", vn, tr, 1500, "qp_only", b_obj=b_nat_hts, b_cfg=cfg_nat_hts, prior=_prior_path_for("native_hts"), enc=enc_nat_hts, dec=dec_nat_hts, suite_dir="ext_near_live_1500", use_150=True))
             write_csv(OUT_DIR / "ext_near_live_hts.csv", rows_nl)
 
@@ -643,82 +640,8 @@ def _run_pht_worker(suite: str, device: str) -> None:
         enc_nat_hts.close(); dec_nat_hts.close()
 
 
-def _run_sf_worker(suite: str, device: str) -> None:
-    if suite not in ("ext_sf_vod", "all"):
-        return
-    _seed(272026)
-    cohorts = json.loads(COHORT_MANIFEST.read_bytes())
-    traces = json.loads(TRACE_MANIFEST.read_bytes())
-    cal = json.loads((CAL_DIR / "frozen_calibration_manifest.json").read_bytes())
-    metrics = QualityMetrics(device, perceptual=True, batch_size=24, include_dists=False)
-    uvg4 = ["Beauty", "ReadySteadyGo", "ShakeNDry", "YachtRide"]
-    vids = {vn: _slice_prepared(read_prepared(Path(next(c["path"] for c in cohorts["streaming_test"] if c["name"] == vn))), 150) for vn in uvg4}
-    refs = {vn: cached_ref_yuv(v, f"{vn}_{len(v.pts_us)}f") for vn, v in vids.items()}
-    keep_scen_sf = {"N1_wired_office", "N2_home_wifi", "N3_congested_wifi", "N4_stationary_4g5g", "N5_walking_mobility", "N8_shared_uplink"}
-    tr12 = [tr for tr in traces["stratified_test_traces_16"][:8] if tr["scenario"] in keep_scen_sf]
-
-    rows: list[dict[str, Any]] = []
-    for var, tag_base in [("adaptive", "SF_Adaptive"), ("uniform", "SF_Uniform")]:
-        cfg_sf = BackendConfig("sf_adaptok", variant=var, checkpoint=SF_WEIGHTS, device=device)
-        b_sf = build_backend(cfg_sf)
-        enc_sf = b_sf.create_encoder(); dec_sf = b_sf.create_decoder()
-        prior = _prior_path_for(f"sf_{var}")
-
-        # VOD assets for vod_waterfill (150f slice)
-        for vn in uvg4:
-            asset_dir = OUT_DIR / "ext_vod_assets_150f" / f"{tag_base}_{vn}"
-            if not (asset_dir / "asset.json").is_file():
-                encode_video(vids[vn], b_sf, asset_dir, qp=None, gop_frames=129, effective={"backend": "sf_adaptok", "variant": var})
-            vod_asset, _ = load_vod_asset(asset_dir)
-            for tr in tr12:
-                if var == "adaptive":
-                    for pol, mtag in [("vod_waterfill", "ATS_SF_Adaptive_VOD"), ("full_only", "SF_Full_Only_VOD"), ("atomic_stage", "SF_Atomic_Stage_VOD")]:
-                        r = _run_neural_sim(
-                            run_dir=OUT_DIR / f"ext_vod/{mtag}/{vn}__{tr['name']}",
-                            backend=b_sf, backend_cfg=cfg_sf, prior_path=prior, cal_manifest=cal,
-                            video=vids[vn], ref_yuv=refs[vn], trace_rec=tr,
-                            mode="vod", policy=pol, delay_ms=2000, metrics=metrics,
-                            decoder=dec_sf, vod_asset=vod_asset,
-                        )
-                        r["method"] = mtag
-                        rows.append(r)
-                    # Near-live 1500ms & 500ms compute-boundary check
-                    for dms, pol, mtag in [(1500, "prefix_only", "ATS_SF_Adaptive_1500"), (1500, "full_only", "SF_Full_Only_1500"), (1500, "atomic_stage", "SF_Atomic_1500")]:
-                        r = _run_neural_sim(
-                            run_dir=OUT_DIR / f"ext_near_live_1500/{mtag}/{vn}__{tr['name']}",
-                            backend=b_sf, backend_cfg=cfg_sf, prior_path=prior, cal_manifest=cal,
-                            video=vids[vn], ref_yuv=refs[vn], trace_rec=tr,
-                            mode="live", policy=pol, delay_ms=dms, metrics=metrics,
-                            encoder=enc_sf, decoder=dec_sf,
-                        )
-                        r["method"] = mtag
-                        rows.append(r)
-                else:
-                    r = _run_neural_sim(
-                        run_dir=OUT_DIR / f"ext_near_live_1500/SF_Uniform_1500/{vn}__{tr['name']}",
-                        backend=b_sf, backend_cfg=cfg_sf, prior_path=prior, cal_manifest=cal,
-                        video=vids[vn], ref_yuv=refs[vn], trace_rec=tr,
-                        mode="live", policy="prefix_only", delay_ms=1500, metrics=metrics,
-                        encoder=enc_sf, decoder=dec_sf,
-                    )
-                    r["method"] = "SF_Uniform_1500"
-                    rows.append(r)
-        # Single 500ms feasibility check on ReadySteadyGo to quantify compute bound honestly
-        r_500 = _run_neural_sim(
-            run_dir=OUT_DIR / f"ext_near_live_500/{tag_base}/ReadySteadyGo__{tr12[0]['name']}",
-            backend=b_sf, backend_cfg=cfg_sf, prior_path=prior, cal_manifest=cal,
-            video=vids["ReadySteadyGo"], ref_yuv=refs["ReadySteadyGo"], trace_rec=tr12[0],
-            mode="live", policy="prefix_only", delay_ms=500, metrics=metrics,
-            encoder=enc_sf, decoder=dec_sf,
-        )
-        r_500["method"] = f"{tag_base}_500ms_check"
-        rows.append(r_500)
-        enc_sf.close(); dec_sf.close(); del b_sf
-    write_csv(OUT_DIR / "ext_sf_streaming.csv", rows)
-
-
 def _run_adaptok_worker(suite: str, device: str) -> None:
-    if suite not in ("ext_sf_vod", "all"):
+    if suite not in ("ext_near_live", "all"):
         return
     _seed(272026)
     cohorts = json.loads(COHORT_MANIFEST.read_bytes())
@@ -728,8 +651,8 @@ def _run_adaptok_worker(suite: str, device: str) -> None:
     uvg4 = ["Beauty", "ReadySteadyGo", "ShakeNDry", "YachtRide"]
     vids = {vn: _slice_prepared(read_prepared(Path(next(c["path"] for c in cohorts["streaming_test"] if c["name"] == vn))), 150) for vn in uvg4}
     refs = {vn: cached_ref_yuv(v, f"{vn}_{len(v.pts_us)}f") for vn, v in vids.items()}
-    keep_scen_sf = {"N1_wired_office", "N2_home_wifi", "N3_congested_wifi", "N4_stationary_4g5g", "N5_walking_mobility", "N8_shared_uplink"}
-    tr12 = [tr for tr in traces["stratified_test_traces_16"][:8] if tr["scenario"] in keep_scen_sf]
+    keep_scen = {"N1_wired_office", "N2_home_wifi", "N3_congested_wifi", "N4_stationary_4g5g", "N5_walking_mobility", "N8_shared_uplink"}
+    tr12 = [tr for tr in traces["stratified_test_traces_16"][:8] if tr["scenario"] in keep_scen]
 
     cfg_ad = BackendConfig("adaptok_budget", variant="s128", checkpoint=ADAPTOK_WEIGHTS, device=device)
     b_ad = build_backend(cfg_ad)
@@ -848,17 +771,14 @@ def _run_trad_worker(suite: str, device: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", default="all", choices=("e2_400", "e2_500", "e2_pareto", "e3_adaptation", "e3_group_c", "e5_ablation", "e5_prefixes", "e5_bias", "ext_sf_vod", "all"))
-    parser.add_argument("--worker", choices=("pht", "sf", "adaptok", "trad"))
+    parser.add_argument("--suite", default="all", choices=("e2_400", "e2_500", "e2_pareto", "e3_adaptation", "e3_group_c", "e5_ablation", "e5_prefixes", "e5_bias", "ext_near_live", "all"))
+    parser.add_argument("--worker", choices=("pht", "adaptok", "trad"))
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     if args.worker == "pht":
         _run_pht_worker(args.suite, args.device)
-        return 0
-    if args.worker == "sf":
-        _run_sf_worker(args.suite, args.device)
         return 0
     if args.worker == "adaptok":
         _run_adaptok_worker(args.suite, args.device)
@@ -868,14 +788,14 @@ def main() -> int:
         return 0
 
     base_env = os.environ.copy()
-    ext_site = os.environ.get("ATS_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
-    pht_env = {**base_env, "ATS_EXTENSION_DIR": ext_site, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ext_site}:{ROOT}"}
-    sf_env = {**base_env, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ROOT}"}
+    ext_site = os.environ.get("SUMI_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
+    pht_env = {**base_env, "SUMI_EXTENSION_DIR": ext_site, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ext_site}:{ROOT}"}
+    native_env = {**base_env, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{ROOT}"}
     ad_env = {**base_env, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'artifacts/env/adaptok'}:{ROOT}"}
 
-    jobs = [("pht", NATIVE_PY, pht_env), ("trad", NATIVE_PY, sf_env)]
-    if args.suite in ("ext_sf_vod", "all"):
-        jobs.extend([("sf", NATIVE_PY, sf_env), ("adaptok", ADAPTOK_PY, ad_env)])
+    jobs = [("pht", NATIVE_PY, pht_env), ("trad", NATIVE_PY, native_env)]
+    if args.suite in ("ext_near_live", "all"):
+        jobs.append(("adaptok", ADAPTOK_PY, ad_env))
     for w, py, env in jobs:
         print(f"[Level 1 Suite={args.suite}] Running worker={w} ...", flush=True)
         subprocess.run(

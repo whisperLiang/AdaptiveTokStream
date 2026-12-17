@@ -6,7 +6,7 @@ from fractions import Fraction
 
 import pytest
 
-from adaptivetokstream.backends.contracts import (
+from sumi.backends.contracts import (
     CodecCapabilities,
     CodecIdentity,
     EncodedUnit,
@@ -14,14 +14,14 @@ from adaptivetokstream.backends.contracts import (
     ReferenceDependency,
     UnitDescriptor,
 )
-from adaptivetokstream.backends.registry import BackendConfig
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.media import FrameAssembler
-from adaptivetokstream.protocol import DATA, UNIT, Hello, ProgressivePacket
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
-from adaptivetokstream.socket_runtime import SenderRuntime
-from adaptivetokstream.streaming import StreamSender
+from sumi.backends.registry import BackendConfig
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.estimator import StagePriorEstimator
+from sumi.media import FrameAssembler
+from sumi.protocol import DATA, UNIT, Hello, ProgressivePacket
+from sumi.scheduler import AdaptiveScheduler, Policy
+from sumi.socket_runtime import SenderRuntime
+from sumi.streaming import StreamSender
 
 CODEC = CodecIdentity("pht_ld", "drec", "a" * 40, ("b" * 64,), "p2")
 CAPS = CodecCapabilities(
@@ -331,8 +331,8 @@ def test_defer_periodic_intra_does_not_defer_uncongested_tight_budget(prepared) 
 
 
 def test_playback_partial_prefix_lead_holds_early_stage1_until_lead_or_ref() -> None:
-    from adaptivetokstream.buffer import ProgressiveReceiver
-    from adaptivetokstream.playback import Playback
+    from sumi.buffer import ProgressiveReceiver
+    from sumi.playback import Playback
 
     class _DummyDecoder:
         def decode_fragment(self, *_a, **_kw):  # pragma: no cover

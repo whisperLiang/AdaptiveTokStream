@@ -11,20 +11,20 @@ import time
 from pathlib import Path
 from typing import Any
 
-from adaptivetokstream.media import write_json
+from sumi.media import write_json
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_PATH = ROOT / "artifacts/dynamic_streaming_eval/phase0_gates.json"
-A6000_IP = os.environ.get("ATS_REMOTE_HOST", "192.168.66.205")
-H100_IP = os.environ.get("ATS_LOCAL_HOST", "192.168.66.170")
+A6000_IP = os.environ.get("SUMI_REMOTE_HOST", "192.168.66.205")
+H100_IP = os.environ.get("SUMI_LOCAL_HOST", "192.168.66.170")
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"]
-H100_PY = os.environ.get("ATS_NATIVE_PYTHON", str(Path.home() / "CP-AdapTok/.venv-native/bin/python"))
-H100_EXT = os.environ.get("ATS_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
-H100_WEIGHTS = os.environ.get("ATS_PHT_TOK_WEIGHTS", str(ROOT / "artifacts/weights/PHT-Tok"))
-A6000_ROOT = os.environ.get("ATS_REMOTE_ROOT", str(Path.home() / "ats-portable-a6000"))
-A6000_PY = os.environ.get("ATS_REMOTE_PYTHON", str(Path.home() / "AdaptiveTokStream/.venv/bin/python"))
-A6000_EXT = os.environ.get("ATS_REMOTE_EXTENSION_DIR", f"{A6000_ROOT}/ext_pht/dual/site")
-A6000_WEIGHTS = os.environ.get("ATS_REMOTE_PHT_TOK_WEIGHTS", f"{A6000_ROOT}/weights/pht_tok_scale_protected")
+H100_PY = os.environ.get("SUMI_NATIVE_PYTHON", str(Path.home() / "CP-AdapTok/.venv-native/bin/python"))
+H100_EXT = os.environ.get("SUMI_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
+H100_WEIGHTS = os.environ.get("SUMI_PHT_TOK_WEIGHTS", str(ROOT / "artifacts/weights/PHT-Tok"))
+A6000_ROOT = os.environ.get("SUMI_REMOTE_ROOT", str(Path.home() / "sumi-portable-a6000"))
+A6000_PY = os.environ.get("SUMI_REMOTE_PYTHON", str(Path.home() / "Sumi/.venv/bin/python"))
+A6000_EXT = os.environ.get("SUMI_REMOTE_EXTENSION_DIR", f"{A6000_ROOT}/ext_pht/dual/site")
+A6000_WEIGHTS = os.environ.get("SUMI_REMOTE_PHT_TOK_WEIGHTS", f"{A6000_ROOT}/weights/pht_tok_scale_protected")
 
 
 def _h100_env() -> dict[str, str]:
@@ -32,7 +32,7 @@ def _h100_env() -> dict[str, str]:
     env["CUDA_VISIBLE_DEVICES"] = "0"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["OMP_NUM_THREADS"] = "4"
-    env["ATS_EXTENSION_DIR"] = H100_EXT
+    env["SUMI_EXTENSION_DIR"] = H100_EXT
     env["PYTHONPATH"] = f"{ROOT / 'src'}:{ROOT / 'artifacts/env/native'}:{H100_EXT}:{ROOT}"
     return env
 
@@ -76,9 +76,9 @@ def _verify_all_prefix_cross_gpu() -> dict[str, Any]:
             # Encode 17 frames of soapbox on H100
             enc_script = f"""
 from pathlib import Path
-from adaptivetokstream.asset import encode_video
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.media import PreparedVideo, read_prepared
+from sumi.asset import encode_video
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.media import PreparedVideo, read_prepared
 v = read_prepared(Path({repr(str(ROOT / 'artifacts/data/long/soapbox'))}))
 v17 = PreparedVideo(v.path, v.frames[:17], v.pts_us[:17], v.fps, v.metadata)
 b = build_backend(BackendConfig({repr(backend)}, variant="drec", layers=8, checkpoint=Path({repr(H100_WEIGHTS)}), device="cuda:0"))
@@ -93,8 +93,8 @@ import hashlib, json, time
 from pathlib import Path
 import numpy as np
 import torch
-from adaptivetokstream.asset import load_vod_asset
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
+from sumi.asset import load_vod_asset
+from sumi.backends.registry import BackendConfig, build_backend
 
 asset, _ = load_vod_asset(Path("{remote_tmp}/{backend}_asset"))
 units = list(asset)
@@ -129,7 +129,7 @@ print(json.dumps({{"backend": "{backend}", "all_stages_ok": len(stage_stats) == 
 """
         remote_cmd = (
             f"cd {A6000_ROOT}/repo && CUDA_VISIBLE_DEVICES=0 "
-            f"ATS_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
+            f"SUMI_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
             f"{A6000_PY} -c {shlex.quote(a6000_code)}"
         )
         out = subprocess.check_output(["ssh", *SSH_OPTS, A6000_IP, remote_cmd], text=True).strip()
@@ -149,15 +149,15 @@ def _run_cross_host_tcp(backend: str, direction: str) -> dict[str, Any]:
         asset_dir = local_dir / "asset"
         if not (asset_dir / "asset.json").is_file():
             subprocess.run([
-                H100_PY, "-m", "adaptivetokstream", "encode-video",
+                H100_PY, "-m", "sumi", "encode-video",
                 "--backend", backend, "--variant", "drec", "--checkpoint", H100_WEIGHTS,
                 "--prepared", str(soapbox_local), "--qp", "32", "--output", str(asset_dir),
             ], env=_h100_env(), check=True)
         subprocess.run(["ssh", *SSH_OPTS, A6000_IP, f"rm -rf {remote_dir} && mkdir -p {remote_dir}/receiver"], check=True)
         rx_cmd = (
             f"cd {A6000_ROOT}/repo && CUDA_VISIBLE_DEVICES=0 PYTHONDONTWRITEBYTECODE=1 "
-            f"ATS_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
-            f"{A6000_PY} -m adaptivetokstream run-receiver "
+            f"SUMI_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
+            f"{A6000_PY} -m sumi run-receiver "
             f"--backend {backend} --variant drec --checkpoint {A6000_WEIGHTS} "
             f"--host {A6000_IP} --port 0 --timeout 180 --ready-file {remote_dir}/ready.json "
             f"--output {remote_dir}/receiver"
@@ -176,7 +176,7 @@ def _run_cross_host_tcp(backend: str, direction: str) -> dict[str, Any]:
             time.sleep(0.5)
         assert port is not None
         subprocess.run([
-            H100_PY, "-m", "adaptivetokstream", "run-sender",
+            H100_PY, "-m", "sumi", "run-sender",
             "--asset", str(asset_dir), "--host", A6000_IP, "--port", str(port),
             "--timeout", "180", "--mode", "vod", "--policy", "fixed", "--pacing", "kernel",
             "--delay-ms", "500", "--output", str(local_dir / "sender"),
@@ -191,15 +191,15 @@ def _run_cross_host_tcp(backend: str, direction: str) -> dict[str, Any]:
         subprocess.run([
             "ssh", *SSH_OPTS, A6000_IP,
             f"rm -rf {remote_dir} && mkdir -p {remote_dir}/asset {remote_dir}/sender && cd {A6000_ROOT}/repo && "
-            f"CUDA_VISIBLE_DEVICES=0 ATS_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
-            f"{A6000_PY} -m adaptivetokstream encode-video --backend {backend} --variant drec "
+            f"CUDA_VISIBLE_DEVICES=0 SUMI_EXTENSION_DIR={A6000_EXT} PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
+            f"{A6000_PY} -m sumi encode-video --backend {backend} --variant drec "
             f"--checkpoint {A6000_WEIGHTS} --prepared {soapbox_remote} --qp 32 --output {remote_dir}/asset"
         ], check=True)
         rdy = local_dir / "ready.json"
         rdy.unlink(missing_ok=True)
         rx_log = (local_dir / "receiver.log").open("w")
         rx_proc = subprocess.Popen([
-            H100_PY, "-m", "adaptivetokstream", "run-receiver",
+            H100_PY, "-m", "sumi", "run-receiver",
             "--backend", backend, "--variant", "drec", "--checkpoint", H100_WEIGHTS,
             "--host", H100_IP, "--port", "0", "--timeout", "180",
             "--ready-file", str(rdy), "--output", str(local_dir / "receiver"),
@@ -216,9 +216,9 @@ def _run_cross_host_tcp(backend: str, direction: str) -> dict[str, Any]:
         assert port is not None
         subprocess.run([
             "ssh", *SSH_OPTS, A6000_IP,
-            f"cd {A6000_ROOT}/repo && CUDA_VISIBLE_DEVICES=0 ATS_EXTENSION_DIR={A6000_EXT} "
+            f"cd {A6000_ROOT}/repo && CUDA_VISIBLE_DEVICES=0 SUMI_EXTENSION_DIR={A6000_EXT} "
             f"PYTHONPATH={A6000_ROOT}/repo/src:{A6000_EXT} "
-            f"{A6000_PY} -m adaptivetokstream run-sender --asset {remote_dir}/asset "
+            f"{A6000_PY} -m sumi run-sender --asset {remote_dir}/asset "
             f"--host {H100_IP} --port {port} --timeout 180 --mode vod --policy fixed --pacing kernel "
             f"--delay-ms 500 --output {remote_dir}/sender"
         ], check=True)

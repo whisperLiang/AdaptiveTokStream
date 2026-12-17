@@ -5,11 +5,11 @@ import statistics
 import time
 from pathlib import Path
 
-from adaptivetokstream.asset import VideoAsset
-from adaptivetokstream.backends.adaptok import deserialize_layers
-from adaptivetokstream.backends.token_ids import pack_ids
-from adaptivetokstream.backends.upstream import sha256
-from adaptivetokstream.media import write_json
+from sumi.asset import VideoAsset
+from sumi.backends.adaptok import deserialize_layers
+from sumi.backends.token_ids import pack_ids
+from sumi.backends.upstream import sha256
+from sumi.media import write_json
 
 
 def original(ids):

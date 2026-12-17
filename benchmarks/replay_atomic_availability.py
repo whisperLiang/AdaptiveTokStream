@@ -7,21 +7,21 @@ import av
 import numpy as np
 import yaml
 
-from adaptivetokstream.asset import cache_key
-from adaptivetokstream.backends.registry import build_backend
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.config import load_config, set_config
-from adaptivetokstream.evaluation import evaluate_reconstruction
-from adaptivetokstream.media import (
+from benchmarks.replay_batch import warm_live
+from sumi.asset import cache_key
+from sumi.backends.registry import build_backend
+from sumi.cli import _seed
+from sumi.config import load_config, set_config
+from sumi.evaluation import evaluate_reconstruction
+from sumi.media import (
     TIME_BASE,
     VideoWriter,
     read_prepared,
     read_prepared_metadata,
     write_json,
 )
-from adaptivetokstream.network import BandwidthTrace
-from adaptivetokstream.simulator import Simulation, make_hello, scheduler_for
-from benchmarks.replay_batch import warm_live
+from sumi.network import BandwidthTrace
+from sumi.simulator import Simulation, make_hello, scheduler_for
 
 
 def atomic_playback(log: dict, fps: float) -> dict:

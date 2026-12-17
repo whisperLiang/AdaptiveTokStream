@@ -1,7 +1,7 @@
 """Unit tests for external VOD ABR baseline simulators (B1-B4)."""
 
-from adaptivetokstream.network import BandwidthTrace
 from benchmarks.baselines.abr import SegmentManifest, SegmentRep, simulate_vod_abr
+from sumi.network import BandwidthTrace
 
 
 def _synthetic_segments(count: int = 8) -> list[SegmentManifest]:

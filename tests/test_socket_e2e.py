@@ -11,11 +11,11 @@ import pytest
 @pytest.mark.model
 @pytest.mark.socket
 def test_two_process_real_model_socket_video(tmp_path):
-    asset_path = os.environ.get("ATS_PHT_ASSET")
-    root = os.environ.get("ATS_PREDICTIVE_WEIGHTS")
-    if not asset_path or not root or os.environ.get("ATS_TEST_FAMILY") != "pht_tok":
+    asset_path = os.environ.get("SUMI_PHT_ASSET")
+    root = os.environ.get("SUMI_PREDICTIVE_WEIGHTS")
+    if not asset_path or not root or os.environ.get("SUMI_TEST_FAMILY") != "pht_tok":
         pytest.skip("requires a real PHT-Tok-LD L8 VOD asset and PHT-Tok CUDA runtime")
-    subprocess.run([sys.executable, "-m", "adaptivetokstream", "socket-demo",
+    subprocess.run([sys.executable, "-m", "sumi", "socket-demo",
                     "--asset", asset_path, "--backend", "pht_ld", "--checkpoint", str(Path(root)),
                     "--timeout", "60", "--output", str(tmp_path)], capture_output=True, check=True,
                    timeout=90)

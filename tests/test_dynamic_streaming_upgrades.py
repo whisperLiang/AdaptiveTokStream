@@ -8,24 +8,24 @@ from pathlib import Path
 
 import numpy as np
 
-from adaptivetokstream.backends.contracts import (
+from benchmarks.baselines.realtime_traditional import simulate_traditional_live
+from sumi.backends.contracts import (
     CodecCapabilities,
     EncodedUnit,
     PrefixPoint,
     ReferenceDependency,
     UnitDescriptor,
 )
-from adaptivetokstream.config import Config, NetworkConfig, StreamingConfig
-from adaptivetokstream.estimator import StagePriorEstimator
-from adaptivetokstream.media import PreparedVideo
-from adaptivetokstream.metrics import compute_vmaf
-from adaptivetokstream.network import BandwidthTrace
-from adaptivetokstream.playback import default_lazy_render_lead_s
-from adaptivetokstream.protocol import CodecIdentity, Hello, data_wire_bytes
-from adaptivetokstream.scheduler import AdaptiveScheduler, Policy
-from adaptivetokstream.socket_runtime import _linux_tcp_telemetry
-from adaptivetokstream.streaming import StreamSender
-from benchmarks.baselines.realtime_traditional import simulate_traditional_live
+from sumi.config import Config, NetworkConfig, StreamingConfig
+from sumi.estimator import StagePriorEstimator
+from sumi.media import PreparedVideo
+from sumi.metrics import compute_vmaf
+from sumi.network import BandwidthTrace
+from sumi.playback import default_lazy_render_lead_s
+from sumi.protocol import CodecIdentity, Hello, data_wire_bytes
+from sumi.scheduler import AdaptiveScheduler, Policy
+from sumi.socket_runtime import _linux_tcp_telemetry
+from sumi.streaming import StreamSender
 
 
 def test_network_config_pacing_and_bias() -> None:

@@ -886,21 +886,9 @@ class UdpSenderRuntime:
                 "t_capture": self.media_times[frame],
                 "capture_wait_ms": (frames.pts_us[-1] - frames.pts_us[0]) / 1000,
             })
-            stage_cap = (
-                self.tx.choose_live_max_stage(
-                    frame, len(frames.frame_ids), intra=intra, now=now, available=available,
-                    stage_a_cap=getattr(self.encoder, "stage_a_max_stage", 5),
-                )
-                if getattr(self.encoder, "supports_stage_cap", False)
-                else None
-            )
             if dyn_ref:
                 self.encode = pool.submit(
                     self.encoder.encode, frames, qp=qp, force_intra=intra, reference_stage=ref_stage
-                )
-            elif stage_cap is not None:
-                self.encode = pool.submit(
-                    self.encoder.encode, frames, qp=qp, force_intra=intra, max_stage=stage_cap
                 )
             else:
                 self.encode = pool.submit(self.encoder.encode, frames, qp=qp, force_intra=intra)

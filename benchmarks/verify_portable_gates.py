@@ -14,8 +14,8 @@ from typing import Any
 import numpy as np
 import torch
 
-from adaptivetokstream.backends.contracts import FrameBatch
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
+from sumi.backends.contracts import FrameBatch
+from sumi.backends.registry import BackendConfig, build_backend
 
 QP_GRID = (16, 32, 48, 63)
 VAL_CLIPS = ("blackswan", "car-roundabout", "dog")
@@ -280,7 +280,7 @@ def _serialize_units(units: list[Any], out_dir: Path) -> list[dict[str, Any]]:
 
 
 def _load_units(case_dir: Path, identity: Any) -> list[tuple[Any, bytes]]:
-    from adaptivetokstream.backends.contracts import (
+    from sumi.backends.contracts import (
         PrefixPoint,
         ReferenceDependency,
         UnitDescriptor,
@@ -603,7 +603,7 @@ def run_stress_1000(
         return res
 
     # Decode and verify all n_units from verify_dir
-    from adaptivetokstream.backends.contracts import (
+    from sumi.backends.contracts import (
         PrefixPoint,
         ReferenceDependency,
         UnitDescriptor,
@@ -733,12 +733,12 @@ def main() -> int:
     parser.add_argument(
         "--official-ckpt",
         type=Path,
-        default=Path(os.environ.get("ATS_OFFICIAL_WEIGHTS", "artifacts/weights/official")),
+        default=Path(os.environ.get("SUMI_OFFICIAL_WEIGHTS", "artifacts/weights/official")),
     )
     parser.add_argument(
         "--pht-weights",
         type=Path,
-        default=Path(os.environ.get("ATS_PHT_TOK_WEIGHTS", "artifacts/weights/PHT-Tok")),
+        default=Path(os.environ.get("SUMI_PHT_TOK_WEIGHTS", "artifacts/weights/PHT-Tok")),
     )
     parser.add_argument("--prepared", type=Path, default=Path("artifacts/data/calibration/car-turn"))
     parser.add_argument("--val-root", type=Path, default=Path("artifacts/data/validation"))

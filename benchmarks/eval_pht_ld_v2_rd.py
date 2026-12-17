@@ -12,21 +12,21 @@ from typing import Any
 
 import numpy as np
 
-from adaptivetokstream.asset import encode_video
-from adaptivetokstream.backends.registry import BackendConfig, build_backend
-from adaptivetokstream.buffer import ProgressiveReceiver
-from adaptivetokstream.cli import _seed
-from adaptivetokstream.media import (
+from benchmarks.dynamic_eval_common import cached_ref_yuv, compute_vmaf_cached
+from benchmarks.eval_scale_models import bjontegaard_delta
+from benchmarks.freeze_dynamic_calibration import COHORT_MANIFEST, _coalesced_wire_bytes
+from sumi.asset import encode_video
+from sumi.backends.registry import BackendConfig, build_backend
+from sumi.buffer import ProgressiveReceiver
+from sumi.cli import _seed
+from sumi.media import (
     FrameAssembler,
     PreparedVideo,
     read_prepared,
     to_uint8,
     write_json,
 )
-from adaptivetokstream.profiling import freeze_prior, profile_codec, write_csv
-from benchmarks.dynamic_eval_common import cached_ref_yuv, compute_vmaf_cached
-from benchmarks.eval_scale_models import bjontegaard_delta
-from benchmarks.freeze_dynamic_calibration import COHORT_MANIFEST, _coalesced_wire_bytes
+from sumi.profiling import freeze_prior, profile_codec, write_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 E1_CSV = ROOT / "artifacts/dynamic_streaming_eval/e1_codec/e1_all_rd.csv"
@@ -175,7 +175,7 @@ def calibrate_v2_prior(weights: Path, out_dir: Path, device: str = "cuda:0") -> 
 
 def evaluate_e1_v2(weights: Path, out_dir: Path, device: str = "cuda:0") -> dict[str, Any]:
     """Run exact 12-video E1 RD evaluation (Stages 1, 2, 5, 8) for PHT-LD-v2 vs Native & PHT-LD-v1."""
-    from adaptivetokstream.backends.contracts import FrameBatch
+    from sumi.backends.contracts import FrameBatch
 
     cohorts = json.loads(COHORT_MANIFEST.read_bytes())
     videos = cohorts["streaming_test"]

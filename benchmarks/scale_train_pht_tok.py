@@ -211,7 +211,11 @@ def _optimize_scale_phase(
     from third_party.DCVC.src.models.image_model import DMCI
     from third_party.DCVC.src.models.video_model_ht import DMC as HT
     from third_party.DCVC.src.models.video_model_ld import DMC as LD
-    from third_party.DCVC.src.utils.common import ModelStructure, get_state_dict, get_training_lambdas
+    from third_party.DCVC.src.utils.common import (
+        ModelStructure,
+        get_state_dict,
+        get_training_lambdas,
+    )
     from third_party.DCVC.src.utils.transforms import rgb2ycbcr
 
     random.seed(seed)
@@ -423,8 +427,8 @@ def main() -> None:
 
     from experiments.pht_tok.checkpoints import directory_lock, verify_base_weights
 
-    os.environ.setdefault("ATS_EXTENSION_DIR", str(args.base_weights.parent / ".build/pht-tok/dual/site"))
-    ext_dir = os.environ["ATS_EXTENSION_DIR"]
+    os.environ.setdefault("SUMI_EXTENSION_DIR", str(args.base_weights.parent / ".build/pht-tok/dual/site"))
+    ext_dir = os.environ["SUMI_EXTENSION_DIR"]
     if ext_dir not in sys.path:
         sys.path.insert(0, ext_dir)
 
