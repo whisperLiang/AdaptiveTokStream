@@ -178,6 +178,7 @@ class UdpReceiverRuntime:
                         atomic_policy=atomic_policy,
                         max_useful_stage=self.cfg.streaming.max_useful_stage,
                         overlap_pre_decode=self.cfg.streaming.overlap_pre_decode,
+                        adaptive_suffix=self.cfg.streaming.adaptive_suffix,
                     )
                     self._loop(playback, pool)
                 finally:
@@ -597,13 +598,16 @@ class UdpSenderRuntime:
             for uid, p in self.tx.pending.items()
             if not p.abandoned
         }
+        adaptive_suffix = self.cfg.streaming.adaptive_suffix
         cancelled = self.udp.prune_expired_optional(
             deadlines,
             now,
             eff_rate,
             self.cc.srtt_ms / 2000.0,
-            max(self.tx.decoder_ms, 14.0) / 1000.0,
+            max(self.tx.decoder_ms, 14.0) / 1000.0 + (0.005 if adaptive_suffix else 0.0),
             stage_bounds=stage_bounds,
+            cancel_when_next_queued=adaptive_suffix,
+            self_slack_margin_s=0.025 if adaptive_suffix else 0.0,
         )
         for uid, min_off, nbytes in cancelled:
             self.tx.mark_opt_cancelled(uid, min_off)
@@ -670,6 +674,8 @@ class UdpSenderRuntime:
                 self._enqueue_data_packet(
                     pkt, d, progressive=progressive, cancel_opt=cancel_opt, loss_active=loss_active
                 )
+                q_est = self.udp.mandatory_queued_bytes() if cancel_opt else self.udp.queued_bytes()
+                avail = now + q_est / max(1e4, self.cc.pacing_bps)
             elif kind == EOS:
                 self.udp.enqueue_eos()
                 break
@@ -872,6 +878,7 @@ class UdpSenderRuntime:
             dyn_ref = bool(
                 getattr(self.encoder, "supports_dynamic_reference", False)
                 and self.tx.scheduler.policy.stage_stepping
+                and not self.cfg.streaming.adaptive_suffix
             )
             qp, ref_stage = self.tx.choose_encoding_plan(
                 frame, len(frames.frame_ids), intra=intra, now=now,

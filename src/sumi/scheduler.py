@@ -75,6 +75,12 @@ class SendState:
     observed_decode_ms: float = 0
     harmonic_goodput: float = 0.0
     complexity_scale: float = 1.0
+    congestion_alpha: float = 0.0
+    loss_ewma: float = 0.0
+    queue_ms: float = 0.0
+    rttvar_ms: float = 0.0
+    recent_rtx: bool = False
+    frame_period_s: float = 1.0 / 30.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +116,7 @@ class AdaptiveScheduler:
                  *, fixed_stage: int | None = None, horizon_ms: int = 500, vod: bool = True,
                  safe_buffer_s: float = 4.0, lazy_render_lead_s: float = 0.25,
                  max_useful_stage: int | None = None,
+                 adaptive_suffix: bool = False,
                  oracle_service: Callable[[int, float], float] | None = None):
         if (policy is Policy.ORACLE) != (oracle_service is not None):
             raise ValueError("only the restricted oracle receives a future service function")
@@ -122,6 +129,7 @@ class AdaptiveScheduler:
         self.safe_buffer_s = safe_buffer_s
         self.lazy_render_lead_s = lazy_render_lead_s
         self.max_useful_stage = max_useful_stage
+        self.adaptive_suffix = adaptive_suffix
         self.oracle_service = oracle_service
         self.locked_stages: dict[int, int] = {}
 
@@ -273,12 +281,83 @@ class AdaptiveScheduler:
         )
         return Decision(d.unit_id, stage, offset, stop, finish, estimate.utility)
 
+    def _adaptive_suffix_options(
+        self,
+        view: UnitView,
+        state: SendState,
+        link: float,
+        gpu: float,
+        floor: int,
+        ceiling: int,
+        existing: int,
+    ) -> tuple[Decision, ...]:
+        """Network-, slack-, and marginal-utility-gated post-reference suffix admission (e.g. S6..S8)."""
+        d = view.descriptor
+        # Always emit the mandatory pinned reference prefix [0, ref_end) atomically as one TIER_BASE span.
+        if existing < floor:
+            return (self._cost(view, floor, link, gpu, state),)
+        # Never drip late suffixes once the receiver already decoded >= reference_stage.
+        if view.decoded_stage >= floor:
+            return ()
+        # Gate 1: Network health (clean link: no active loss, recent RTX, standing queue, or RTT inflation).
+        if (
+            state.loss_ewma >= 0.005
+            or state.recent_rtx
+            or state.congestion_alpha >= 0.15
+            or state.queue_ms >= 4.0
+        ):
+            return ()
+        eff_gp = (
+            min(state.goodput, state.harmonic_goodput)
+            if state.harmonic_goodput > 0 else state.goodput
+        )
+        eff_gp = max(1.0, eff_gp)
+        sustained_frame_bytes = max(1.0, eff_gp * max(1e-4, state.frame_period_s))
+        base_wire = data_wire_bytes(d.end_offset(floor))
+        # Gate 1b: No excess wire backlog beyond this unit's own base + 1 BDP (avoid pushing next frame to bud=0).
+        if max(0, state.unconfirmed_bytes - base_wire) > 0:
+            return ()
+        # Account for live delay jitter and the extra INT16 display-decoder pass for k > k_ref (~4.1 ms).
+        jitter_s = min(0.036, max(0.0, 2.0 * state.rttvar_ms / 1000.0))
+        extra_suffix_dec_s = 0.005
+        min_slack_s = 0.055
+        max_suffix_tx_s = 0.010
+        cur_util = self.quality.estimate(d, existing, content=self.policy.content).utility
+        best_kept_util = cur_util
+        kept: list[Decision] = []
+        for k in range(existing + 1, ceiling + 1):
+            opt = self._cost(view, k, link, gpu, state)
+            total_wire = data_wire_bytes(d.end_offset(k))
+            suffix_wire = max(0, total_wire - base_wire)
+            # Gate 2: Sustainable per-frame capacity headroom (avoid inducing queue buildup or starving next frame).
+            if total_wire > 0.80 * sustained_frame_bytes:
+                continue
+            if suffix_wire / eff_gp > max_suffix_tx_s:
+                continue
+            # Gate 3: Conservative jitter- and suffix-decode-adjusted deadline slack.
+            cons_arrival = link + data_wire_bytes(opt.stop - opt.offset) / eff_gp + state.one_way + jitter_s
+            est_k = self.quality.estimate(d, k, content=self.policy.content)
+            dec_s = max(est_k.decode_ms, state.observed_decode_ms) / 1000.0
+            cons_finish = max(cons_arrival, gpu) + dec_s + extra_suffix_dec_s
+            if view.deadline - cons_finish < min_slack_s:
+                continue
+            # Gate 4: Compute-worthwhile marginal utility (>= +0.20 VMAF over S5; >= +0.05 VMAF per step).
+            if opt.utility - cur_util < 0.08:
+                continue
+            if kept and (opt.utility - best_kept_util) < 0.02:
+                continue
+            kept.append(opt)
+            best_kept_util = opt.utility
+        return tuple(kept)
+
     def _options(self, view: UnitView, state: SendState, link: float, gpu: float) -> tuple[Decision, ...]:
         d = view.descriptor
         floor, ceiling = self._tier(view)
         existing = d.stage_for_bytes(view.queued_offset)
         if existing >= ceiling:
             return ()
+        if self.adaptive_suffix and not self.vod and not d.is_intra and d.reference_stage > 0:
+            return self._adaptive_suffix_options(view, state, link, gpu, floor, ceiling, existing)
         mandatory = (
             self.policy in (Policy.FIXED, Policy.QP_ONLY, Policy.FULL_ONLY, Policy.STAGE5_ONLY)
             or (self.policy is Policy.ATOMIC_STAGE and d.unit_id in self.locked_stages)

@@ -68,6 +68,7 @@ class StreamingConfig:
     defer_periodic_intra: bool = False
     cancel_post_encode_opt: bool = False
     overlap_pre_decode: bool = False
+    adaptive_suffix: bool = False
     max_useful_stage: int | None = None
 
     def __post_init__(self) -> None:
@@ -86,7 +87,8 @@ class StreamingConfig:
                 or type(self.selective_prefix_split) is not bool
                 or type(self.defer_periodic_intra) is not bool
                 or type(self.cancel_post_encode_opt) is not bool
-                or type(self.overlap_pre_decode) is not bool):
+                or type(self.overlap_pre_decode) is not bool
+                or type(self.adaptive_suffix) is not bool):
             raise TypeError("LD optimization switches must be booleans")
         if self.max_useful_stage is not None and (
             type(self.max_useful_stage) is not int or not 1 <= self.max_useful_stage <= 32
@@ -151,6 +153,15 @@ class Config:
             raise ValueError(
                 "overlap_pre_decode requires live incremental-entropy backend with reference_stage > 1 "
                 "and stage5_only or deadline_mpc"
+            )
+        if self.streaming.adaptive_suffix and (
+            self.streaming.mode != "live"
+            or self.streaming.policy != "deadline_mpc"
+            or not self.streaming.cancel_post_encode_opt
+            or caps.layers <= caps.reference_stage
+        ):
+            raise ValueError(
+                "adaptive_suffix requires live deadline_mpc with cancel_post_encode_opt and suffix stages"
             )
         if self.streaming.max_useful_stage is not None and not 1 <= self.streaming.max_useful_stage <= caps.layers:
             raise ValueError("max_useful_stage must be in [1, layers]")

@@ -1128,8 +1128,12 @@ class UdpSendScheduler:
                 if 0 <= bit < 64 and ((fb.sack_mask >> bit) & 1):
                     self.unacked[s].acked = True
                     del self.unacked[s]
-        # Clean out any older transmit-seq aliases of items that were already ACKed on a retransmission
-        for s in [k for k, v in self.unacked.items() if v.acked]:
+        # Clean out any older transmit-seq aliases of items that were already ACKed on a retransmission,
+        # and expire ghost unreliable TIER_OPT entries once 4+ newer packets have arrived (no longer in flight).
+        for s in [
+            k for k, v in self.unacked.items()
+            if v.acked or (v.pkt.tier == TIER_OPT and fb.highest_seq - k >= 4)
+        ]:
             del self.unacked[s]
         # Selective NACK fast retransmission (only for latest wire_seq of live non-TIER_OPT packets)
         retx_guard = max(0.015, 0.75 * srtt_ms / 1000.0)
@@ -1214,6 +1218,8 @@ class UdpSendScheduler:
         decode_s: float,
         *,
         stage_bounds: dict[int, tuple[int, ...]] | None = None,
+        cancel_when_next_queued: bool = False,
+        self_slack_margin_s: float = 0.0,
     ) -> list[tuple[int, int, int]]:
         """Causally cancel queued TIER_OPT packets whose finish time would violate unit deadlines."""
         rate = max(1e4, pacing_bps)
@@ -1284,10 +1290,10 @@ class UdpSendScheduler:
                 check_bytes = stage_rem_bytes.get((uid, stg), wire_sz) if stg >= 0 else wire_sz
                 due_u = unit_deadlines.get(uid)
                 est_u = now + (cum_bytes + check_bytes) / rate + one_way_s + decode_s
-                violates_self = due_u is not None and est_u > due_u
+                violates_self = due_u is not None and est_u > due_u - self_slack_margin_s
                 later_mand_units = [v for v in mand_units if v > uid]
-                violates_downstream = False
-                if later_mand_units:
+                violates_downstream = bool(cancel_when_next_queued and later_mand_units)
+                if later_mand_units and not violates_downstream:
                     mand_between = 0
                     for v in later_mand_units:
                         mand_between += mand_by_unit[v]

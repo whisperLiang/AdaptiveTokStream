@@ -102,7 +102,8 @@ class Playback:
                  atomic_policy: str | None = None,
                  locked_stages: dict[int, int] | None = None,
                  max_useful_stage: int | None = None,
-                 overlap_pre_decode: bool = False):
+                 overlap_pre_decode: bool = False,
+                 adaptive_suffix: bool = False):
         self.hello = hello
         self.receiver = receiver
         self.sink = sink
@@ -112,6 +113,7 @@ class Playback:
         self.locked_stages = locked_stages
         self.max_useful_stage = max_useful_stage
         self.overlap_pre_decode = overlap_pre_decode
+        self.adaptive_suffix = adaptive_suffix
         self.decode_finish: dict[int, float] = {}
         self._overlap_pass1_finish: dict[int, float] = {}
         self._ref_ready_at: dict[int, float] = {}
@@ -210,6 +212,8 @@ class Playback:
         wakeup = inf
         for state in self.receiver.states.values():
             if state.display_frozen or not self.receiver.reference_ready(state):
+                continue
+            if self.adaptive_suffix and state.frames is not None:
                 continue
             target = state.received_stage
             if target < self._min_decodable_stage(state):
@@ -380,7 +384,7 @@ class Playback:
                 for uid, other in self.receiver.states.items()
             )
         )
-        if state.frames is not None and (next_unit_started or (due - now) < 0.015):
+        if state.frames is not None and (self.adaptive_suffix or next_unit_started or (due - now) < 0.015):
             return None
         # When the mandatory reference prefix (e.g. k_ref=5) has not yet arrived in live mode,
         # decoding a partial stage cannot commit the reference or unblock unit u+1. If all useful
@@ -449,6 +453,8 @@ class Playback:
             # render=False while remaining mandatory stages are still on the wire, then wait
             # cleanly for reference_stage with zero intermediate micro-pass churning.
             return False if state.decoded_stage == 0 else None
+        if self.adaptive_suffix and state.frames is not None:
+            return None
         if self.lazy_render_lead_s is None:
             if (
                 self.partial_prefix_lead_s is not None

@@ -61,6 +61,7 @@ def scheduler_for(cfg: Config, prior_path: Path | None, rd_path: Path | None,
                              safe_buffer_s=cfg.streaming.vod_safe_buffer_s,
                              lazy_render_lead_s=lead,
                              max_useful_stage=cfg.streaming.max_useful_stage,
+                             adaptive_suffix=cfg.streaming.adaptive_suffix,
                              oracle_service=future_service)
 
 
@@ -114,7 +115,8 @@ class Simulation:
         self.play = Playback(hello, receiver, sink, lazy_render_lead_s=lead,
                              atomic_policy=atomic_policy, locked_stages=locked,
                              max_useful_stage=cfg.streaming.max_useful_stage,
-                             overlap_pre_decode=cfg.streaming.overlap_pre_decode)
+                             overlap_pre_decode=cfg.streaming.overlap_pre_decode,
+                             adaptive_suffix=cfg.streaming.adaptive_suffix)
         self.encoder: ProgressiveEncoder | None = None
         self.assembly: FrameAssembler | None = None
         self.asset = iter(asset) if asset is not None else None
@@ -305,6 +307,7 @@ class Simulation:
             dyn_ref = bool(
                 getattr(self.encoder, "supports_dynamic_reference", False)
                 and self.tx.scheduler.policy.stage_stepping
+                and not self.config.streaming.adaptive_suffix
             )
             qp, ref_stage = self.tx.choose_encoding_plan(
                 frame, len(frames.frame_ids), intra=intra, now=self.now,

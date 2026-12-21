@@ -89,6 +89,7 @@ class Pending:
     reference_committed: bool = False
     abandoned: bool = False
     cancelled_from_offset: int | None = None
+    suffix_evaluated: bool = False
 
 
 class StreamSender:
@@ -117,6 +118,7 @@ class StreamSender:
         self.kernel_snd_mss: int = 1448
         self.kernel_congestion_alpha: float = 0.0
         self.kernel_rttvar_ms: float = 0.0
+        self._kernel_wq: float = 0.0
         self._kernel_wq_wb: float = 0.0
         self._kernel_last_sample_at: float = 0.0
         self._kernel_last_bytes_acked: int = 0
@@ -438,6 +440,7 @@ class StreamSender:
         else:
             phi = excess_rtt / max(ref_min, frame_ms) if (ref_min > 0 and rtt_ms > 0) else 0.0
         w_q = min(1.0, max(0.0, phi / 0.5))
+        self._kernel_wq = w_q
         bytes_acked = int(ti.get("bytes_acked", 0))
         deliv_mbps = float(ti.get("delivery_rate_mbps", 0.0))
         if bytes_acked > self._kernel_last_bytes_acked:
@@ -493,6 +496,7 @@ class StreamSender:
             len(recent) / sum(1.0 / max(1.0, x) for x in recent)
             if recent else raw_est
         )
+        alpha_cong_out = self._kernel_wq
         if self.kernel_delivery_bps is not None:
             ref_min = self.kernel_min_rtt_ms or max(10.0, rtt_ms)
             w_cong_now = (
@@ -514,6 +518,7 @@ class StreamSender:
                 w_u = min(1.0, max(0.0, (unconfirmed - bdp_bytes) / bdp_bytes))
             w_rtx_now = math.exp(-max(0.0, now - self._kernel_last_retrans_at) / 0.5) if self._kernel_last_retrans > 0 else 0.0
             alpha_cong = min(1.0, max(self._kernel_wq_wb, w_u, w_cong_now))
+            alpha_cong_out = self._kernel_wq
             alpha = min(1.0, max(alpha_cong, w_rtx_now))
             c_tcp = self.kernel_delivery_bps
             app_limited = bool(self.last_tcp.get("delivery_rate_app_limited", False))
@@ -552,9 +557,20 @@ class StreamSender:
         est_gp = max(1e3, raw_est * bias)
         harmonic = max(1e3, raw_harm * bias)
         c_scale = self.complexity_scale if self.config.streaming.content_scaling else 1.0
+        loss_ewma = float(self.last_tcp.get("loss_ewma", 0.0))
+        rtt_val = float(self.last_tcp.get("rtt_ms", 0.0))
+        min_rtt_val = float(self.last_tcp.get("min_rtt_ms", 0.0))
+        idle_rv = float(self.last_tcp.get("idle_rttvar_ms", 0.0))
+        rttvar_val = float(self.last_tcp.get("rttvar_ms", self.kernel_rttvar_ms))
+        j_guard = min(rttvar_val, max(2.0, 1.8 * idle_rv) if idle_rv > 0 else 8.0)
+        q_ms = max(0.0, rtt_val - (min_rtt_val + 1.8 * j_guard)) if (rtt_val > 0 and min_rtt_val > 0) else 0.0
+        recent_rtx = self._kernel_last_retrans > 0 and (now - self._kernel_last_retrans_at) < 1.5
         return SendState(now, available, decoder_available, est_gp, one_way,
                          unconfirmed, self.config.streaming.max_bytes, self.decoder_ms,
-                         harmonic_goodput=harmonic, complexity_scale=c_scale)
+                         harmonic_goodput=harmonic, complexity_scale=c_scale,
+                         congestion_alpha=alpha_cong_out, loss_ewma=loss_ewma,
+                         queue_ms=q_ms, rttvar_ms=rttvar_val, recent_rtx=recent_rtx,
+                         frame_period_s=1.0 / max(1.0, float(self.hello.fps)))
 
     def deadline(self, frame: int) -> float:
         return (self.hello.pts_us[frame] - self.hello.pts_us[0]) / 1e6 + (
@@ -666,7 +682,15 @@ class StreamSender:
 
     def _choose_prefix(self, state: SendState):
         began = perf_counter_ns()
-        decision = self.scheduler.choose(self._views(), state)
+        views = self._views()
+        decision = self.scheduler.choose(views, state)
+        if self.config.streaming.adaptive_suffix:
+            for v in views:
+                d = v.descriptor
+                if not d.is_intra and d.reference_stage > 0 and d.stage_for_bytes(v.queued_offset) >= d.reference_stage:
+                    p = self.pending.get(d.unit_id)
+                    if p is not None:
+                        p.suffix_evaluated = True
         self.prefix_calls += 1
         self.prefix_ns += perf_counter_ns() - began
         return decision
@@ -676,6 +700,11 @@ class StreamSender:
 
     def _views(self) -> tuple[UnitView, ...]:
         views = []
+        adaptive_suffix = self.config.streaming.adaptive_suffix
+        latest_announced = (
+            max((p.unit.descriptor.unit_id for p in self.pending.values() if p.announced and not p.abandoned), default=-1)
+            if adaptive_suffix else -1
+        )
         for p in self.pending.values():
             if not p.announced or p.abandoned:
                 continue
@@ -687,6 +716,15 @@ class StreamSender:
                 and d.stage_for_bytes(p.queued_offset) < d.reference_stage
             )
             if (already_played or p.cancelled_from_offset is not None) and not ref_pending:
+                continue
+            if (
+                adaptive_suffix
+                and not d.is_intra
+                and d.reference_stage > 0
+                and not ref_pending
+                and (p.suffix_evaluated or d.unit_id < latest_announced)
+            ):
+                p.suffix_evaluated = True
                 continue
             views.append(self._view(p))
         return tuple(views)

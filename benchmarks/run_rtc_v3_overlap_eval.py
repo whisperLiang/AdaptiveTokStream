@@ -26,7 +26,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -49,18 +49,23 @@ METHODS = (
     "Native_Dynamic_QP_Plus",
     "PHT_v3_k5_Atomic",
     "PHT_v3_k5_Overlap",
+    "PHT_v3_k5_AdaptiveSuffix",
     "PHT_v3_FullOnly",
     "H264_WebRTC_GCC",
     "H264_MAE_Style",
     "GRACE_WebRTC",
 )
 PAIRS = (
+    ("AS-A (AdapSuf vs Native+)", "PHT_v3_k5_AdaptiveSuffix", "Native_Dynamic_QP_Plus"),
+    ("AS-B (AdapSuf vs k5_Atomic)", "PHT_v3_k5_AdaptiveSuffix", "PHT_v3_k5_Atomic"),
+    ("AS-S5 (AdapSuf vs Overlap_S5)", "PHT_v3_k5_AdaptiveSuffix", "PHT_v3_k5_Overlap"),
+    ("AS-Full (AdapSuf vs FullOnly)", "PHT_v3_k5_AdaptiveSuffix", "PHT_v3_FullOnly"),
+    ("AS-GCC (AdapSuf vs H264_GCC)", "PHT_v3_k5_AdaptiveSuffix", "H264_WebRTC_GCC"),
+    ("AS-MAE (AdapSuf vs H264_MAE)", "PHT_v3_k5_AdaptiveSuffix", "H264_MAE_Style"),
+    ("AS-GRACE (AdapSuf vs GRACE)", "PHT_v3_k5_AdaptiveSuffix", "GRACE_WebRTC"),
     ("C-A (Overlap vs Native+)", "PHT_v3_k5_Overlap", "Native_Dynamic_QP_Plus"),
     ("C-B (pure P0 vs k5_Atomic)", "PHT_v3_k5_Overlap", "PHT_v3_k5_Atomic"),
     ("C-Full (Overlap vs FullOnly)", "PHT_v3_k5_Overlap", "PHT_v3_FullOnly"),
-    ("C-GCC (Overlap vs H264_GCC)", "PHT_v3_k5_Overlap", "H264_WebRTC_GCC"),
-    ("C-MAE (Overlap vs H264_MAE)", "PHT_v3_k5_Overlap", "H264_MAE_Style"),
-    ("C-GRACE (Overlap vs GRACE)", "PHT_v3_k5_Overlap", "GRACE_WebRTC"),
     ("B-A (compact_ld vs Native+)", "PHT_v3_k5_Atomic", "Native_Dynamic_QP_Plus"),
 )
 
@@ -172,6 +177,33 @@ def extract_metrics(folder: Path) -> dict[str, Any]:
         if int(r.get("frame", -1)) not in intra_frames and not r.get("missed") and 0 < int(r.get("stage", 0)) < 5
     )
     rendered_p = len(pass2_ms) + len(single_ms)
+    enq_max_stage: dict[int, int] = {}
+    for ev in tx.get("events", []):
+        if ev.get("kind") == "PACKET_ENQUEUED":
+            uid = int(ev["unit"])
+            if uid == 0:
+                continue
+            stg = int(ev.get("selected_stage", 0))
+            if stg > enq_max_stage.get(uid, 0):
+                enq_max_stage[uid] = stg
+    tx_stage_counts = Counter(enq_max_stage.values())
+    n_tx_p = max(1, len(enq_max_stage))
+    rx_stage_counts: Counter[int] = Counter()
+    ontime_p = 0
+    for r in pb:
+        uid = r.get("unit_id")
+        if uid is None or int(uid) == 0 or int(r.get("reference_stage", 0)) <= 0 or r.get("missed"):
+            continue
+        if int(r.get("reference_stage", 0)) == 1 and int(r.get("stage", 0)) == 1:
+            continue
+        ontime_p += 1
+        rx_stage_counts[int(r.get("stage", 0))] += 1
+    render_counts: Counter[int] = Counter()
+    for ev in events:
+        if ev.get("kind") == "DECODE_DONE" and bool(ev.get("render", True)) and int(ev["unit"]) > 0:
+            render_counts[int(ev["unit"])] += 1
+    pass3_rerenders = sum(max(0, c - 1) for c in render_counts.values())
+    denom_rx = max(1, ontime_p)
     return {
         "qoe": float(s["qoe"]),
         "vmaf": float(s["mean_vmaf"]),
@@ -196,6 +228,13 @@ def extract_metrics(folder: Path) -> dict[str, Any]:
         "degraded_ontime": degraded_ontime,
         "partial_decoded_frames": int(rx.get("partial_decoded_frames", 0)),
         "fast_resync_count": int(tx.get("grace_telemetry", {}).get("fast_resync_count", 0)),
+        "tx_suffix_pct": round(100.0 * sum(v for k, v in tx_stage_counts.items() if k > 5) / n_tx_p, 1),
+        "rx_suffix_pct": round(100.0 * sum(v for k, v in rx_stage_counts.items() if k > 5) / denom_rx, 1),
+        "rx_s5_pct": round(100.0 * rx_stage_counts.get(5, 0) / denom_rx, 1),
+        "rx_s6_pct": round(100.0 * rx_stage_counts.get(6, 0) / denom_rx, 1),
+        "rx_s7_pct": round(100.0 * rx_stage_counts.get(7, 0) / denom_rx, 1),
+        "rx_s8_pct": round(100.0 * rx_stage_counts.get(8, 0) / denom_rx, 1),
+        "pass3_rerenders": pass3_rerenders,
         "audit_ok": bool(s.get("audit_zero_reads")),
     }
 

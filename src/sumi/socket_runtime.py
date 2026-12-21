@@ -264,7 +264,8 @@ class ReceiverRuntime:
                                         lazy_render_lead_s=lead, partial_prefix_lead_s=partial_lead,
                                         atomic_policy=atomic_policy,
                                         max_useful_stage=self.cfg.streaming.max_useful_stage,
-                                        overlap_pre_decode=self.cfg.streaming.overlap_pre_decode)
+                                        overlap_pre_decode=self.cfg.streaming.overlap_pre_decode,
+                                        adaptive_suffix=self.cfg.streaming.adaptive_suffix)
                     self._loop(playback, pool)
                 finally:
                     async_sink.close()
@@ -670,6 +671,7 @@ class SenderRuntime:
             dyn_ref = bool(
                 getattr(self.encoder, "supports_dynamic_reference", False)
                 and self.tx.scheduler.policy.stage_stepping
+                and not self.cfg.streaming.adaptive_suffix
             )
             qp, ref_stage = self.tx.choose_encoding_plan(
                 frame, len(frames.frame_ids), intra=intra, now=now,

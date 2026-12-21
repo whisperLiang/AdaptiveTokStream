@@ -1484,6 +1484,274 @@ def test_config_validates_overlap_pre_decode_flag() -> None:
         ).validate()
 
 
+def test_config_validates_adaptive_suffix_flag() -> None:
+    import pytest
+
+    from sumi.backends.registry import BackendConfig
+    from sumi.config import Config, NetworkConfig, StreamingConfig
+
+    Config(
+        BackendConfig("pht_ld", "drec", 8, 5),
+        NetworkConfig(transport="udp"),
+        StreamingConfig(
+            mode="live",
+            policy="deadline_mpc",
+            compact_ld=True,
+            overlap_pre_decode=True,
+            cancel_post_encode_opt=True,
+            adaptive_suffix=True,
+        ),
+    ).validate()
+
+    for bad_streaming in (
+        StreamingConfig(mode="live", policy="stage5_only", adaptive_suffix=True),
+        StreamingConfig(mode="live", policy="deadline_mpc", cancel_post_encode_opt=False, adaptive_suffix=True),
+    ):
+        with pytest.raises(ValueError, match="adaptive_suffix"):
+            Config(
+                BackendConfig("pht_ld", "drec", 8, 5),
+                NetworkConfig(transport="udp"),
+                bad_streaming,
+            ).validate()
+
+    for bad_cfg in (
+        Config(
+            BackendConfig("pht_ld", "drec", 8, 5),
+            NetworkConfig(transport="udp"),
+            StreamingConfig(mode="vod", policy="deadline_mpc", cancel_post_encode_opt=True, adaptive_suffix=True),
+        ),
+        Config(
+            BackendConfig("native_ld", "drec", None, None),
+            NetworkConfig(transport="udp"),
+            StreamingConfig(
+                mode="live", policy="deadline_mpc", cancel_post_encode_opt=True, adaptive_suffix=True
+            ),
+        ),
+    ):
+        with pytest.raises(ValueError):
+            bad_cfg.validate()
+
+
+def test_adaptive_suffix_scheduler_admits_on_headroom_and_prunes_under_stress() -> None:
+    from sumi.backends.contracts import CodecIdentity, ReferenceDependency, UnitDescriptor
+    from sumi.scheduler import SendState, UnitView
+
+    # Mirror real PHT-LD-v3 S5..S8 profile across QP 32, 48, 63
+    rows = []
+    specs = {
+        32: [(1, 4501, 57.98), (5, 7053, 71.59), (6, 7160, 71.85), (7, 7179, 71.82), (8, 7192, 71.69)],
+        48: [(1, 10510, 66.41), (5, 19867, 92.18), (6, 20930, 92.88), (7, 21141, 92.883), (8, 21179, 92.875)],
+        63: [(1, 19489, 67.96), (5, 43880, 99.42), (6, 48340, 99.74), (7, 49910, 99.76), (8, 50341, 99.80)],
+    }
+    for qp, pts in specs.items():
+        for s, wb, v in pts:
+            rows.append({
+                "intra": False, "qp": qp, "reference_stage": 5, "stage": s,
+                "wire_bytes_per_frame": wb, "vmaf": v, "decode_ms": 11.0,
+            })
+    prior = StagePriorEstimator(rows=rows, ref_tier_rows=rows)
+    sched = AdaptiveScheduler(Policy.MPC, prior, prior, vod=False, adaptive_suffix=True)
+    ident = CodecIdentity("pht_ld", "drec", "0" * 40, ("0" * 64,), "cfg")
+
+    def _desc(qp: int) -> UnitDescriptor:
+        by_s = {s: wb for s, wb, _ in specs[qp]}
+        pts_list = []
+        last = 0
+        for s in range(1, 9):
+            last = by_s.get(s, last + 50)
+            pts_list.append(PrefixPoint(s, last, 0))
+        return UnitDescriptor(
+            1, (1,), (33_333,), 1920, 1080, ident, tuple(pts_list), qp, 0, 5, False, ReferenceDependency(0, 0),
+        )
+
+    # 1) Before S5 is queued, adaptive_suffix ALWAYS emits S5 atomically (never splits S1..S4)
+    d48 = _desc(48)
+    v48_0 = UnitView(d48, 0, 0, 0, deadline=0.183, reference_needed=True)
+    clean_st = SendState(
+        now=0.057, available=0.057, decoder_available=0.057, goodput=1_200_000.0, one_way=0.006,
+        observed_decode_ms=14.0, harmonic_goodput=1_200_000.0,
+        congestion_alpha=0.0, loss_ewma=0.0, queue_ms=0.0, rttvar_ms=1.0, frame_period_s=1.0 / 30.0,
+    )
+    dec_base = sched.choose((v48_0,), clean_st)
+    assert dec_base is not None and dec_base.stage == 5
+
+    # 2) Clean high-bandwidth link after S5 is queued: QP 48 admits S6 (skips flat S7/S8);
+    # QP 32 admits S6 (skips negative S7/S8); QP 63 admits S8 when sustained budget allows!
+    v48_5 = UnitView(d48, d48.end_offset(5), 0, 0, deadline=0.183, reference_needed=True)
+    dec_s6 = sched.choose((v48_5,), clean_st)
+    assert dec_s6 is not None and dec_s6.stage == 6
+
+    d32 = _desc(32)
+    v32_5 = UnitView(d32, d32.end_offset(5), 0, 0, deadline=0.183, reference_needed=True)
+    dec_32 = sched.choose((v32_5,), clean_st)
+    assert dec_32 is not None and dec_32.stage == 6
+
+    d63 = _desc(63)
+    v63_5 = UnitView(d63, d63.end_offset(5), 0, 0, deadline=0.183, reference_needed=True)
+    rich_st = SendState(
+        now=0.057, available=0.075, decoder_available=0.057, goodput=2_500_000.0, one_way=0.006,
+        observed_decode_ms=14.0, harmonic_goodput=2_500_000.0,
+        congestion_alpha=0.0, loss_ewma=0.0, queue_ms=0.0, rttvar_ms=1.0, frame_period_s=1.0 / 30.0,
+    )
+    dec_63 = sched.choose((v63_5,), rich_st)
+    assert dec_63 is not None and dec_63.stage == 8
+
+    # 3) Network stress gates cleanly prune back to S5:
+    from dataclasses import replace
+
+    # (a) active loss / recent retransmission
+    assert sched.choose((v48_5,), replace(clean_st, loss_ewma=0.01)) is None
+    assert sched.choose((v48_5,), replace(clean_st, recent_rtx=True)) is None
+    # (b) RTT queueing inflation
+    assert sched.choose((v48_5,), replace(clean_st, congestion_alpha=0.20)) is None
+    # (c) standing queue delay
+    assert sched.choose((v48_5,), replace(clean_st, queue_ms=5.0)) is None
+    # (d) high wireless jitter + RTT eroding conservative slack below 55 ms
+    jitter_st = replace(clean_st, one_way=0.032, rttvar_ms=18.0, available=0.095)
+    assert sched.choose((v48_5,), jitter_st) is None
+    # (e) frame already saturating > 80% of per-frame sustainable capacity
+    tight_bw = replace(clean_st, goodput=700_000.0, harmonic_goodput=700_000.0)
+    assert sched.choose((v48_5,), tight_bw) is None
+    # (f) excess wire backlog beyond this unit's own base + 1 BDP
+    assert sched.choose((v48_5,), replace(clean_st, unconfirmed_bytes=d48.end_offset(5) + 2000)) is None
+    # (g) receiver already decoded S5
+    v48_dec = UnitView(d48, d48.end_offset(5), d48.end_offset(5), 5, deadline=0.183, reference_needed=False)
+    assert sched.choose((v48_dec,), clean_st) is None
+
+
+def test_adaptive_suffix_one_shot_eval_and_playback_freeride_no_pass3() -> None:
+    from fractions import Fraction
+
+    from sumi.backends.contracts import CodecIdentity, ReferenceDependency, UnitDescriptor
+    from sumi.playback import Playback
+    from sumi.protocol import ProgressivePacket
+
+    class _FakeIncDec:
+        def __init__(self) -> None:
+            self.calls: list[tuple[int, int, int, bool]] = []
+
+        def decode_fragment(self, d, offset, payload, stage, *, render=True):
+            self.calls.append((d.unit_id, offset, stage, render))
+            frames = np.zeros((1, 3, 16, 16), dtype=np.float32) if render else None
+            committed = 0 < d.reference_stage <= stage
+            return DecodeResult(d.unit_id, stage, frames, committed, DecodeCost(8.0, 4.0, 4.0))
+
+        def retire(self, _uid: int) -> None:
+            pass
+
+        def reset(self) -> None:
+            pass
+
+    ident = CodecIdentity("pht_ld", "drec", "0" * 40, ("0" * 64,), "cfg")
+    caps = CodecCapabilities(1, 8, 5, (48,), incremental_entropy_decode=True)
+    hello = Hello(1, ident, caps, 16, 16, Fraction(30), (0, 33_333, 66_666), "live", 150)
+    intra = UnitDescriptor(0, (0,), (0,), 16, 16, ident, (PrefixPoint(1, 10, 0),), 48, 0, 1, True, None)
+    prefixes = tuple(PrefixPoint(s, s * 10, 0) for s in range(1, 9))
+    u1 = UnitDescriptor(1, (1,), (33_333,), 16, 16, ident, prefixes, 48, 0, 5, False, ReferenceDependency(0, 0))
+    u2 = UnitDescriptor(2, (2,), (66_666,), 16, 16, ident, prefixes, 48, 0, 5, False, ReferenceDependency(1, 0))
+
+    dec = _FakeIncDec()
+    rx = ProgressiveReceiver(dec, ident, caps)
+    pb = Playback(hello, rx, lazy_render_lead_s=0.032, overlap_pre_decode=True, adaptive_suffix=True)
+    pb.begin_unit(intra)
+    pb.receive(ProgressivePacket(1, 0, 0, b"a" * 10), now=0.001)
+    j0 = pb.decode_ready(0.001)
+    assert j0 is not None
+    pb.decoded(j0, j0.run(dec), now=0.010)
+
+    # Unit 1: S1 starts Pass-1; S2..S6 arrive during Pass-1 -> Pass-2 decodes S1->S6 directly in ONE call!
+    pb.begin_unit(u1)
+    pb.receive(ProgressivePacket(1, 1, 0, b"b" * 10), now=0.020)
+    j1a = pb.decode_ready(0.020)
+    assert j1a is not None and (j1a.stage, j1a.offset, j1a.render) == (1, 0, False)
+    pb.receive(ProgressivePacket(1, 1, 10, b"c" * 50), now=0.025)  # S2..S6 arrive during Pass-1
+    pb.decoded(j1a, j1a.run(dec), now=0.033)
+    j1b = pb.decode_ready(0.033)
+    assert j1b is not None and (j1b.stage, j1b.offset, j1b.render) == (6, 10, True)
+    pb.decoded(j1b, j1b.run(dec), now=0.042)
+    assert rx.states[1].decoded_stage == 6 and rx.states[1].reference_committed
+    # Late S7..S8 after render must NOT trigger Pass-3 re-render
+    pb.receive(ProgressivePacket(1, 1, 60, b"d" * 20), now=0.045)
+    assert pb.decode_ready(0.045) is None
+
+    # Unit 2: S5 finishes Pass-2 before S6 arrives -> late S6 must NOT trigger Pass-3 re-render
+    pb.begin_unit(u2)
+    pb.receive(ProgressivePacket(1, 2, 0, b"e" * 50), now=0.060)
+    j2 = pb.decode_ready(0.060)
+    assert j2 is not None and (j2.stage, j2.offset, j2.render) == (5, 0, True)
+    pb.decoded(j2, j2.run(dec), now=0.075)
+    pb.receive(ProgressivePacket(1, 2, 50, b"f" * 10), now=0.078)
+    assert pb.decode_ready(0.078) is None
+
+    # Transport cancel_when_next_queued immediately cancels u1 TIER_OPT once u2 TIER_BASE is queued
+    sched = UdpSendScheduler(enable_fec=False, unit_ordered_opt=True)
+    sched.enqueue_data_span(1, 0, b"M" * 1500, tier=TIER_BASE)
+    sched.enqueue_data_span(1, 1500, b"O" * 1200, tier=TIER_OPT)
+    assert sched.prune_expired_optional(
+        {1: 0.50}, now=0.05, pacing_bps=1_000_000.0, one_way_s=0.01, decode_s=0.015,
+        cancel_when_next_queued=True, self_slack_margin_s=0.025,
+    ) == []
+    sched.enqueue_data_span(2, 0, b"N" * 1500, tier=TIER_BASE)
+    cancelled = sched.prune_expired_optional(
+        {1: 0.50, 2: 0.55}, now=0.05, pacing_bps=1_000_000.0, one_way_s=0.01, decode_s=0.015,
+        cancel_when_next_queued=True, self_slack_margin_s=0.025,
+    )
+    assert cancelled == [(1, 1500, 1200)]
+
+
+def test_adaptive_suffix_stream_sender_no_late_drip_after_prune() -> None:
+    from fractions import Fraction
+
+    from sumi.backends.contracts import (
+        CodecIdentity,
+        EncodedUnit,
+        ReferenceDependency,
+        UnitDescriptor,
+    )
+    from sumi.backends.registry import BackendConfig
+    from sumi.config import Config, NetworkConfig, StreamingConfig
+    from sumi.protocol import DATA, UNIT
+
+    ident = CodecIdentity("pht_ld", "drec", "0" * 40, ("0" * 64,), "cfg")
+    caps = CodecCapabilities(1, 8, 5, (48,), incremental_entropy_decode=True)
+    hello = Hello(1, ident, caps, 1920, 1080, Fraction(30), (0, 33_333, 66_666), "live", 150)
+    cfg = Config(
+        BackendConfig("pht_ld", "drec", 8, 5),
+        NetworkConfig(bandwidth_mbps=10.0, initial_estimate_mbps=10.0, rtt_ms=12.0, transport="udp"),
+        StreamingConfig(
+            mode="live", policy="deadline_mpc", delay_ms=150,
+            cancel_post_encode_opt=True, overlap_pre_decode=True, adaptive_suffix=True,
+        ),
+    ).validate()
+    rows = [
+        {"intra": False, "qp": 48, "reference_stage": 5, "stage": 5, "wire_bytes_per_frame": 10_000, "vmaf": 92.0, "decode_ms": 11.0},
+        {"intra": False, "qp": 48, "reference_stage": 5, "stage": 6, "wire_bytes_per_frame": 11_000, "vmaf": 92.7, "decode_ms": 11.5},
+        {"intra": False, "qp": 48, "reference_stage": 5, "stage": 7, "wire_bytes_per_frame": 11_200, "vmaf": 92.7, "decode_ms": 11.8},
+        {"intra": False, "qp": 48, "reference_stage": 5, "stage": 8, "wire_bytes_per_frame": 11_250, "vmaf": 92.69, "decode_ms": 12.0},
+    ]
+    prior = StagePriorEstimator(rows=rows, ref_tier_rows=rows)
+    sched = AdaptiveScheduler(Policy.MPC, prior, prior, vod=False, adaptive_suffix=True)
+    tx = StreamSender(hello, cfg, sched)
+    tx.hello_sent = True
+
+    pts = tuple(PrefixPoint(s, 2000 * s if s <= 5 else 10_000 + 1000 * (s - 5), 0) for s in range(1, 9))
+    d1 = UnitDescriptor(1, (1,), (33_333,), 1920, 1080, ident, pts, 48, 0, 5, False, ReferenceDependency(0, 0))
+    tx.offer(EncodedUnit(d1, b"X" * d1.full_size), now=0.055)
+    # Inject active loss so suffix is pruned at initial evaluation
+    tx.last_tcp = {"loss_ewma": 0.05, "rtt_ms": 12.0, "min_rtt_ms": 12.0, "rttvar_ms": 1.0, "idle_rttvar_ms": 1.0}
+    m_unit = tx.message(0.055, 0.055)
+    assert m_unit is not None and m_unit[4:5] == UNIT
+    m_base = tx.message(0.055, 0.055)
+    assert m_base is not None and m_base[4:5] == DATA
+    assert tx.pending[1].queued_offset == d1.end_offset(5)
+    # Immediate suffix check sees loss=0.05 -> prunes and marks suffix_evaluated=True
+    assert tx.message(0.055, 0.063) is None
+    assert tx.pending[1].suffix_evaluated is True
+    # Even if loss clears 15 ms later, unit 1 must NOT drip late S6 bytes
+    tx.last_tcp["loss_ewma"] = 0.0
+    assert tx.message(0.070, 0.070) is None
+
+
 
 
 
