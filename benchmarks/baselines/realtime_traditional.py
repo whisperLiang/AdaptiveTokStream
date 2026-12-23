@@ -486,10 +486,12 @@ class _X264Pic(ctypes.Structure):
     ]
 
 
-def _load_x264_lib() -> tuple[ctypes.CDLL, Any]:
+def _load_x264_lib(library: Path | None = None) -> tuple[ctypes.CDLL, Any]:
     candidates = sorted(glob.glob(str(Path(av.__file__).resolve().parent.parent / "av.libs/libx264-*.so.*")))
     candidates += sorted(glob.glob(str(ROOT / "artifacts/env/native/av.libs/libx264-*.so.*")))
     candidates += ["libx264.so.165", "libx264.so.164", "libx264.so.163", "libx264.so"]
+    if library is not None:
+        candidates = [str(library)]
     last_err: Exception | None = None
     for path in candidates:
         try:
@@ -521,8 +523,9 @@ class RealtimeX264Encoder:
         qp_max: int | None = None,
         threads: int | None = None,
         sliced_threads: bool = False,
+        library: Path | None = None,
     ):
-        self.lib, open_fn = _load_x264_lib()
+        self.lib, open_fn = _load_x264_lib(library)
         self.lib.x264_param_default_preset.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
         self.lib.x264_param_default_preset.restype = ctypes.c_int
         self.lib.x264_param_parse.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]

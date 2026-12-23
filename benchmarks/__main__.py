@@ -7,6 +7,7 @@ import importlib
 import sys
 
 SUITES = {
+    "motivation": "benchmarks.motivation",
     "cohort": "benchmarks.freeze_cohort",
     "paper-panel": "benchmarks.freeze_paper_panel",
     "pilot-mechanism": "benchmarks.pilot_mechanism",
