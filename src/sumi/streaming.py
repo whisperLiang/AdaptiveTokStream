@@ -90,6 +90,8 @@ class Pending:
     abandoned: bool = False
     cancelled_from_offset: int | None = None
     suffix_evaluated: bool = False
+    budget_bytes: float = 0.0
+    qp_capped: bool = False
 
 
 class StreamSender:
@@ -127,6 +129,8 @@ class StreamSender:
         self._kernel_last_queue_cong_at: float = -1e9
         self._last_encoded_qp: int | None = None
         self._last_inter_bytes: float | None = None
+        self._last_intra_frame: int = 0
+        self._pending_plan_meta: dict[int, tuple[float, bool]] = {}
         self.complexity_scale: float = 1.0
         self._complexity_window: deque[float] = deque(maxlen=3)
         self._next_vod_gop = 0
@@ -364,7 +368,12 @@ class StreamSender:
             if not d.is_intra:
                 return
             self.suspended_until_intra = False
-        self.pending[d.unit_id] = Pending(unit)
+        if d.is_intra:
+            self._last_intra_frame = int(d.frame_ids[0])
+        bud_b, qp_cap = self._pending_plan_meta.pop(d.unit_id, (0.0, False))
+        self.pending[d.unit_id] = Pending(
+            unit, budget_bytes=bud_b, qp_capped=qp_cap,
+        )
         if d.qp is not None:
             self._last_encoded_qp = int(d.qp)
         if not d.is_intra:
@@ -570,7 +579,8 @@ class StreamSender:
                          harmonic_goodput=harmonic, complexity_scale=c_scale,
                          congestion_alpha=alpha_cong_out, loss_ewma=loss_ewma,
                          queue_ms=q_ms, rttvar_ms=rttvar_val, recent_rtx=recent_rtx,
-                         frame_period_s=1.0 / max(1.0, float(self.hello.fps)))
+                         frame_period_s=1.0 / max(1.0, float(self.hello.fps)),
+                         notsent_bytes=self.kernel_notsent_bytes)
 
     def deadline(self, frame: int) -> float:
         return (self.hello.pts_us[frame] - self.hello.pts_us[0]) / 1e6 + (
@@ -609,6 +619,11 @@ class StreamSender:
             )
             if prediction is not None:
                 plan = qp, prediction.reference
+        is_bi_dynref = (
+            self.config.streaming.budget_aware_suffix
+            and self.hello.capabilities.reference_stage == 8
+        )
+        slew_capped = False
         if (
             not intra
             and self.config.streaming.qp is None
@@ -622,7 +637,25 @@ class StreamSender:
             if plan[0] > max_up:
                 capped = [q for q in self.hello.capabilities.qp_candidates if q <= max_up]
                 if capped:
-                    plan = (max(capped), plan[1])
+                    new_qp = max(capped)
+                    new_ref = min(plan[1], 2) if (is_bi_dynref and plan[1] > 2) else plan[1]
+                    plan = (new_qp, new_ref)
+                    slew_capped = True
+        gop = int(self.config.streaming.gop_frames)
+        near_periodic_intra = (
+            not intra and gop > 0 and (first - self._last_intra_frame) >= max(1, gop - 3)
+        )
+        if near_periodic_intra and is_bi_dynref and plan[1] > 2:
+            plan = (plan[0], 2)
+        qp_capped = (
+            not intra
+            and not near_periodic_intra
+            and plan[0] is not None
+            and bool(self.hello.capabilities.qp_candidates)
+            and int(plan[0]) >= max(self.hello.capabilities.qp_candidates)
+            and (not is_bi_dynref or plan[1] >= 4)
+        )
+        self._pending_plan_meta[first] = (float(allocation.budget_bytes), bool(qp_capped))
         if intra:
             self._intra_start = now
             if first == self._refresh_unit:
@@ -635,6 +668,7 @@ class StreamSender:
         self.events.append({
             "kind": "ENCODING_PLAN", "unit": first, "time": now, "intra": intra,
             "qp": plan[0], "reference_stage": plan[1], "deadline": deadline,
+            "qp_capped": qp_capped, "slew_capped": slew_capped,
             "reference_before_joint": original_ref, "inter_encode_s": self._inter_encode_s,
             "display_prediction": asdict(prediction) if prediction is not None else None,
             "duration_s": duration, "pending": len(self.pending), "max_units": self.max_units,
@@ -743,7 +777,8 @@ class StreamSender:
         d = pending.unit.descriptor
         frame = min(max(self.playback_frame, d.frame_ids[0]), d.frame_ids[-1])
         return UnitView(d, pending.queued_offset, pending.acked_offset, pending.decoded_stage,
-                        self.deadline(frame), d.reference_stage > 0 and not pending.reference_committed)
+                        self.deadline(frame), d.reference_stage > 0 and not pending.reference_committed,
+                        pending.budget_bytes, pending.qp_capped)
 
     def _data(self, decision, now: float, state: SendState) -> bytes:
         p = self.pending[decision.unit_id]

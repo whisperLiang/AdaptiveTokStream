@@ -366,7 +366,10 @@ class Playback:
         if not render or self.lazy_render_lead_s is None:
             return ready_at
         d = state.descriptor
-        if self.receiver.capabilities.incremental_entropy_decode and target >= self._effective_full_stage(d):
+        if self.receiver.capabilities.incremental_entropy_decode and (
+            target >= self._effective_full_stage(d)
+            or (self.adaptive_suffix and target >= d.reference_stage)
+        ):
             return ready_at
         due = self.nominal(d.frame_ids[0]) + self.stall_seconds
         release_at = due - self._effective_lazy_lead_s(state, target)
@@ -391,7 +394,7 @@ class Playback:
         # stages are mandatory (k_ref >= effective_full), wait for the atomic mandatory prefix
         # instead of triggering a premature two-pass decode; otherwise allow last-chance rescue.
         if self.hello.mode == "live" and d.reference_stage > 0 and target < d.reference_stage:
-            if d.reference_stage >= effective_full:
+            if d.reference_stage >= effective_full or self.adaptive_suffix:
                 return None
             emergency_lead = min(self.lazy_render_lead_s or 0.018, 0.018)
             if (due - now) <= emergency_lead + 1e-9:
@@ -425,7 +428,12 @@ class Playback:
             self.hello.mode == "live"
             and needs_ref
             and target >= d.reference_stage
-            and (d.reference_stage >= 5 or (due - now) <= (eff_lead if self._is_multi_session_progressive() else 0.045))
+            and (
+                self.adaptive_suffix
+                or self.overlap_pre_decode
+                or d.reference_stage >= 5
+                or (due - now) <= (eff_lead if self._is_multi_session_progressive() else 0.045)
+            )
         )
         if (
             ((self.receiver.capabilities.incremental_entropy_decode or (self._is_multi_session_progressive() and state.frames is None))

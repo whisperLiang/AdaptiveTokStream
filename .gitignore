@@ -11,6 +11,7 @@ mutants/
 third_party/grace/
 third_party/mae/
 paper/
+paper_zh/
 
 # High-resolution raster exports are reproducible with scripts/plot_unified.py.
 /results/unified/figures/*.tiff

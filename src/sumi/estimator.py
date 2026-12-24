@@ -264,6 +264,111 @@ class StagePriorEstimator:
                 best_plan = (qp, k_ref)
         return best_plan
 
+    def choose_bi_dynamic_plan(
+        self,
+        *,
+        count: int,
+        budget_bytes: float,
+        sustained_budget_bytes: float,
+        eff_bytes_s: float,
+        candidates: tuple[int, ...],
+        allow_promo: bool,
+        complexity_scale: float = 1.0,
+        compact_ld: bool = False,
+    ) -> tuple[int, int]:
+        """Jointly select (qp, k_ref in {2, 4, 8}) for Band-Interleaved reference-promoted suffixes.
+
+        Under constrained/lossy/queued links (allow_promo=False), anchors to the compact
+        spatial-complete base reference (k_ref=2, with emergency k_ref=1 survival at min_qp).
+        Under clean links with headroom (allow_promo=True), promotes suffix bands directly into
+        the committed reference (k_ref=4 or k_ref=8) when doing so yields genuine calibrated RD
+        gains within safe headroom.
+        """
+        scale = max(0.12, float(complexity_scale))
+        eff_gp = max(1.0, float(eff_bytes_s))
+        grouped: dict[tuple[int, int], dict[int, dict]] = {}
+        for row in self.ref_tier_rows:
+            if row["intra"] or row["qp"] not in candidates:
+                continue
+            key = (int(row["qp"]), int(row["reference_stage"]))
+            grouped.setdefault(key, {})[int(row["stage"])] = row
+        if not grouped:
+            qp = self.choose_qp(
+                intra=False, count=count, budget_bytes=budget_bytes,
+                candidates=candidates, reference_stage=2, full=False,
+                complexity_scale=scale, compact_ld=compact_ld,
+            )
+            return qp, 2
+
+        # 1. Compute base Band-Interleaved (k_ref=2, with emergency k_ref=1 survival at min_qp) plan.
+        min_qp = min(candidates)
+        min_r2_row = grouped.get((min_qp, 2), {}).get(2)
+        min_r2_cost = (
+            _row_cost(min_r2_row, count, scale, compact_ld=compact_ld)
+            if min_r2_row is not None else None
+        )
+        allow_min_r1 = (min_r2_cost is None) or (sustained_budget_bytes < min_r2_cost)
+        r2_costs: dict[tuple[int, int], float] = {}
+        r2_feasible: list[tuple[int, int]] = []
+        for (qp, kr), smap in grouped.items():
+            if kr not in (1, 2):
+                continue
+            if kr == 1 and (qp > min_qp or not allow_min_r1):
+                continue
+            ref_row = smap.get(kr)
+            if ref_row is None:
+                continue
+            c = _row_cost(ref_row, count, scale, compact_ld=compact_ld)
+            r2_costs[(qp, kr)] = c
+            if c <= budget_bytes:
+                r2_feasible.append((qp, kr))
+        if not r2_feasible:
+            return min(r2_costs, key=lambda k: (r2_costs[k], -k[1]))
+        feas_r2_qps = {q for (q, kr) in r2_feasible if kr == 2}
+        r2_feasible = [(q, kr) for (q, kr) in r2_feasible if kr == 2 or q not in feas_r2_qps]
+        best_r2_key: tuple[float, int, float] | None = None
+        best_r2 = r2_feasible[0]
+        for (qp, kr) in r2_feasible:
+            smap = grouped[(qp, kr)]
+            # Preserve headroom-aware k_ref=2 QP ranking (prevents min-QP collapses).
+            bv = max(
+                _row_vmaf(r) for stg, r in smap.items()
+                if stg >= kr and _row_cost(r, count, scale, compact_ld=compact_ld) <= budget_bytes
+            )
+            rk = (bv, int(kr == 2), -r2_costs[(qp, kr)])
+            if best_r2_key is None or rk > best_r2_key:
+                best_r2_key = rk
+                best_r2 = (qp, kr)
+
+        # 2. Zero-opportunity-cost reference promotion (strictly at QP == QP_max):
+        # Never sacrifice QP to promote k_ref; promote r=2 -> r=4 -> r=8 only when
+        # the r=2 baseline has already saturated at max_qp and spare headroom safely
+        # accommodates the stronger committed reference with a >=20-25% cushion intact.
+        max_qp = max(candidates)
+        if not allow_promo or best_r2[1] < 2 or best_r2[0] < max_qp:
+            return best_r2
+
+        best_plan = best_r2
+        best_realized_vmaf = _row_vmaf(grouped[best_r2][2])
+        c2 = r2_costs[best_r2]
+
+        for kr, bud_frac, sbud_frac, max_extra_s, min_gain in (
+            (4, 0.75, 0.58, 0.008, 0.25),
+            (8, 0.72, 0.55, 0.010, 0.15),
+        ):
+            row_k = grouped.get((max_qp, kr), {}).get(kr)
+            if row_k is None:
+                continue
+            ck = _row_cost(row_k, count, scale, compact_ld=compact_ld)
+            cap = min(bud_frac * budget_bytes, sbud_frac * sustained_budget_bytes)
+            if ck > cap or max(0.0, ck - c2) / eff_gp > max_extra_s:
+                continue
+            vk = _row_vmaf(row_k)
+            if vk >= best_realized_vmaf + min_gain:
+                best_plan = (max_qp, kr)
+                best_realized_vmaf = vk
+        return best_plan
+
     def _rate_points(self, intra, candidates, stage, full) -> dict[int, dict]:
         points: dict[int, dict] = {}
         for row in self.rows:

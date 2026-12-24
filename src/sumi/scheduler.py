@@ -61,6 +61,8 @@ class UnitView:
     decoded_stage: int
     deadline: float
     reference_needed: bool
+    budget_bytes: float = 0.0
+    qp_capped: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +83,7 @@ class SendState:
     rttvar_ms: float = 0.0
     recent_rtx: bool = False
     frame_period_s: float = 1.0 / 30.0
+    notsent_bytes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +120,7 @@ class AdaptiveScheduler:
                  safe_buffer_s: float = 4.0, lazy_render_lead_s: float = 0.25,
                  max_useful_stage: int | None = None,
                  adaptive_suffix: bool = False,
+                 budget_aware_suffix: bool = False,
                  oracle_service: Callable[[int, float], float] | None = None):
         if (policy is Policy.ORACLE) != (oracle_service is not None):
             raise ValueError("only the restricted oracle receives a future service function")
@@ -130,6 +134,7 @@ class AdaptiveScheduler:
         self.lazy_render_lead_s = lazy_render_lead_s
         self.max_useful_stage = max_useful_stage
         self.adaptive_suffix = adaptive_suffix
+        self.budget_aware_suffix = budget_aware_suffix
         self.oracle_service = oracle_service
         self.locked_stages: dict[int, int] = {}
 
@@ -200,6 +205,36 @@ class AdaptiveScheduler:
                 complexity_scale=state.complexity_scale,
             )
             return qp, 1
+        if (
+            self.budget_aware_suffix
+            and not unit_intra
+            and allow_dynamic_ref
+            and caps.reference_stage == 8
+            and self.policy not in (Policy.QP_ONLY, Policy.FULL_ONLY, Policy.STAGE5_ONLY)
+        ):
+            eff_gp = max(
+                1.0,
+                min(state.goodput, state.harmonic_goodput)
+                if state.harmonic_goodput > 0 else state.goodput,
+            )
+            allow_promo = (
+                state.loss_ewma < 0.005
+                and not state.recent_rtx
+                and state.congestion_alpha < 0.12
+                and state.queue_ms < 3.0
+                and (state.notsent_bytes / eff_gp) <= 0.018
+                and allocation.slack_s >= 0.070
+            )
+            return self.prior.choose_bi_dynamic_plan(
+                count=count,
+                budget_bytes=allocation.budget_bytes,
+                sustained_budget_bytes=allocation.sustained_budget_bytes,
+                eff_bytes_s=eff_gp,
+                candidates=caps.qp_candidates,
+                allow_promo=allow_promo,
+                complexity_scale=state.complexity_scale,
+                compact_ld=compact_ld,
+            )
         return self.prior.choose_encoding_plan(
             intra=unit_intra,
             count=count,
@@ -281,6 +316,94 @@ class AdaptiveScheduler:
         )
         return Decision(d.unit_id, stage, offset, stop, finish, estimate.utility)
 
+    def _budget_aware_suffix_options(
+        self,
+        view: UnitView,
+        state: SendState,
+        link: float,
+        gpu: float,
+        floor: int,
+        ceiling: int,
+        existing: int,
+    ) -> tuple[Decision, ...]:
+        """Zero-opportunity-cost, RD-gated suffix admission paired with FP16 display decode.
+
+        Admits post-reference display suffixes strictly when the encoder is QP-ceiling
+        saturated (qp == QP_max, not immediately preceding a periodic I-frame) and the
+        link has zero pre-existing backlog. Below QP_max, raising BI-S2 QP yields ~4.3x
+        higher VMAF/kB plus persistent temporal reference gains, so display-only suffixes
+        never cannibalize reference QP ramps.
+        """
+        d = view.descriptor
+        if existing < floor:
+            return (self._cost(view, floor, link, gpu, state),)
+        if view.decoded_stage >= floor:
+            return ()
+        # Principle 1 (Zero-Opportunity-Cost): Only emit display suffixes at QP ceiling
+        # (encoder cannot allocate spare bandwidth to higher QP; pre-intra frames excluded).
+        if not view.qp_capped:
+            return ()
+        # Principle 2 (Clean Link & Capacity Conservation): Rate-normalized pre-existing
+        # pacer drain (<= 6 ms) plus combined backlog+frame capacity cap (<= 70% sustained)
+        # prevents both S2<->S8 flickering on low-RTT wired links and QP drops on frame t+1.
+        if (
+            state.loss_ewma >= 0.005
+            or state.recent_rtx
+            or state.congestion_alpha >= 0.12
+            or state.queue_ms >= 3.0
+        ):
+            return ()
+        eff_gp = (
+            min(state.goodput, state.harmonic_goodput)
+            if state.harmonic_goodput > 0 else state.goodput
+        )
+        eff_gp = max(1.0, eff_gp)
+        if state.notsent_bytes / eff_gp > 0.006:
+            return ()
+        sustained_frame_bytes = max(1.0, eff_gp * max(1e-4, state.frame_period_s))
+        frame_budget = view.budget_bytes if view.budget_bytes > 0 else sustained_frame_bytes
+        base_wire = data_wire_bytes(d.end_offset(floor))
+        cap_total_wire = min(0.58 * sustained_frame_bytes, 0.75 * frame_budget)
+        max_suffix_tx_s = 0.008
+        min_suffix_wire = 200
+        min_gain_util = 0.08     # >= +0.20 VMAF over base
+        min_marg_vmaf_kb = 0.15  # marginal VMAF / kB threshold
+        jitter_s = min(0.036, max(0.0, 2.0 * state.rttvar_ms / 1000.0))
+        extra_suffix_dec_s = 0.001   # FP16 TensorCore display-only suffix decode (~0.48 ms)
+        min_slack_s = 0.055
+        est_floor = self.quality.estimate(d, floor, content=self.policy.content)
+        dec_s = max(est_floor.decode_ms, state.observed_decode_ms) / 1000.0
+        cur_util = self.quality.estimate(d, existing, content=self.policy.content).utility
+        best_kept_util = cur_util
+        best_kept_wire = base_wire
+        kept: list[Decision] = []
+        for k in range(existing + 1, ceiling + 1):
+            opt = self._cost(view, k, link, gpu, state)
+            total_wire = data_wire_bytes(d.end_offset(k))
+            suffix_wire = max(0, total_wire - base_wire)
+            if state.unconfirmed_bytes + total_wire > cap_total_wire:
+                continue
+            if suffix_wire < min_suffix_wire:
+                continue
+            if suffix_wire / eff_gp > max_suffix_tx_s:
+                continue
+            cons_arrival = link + data_wire_bytes(opt.stop - opt.offset) / eff_gp + state.one_way + jitter_s
+            cons_finish = max(cons_arrival, gpu) + dec_s + extra_suffix_dec_s
+            if view.deadline - cons_finish < min_slack_s:
+                continue
+            if opt.utility - cur_util < min_gain_util:
+                continue
+            step_util = opt.utility - best_kept_util
+            if kept and step_util < 0.02:
+                continue
+            step_dkb = max(0.25, (total_wire - best_kept_wire) / 1000.0)
+            if (step_util * 2.5) / step_dkb < min_marg_vmaf_kb:
+                continue
+            kept.append(opt)
+            best_kept_util = opt.utility
+            best_kept_wire = total_wire
+        return tuple(kept)
+
     def _adaptive_suffix_options(
         self,
         view: UnitView,
@@ -292,6 +415,8 @@ class AdaptiveScheduler:
         existing: int,
     ) -> tuple[Decision, ...]:
         """Network-, slack-, and marginal-utility-gated post-reference suffix admission (e.g. S6..S8)."""
+        if self.budget_aware_suffix:
+            return self._budget_aware_suffix_options(view, state, link, gpu, floor, ceiling, existing)
         d = view.descriptor
         # Always emit the mandatory pinned reference prefix [0, ref_end) atomically as one TIER_BASE span.
         if existing < floor:

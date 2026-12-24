@@ -62,13 +62,34 @@ class PHTTokBackend(PredictiveRuntime):
         drec_spec_path = directory / "drec_spec_v1.json"
         drec_spec_mod = None
         orig_load_drec_spec = None
+        self.band_interleaved = False
         if self.precision == "drec" and drec_spec_path.is_file():
             drec_spec_mod = upstream_import("pht_tok.drec.spec")
             orig_load_drec_spec = drec_spec_mod.load_drec_spec
             local_drec_spec = orig_load_drec_spec(drec_spec_path)
+            self.band_interleaved = (
+                self.mode_name == "ld"
+                and any(
+                    m.kind.endswith("ld") and int(m.activation_bits.get("band_interleaved", 0)) != 0
+                    for m in local_drec_spec.models.values()
+                )
+            )
             drec_spec_mod.load_drec_spec = (
                 lambda path=None, _s=local_drec_spec, _orig=orig_load_drec_spec: _s if path is None else _orig(path)
             )
+            if self.band_interleaved:
+                packer_mod: Any = upstream_import("pht_tok.drec.packer")
+                if not getattr(packer_mod.pack_dmc_ld_drec, "_bi_wrapped", False):
+                    _orig_pack_ld = packer_mod.pack_dmc_ld_drec
+
+                    def _pack_ld_with_bi(sd: Any, spec: Any, skip_th: float, dev: Any) -> Any:
+                        tensors, ints = _orig_pack_ld(sd, spec, skip_th, dev)
+                        if int(spec.activation_bits.get("band_interleaved", 0)) != 0:
+                            ints["band_interleaved"] = 1
+                        return tensors, ints
+
+                    _pack_ld_with_bi._bi_wrapped = True  # type: ignore[attr-defined]
+                    packer_mod.pack_dmc_ld_drec = _pack_ld_with_bi
         try:
             self.endpoint = api.PHTTok(
                 backend=self.mode_name,
@@ -110,11 +131,60 @@ class PHTTokBackend(PredictiveRuntime):
         return PHTDecoder(self)
 
 
-def _attach_layout_cache(peer: Any, cache: dict[tuple[int, int], Any]) -> None:
+def _attach_layout_cache(
+    peer: Any,
+    cache: dict[tuple[int, int], Any],
+    *,
+    band_interleaved: bool = False,
+    torch_mod: Any = None,
+) -> None:
     """Reuse stateless resolution-keyed PHT Layout across reset() calls to avoid Frame-0 stalls."""
+    import numpy as np
+
     codec_mod = upstream_import("pht_tok.codec")
     layout_cls = codec_mod.Layout
     ref_key_cls = codec_mod.ReferenceKey
+    bi_order = (0, 4, 1, 5, 2, 6, 3, 7)
+
+    def _patch_bi_layout(layout: Any) -> None:
+        assert torch_mod is not None
+
+        def _bi_layer_order(layers: int) -> tuple[Any, Any]:
+            if layers != 8:
+                raise ValueError("band_interleaved layout requires layers=8")
+            key = ("bi", layers)
+            cached = layout._layer_orders.get(key)
+            if cached is not None:
+                return cached
+            order_np, bounds_np = layout.plan.flat_order(layers)
+            slices = [order_np[bounds_np[i] : bounds_np[i + 1]] for i in bi_order]
+            bi_order_np = np.concatenate(slices)
+            bi_bounds_np = np.array([0, *np.cumsum([len(s) for s in slices])], dtype=np.int64)
+            order_gpu = torch_mod.from_numpy(bi_order_np).to(device=layout.device, dtype=torch_mod.int64)
+            bounds_gpu = torch_mod.from_numpy(bi_bounds_np).to(device=layout.device, dtype=torch_mod.int64)
+            cached = (order_gpu, bounds_gpu)
+            layout._layer_orders[key] = cached
+            return cached
+
+        def _bi_spatial_mask(layers: int, k_ref: int) -> Any:
+            if layers != 8:
+                raise ValueError("band_interleaved layout requires layers=8")
+            key = ("bi", layers, k_ref)
+            cached = layout._spatial_masks.get(key)
+            if cached is not None:
+                return cached
+            ch_idx = torch_mod.arange(layout.channels, device=layout.device).view(1, layout.channels, 1, 1)
+            band_of_ch = (ch_idx % 64) // 16
+            acc = torch_mod.zeros_like(layout.masks[0], dtype=torch_mod.float16)
+            for st in range(k_ref):
+                m_idx, b_idx = divmod(bi_order[st], 4)
+                acc = acc + (layout.masks[m_idx] & (band_of_ch == b_idx)).to(torch_mod.float16)
+            cached = acc.contiguous(memory_format=torch_mod.channels_last)
+            layout._spatial_masks[key] = cached
+            return cached
+
+        layout.layer_order = _bi_layer_order
+        layout.spatial_mask = _bi_spatial_mask
 
     def _install_cached(header: Any, reconstructed: Any) -> None:
         peer.adapter.initialize(reconstructed)
@@ -123,6 +193,8 @@ def _attach_layout_cache(peer: Any, cache: dict[tuple[int, int], Any]) -> None:
         layout = cache.get(dims)
         if layout is None:
             layout = layout_cls(peer.adapter)
+            if band_interleaved:
+                _patch_bi_layout(layout)
             cache[dims] = layout
         else:
             layout.dense_gpu.zero_()
@@ -139,7 +211,10 @@ class PHTEncoder:
         self.lane = CudaLane(backend.torch, backend.device)
         self.peer = backend.endpoint.create_pht_encoder()
         self._layout_cache: dict[tuple[int, int], Any] = {}
-        _attach_layout_cache(self.peer, self._layout_cache)
+        _attach_layout_cache(
+            self.peer, self._layout_cache,
+            band_interleaved=backend.band_interleaved, torch_mod=backend.torch,
+        )
         self.timeline = PredictiveTimeline(backend.capabilities, backend.reset_interval)
 
     def encode(self, frames: FrameBatch, *, qp: int | None = None,
@@ -181,8 +256,30 @@ class PHTDecoder:
         self.lane = CudaLane(backend.torch, backend.device)
         self.peer = backend.endpoint.create_pht_decoder()
         self._layout_cache: dict[tuple[int, int], Any] = {}
-        _attach_layout_cache(self.peer, self._layout_cache)
+        _attach_layout_cache(
+            self.peer, self._layout_cache,
+            band_interleaved=backend.band_interleaved, torch_mod=backend.torch,
+        )
+        self._install_fast_display_suffix()
         self.active: UnitDescriptor | None = None
+
+    def _install_fast_display_suffix(self) -> None:
+        """Use the FP16 TensorCore display-only suffix decoder when rendering k > k_ref.
+
+        Leaves INT16 DREC reference buffers (m_memory, m_feature_p, m_feature_i)
+        completely untouched (bit-exact zero drift) while cutting extra suffix GPU
+        latency from ~4.1 ms (second INT16 decoder) to <0.8 ms (FP16 TensorCore).
+        """
+        adapter = self.peer.adapter
+        if self.backend.mode_name == "ld" and hasattr(adapter.proxy, "pht_render_display"):
+            orig_render = adapter.render
+
+            def _fast_display_render(header: Any, stage: int, residuals: Any, *, display: bool) -> list[Any]:
+                if display and stage > header.k_ref:
+                    return [adapter.proxy.pht_render_display(residuals, header.qp, stage, header.mode.layers)]
+                return orig_render(header, stage, residuals, display=display)
+
+            adapter.render = _fast_display_render
 
     def _check_header(self, d: UnitDescriptor, payload: bytes) -> None:
         b = self.backend

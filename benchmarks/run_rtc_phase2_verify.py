@@ -84,6 +84,14 @@ CODEC_WORKERS = {
         "prior": CAL_ROOT / "pht_ld_r1_kref1_l8/stage-prior.json",
         "ext_site": EXT_DUAL,
     },
+    "pht_ld_bi_kref8": {
+        "backend": "pht_ld",
+        "layers": 8,
+        "reference_stage": 8,
+        "checkpoint": ROOT / "artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1",
+        "prior": ROOT / "artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_kref8_l8/stage-prior.json",
+        "ext_site": str(ROOT / "artifacts/bi_s1s5_experiment/pht_build/dual/site"),
+    },
     "grace_webrtc": {
         "backend": "grace_webrtc",
         "layers": None,
@@ -192,6 +200,22 @@ METHOD_SPECS = {
         "selective_prefix_split": False,
         "cancel_post_encode_opt": True,
         "adaptive_suffix": True,
+        "qp": None,
+    },
+    # Primary Sumi-BI-DynRef configuration: Band-Interleaved L8 with dynamic reference
+    # promotion (k_ref in {1, 2, 4, 8}), Pass-1 overlap, FP16 display suffix, and
+    # zero-opportunity-cost RD-gated suffix admission.
+    "PHT_bi_dynref": {
+        "runner": "neural",
+        "codec_key": "pht_ld_bi_kref8",
+        "policy": "deadline_mpc",
+        "joint_reference": False,
+        "compact_ld": True,
+        "overlap_pre_decode": True,
+        "selective_prefix_split": False,
+        "cancel_post_encode_opt": True,
+        "adaptive_suffix": True,
+        "budget_aware_suffix": True,
         "qp": None,
     },
     "SUMI_PHT_v3_kref1": {
@@ -532,6 +556,7 @@ def build_config(job: dict[str, Any]):
             cancel_post_encode_opt=cancel_opt,
             overlap_pre_decode=bool(spec.get("overlap_pre_decode", False)),
             adaptive_suffix=bool(spec.get("adaptive_suffix", False)),
+            budget_aware_suffix=bool(spec.get("budget_aware_suffix", False)),
             max_useful_stage=spec.get("max_useful_stage"),
             live_catch_up=bool(job.get("live_catch_up", spec.get("live_catch_up", True))),
             immediate_retire=bool(job.get("immediate_retire", spec.get("immediate_retire", True))),
@@ -689,6 +714,7 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
         "pht_ld_v3_kref5": "PHT_v3_k5_Overlap",
         "pht_ld_v3_kref1": "SUMI_PHT_v3_kref1",
         "pht_ld_r1_kref1": "SUMI_PHT_r1_kref1",
+        "pht_ld_bi_kref8": "PHT_bi_dynref",
     }[codec_key]
     cfg0 = build_config({"method": sample_method, "initial_mbps": 4.0, "delay_ms": 200})
     _seed(cfg0.seed)

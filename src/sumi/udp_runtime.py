@@ -599,12 +599,16 @@ class UdpSenderRuntime:
             if not p.abandoned
         }
         adaptive_suffix = self.cfg.streaming.adaptive_suffix
+        suffix_dec_margin = (
+            0.001 if self.cfg.streaming.budget_aware_suffix
+            else (0.005 if adaptive_suffix else 0.0)
+        )
         cancelled = self.udp.prune_expired_optional(
             deadlines,
             now,
             eff_rate,
             self.cc.srtt_ms / 2000.0,
-            max(self.tx.decoder_ms, 14.0) / 1000.0 + (0.005 if adaptive_suffix else 0.0),
+            max(self.tx.decoder_ms, 14.0) / 1000.0 + suffix_dec_margin,
             stage_bounds=stage_bounds,
             cancel_when_next_queued=adaptive_suffix,
             self_slack_margin_s=0.025 if adaptive_suffix else 0.0,
@@ -878,7 +882,7 @@ class UdpSenderRuntime:
             dyn_ref = bool(
                 getattr(self.encoder, "supports_dynamic_reference", False)
                 and self.tx.scheduler.policy.stage_stepping
-                and not self.cfg.streaming.adaptive_suffix
+                and (not self.cfg.streaming.adaptive_suffix or self.cfg.streaming.budget_aware_suffix)
             )
             qp, ref_stage = self.tx.choose_encoding_plan(
                 frame, len(frames.frame_ids), intra=intra, now=now,

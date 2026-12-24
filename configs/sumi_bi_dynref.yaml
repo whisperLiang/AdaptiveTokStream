@@ -1,0 +1,37 @@
+# Sumi-BI-DynRef primary live configuration: Band-Interleaved L8 PHT-LD weights
+# (causal Band-0 spatial prior + FP16 TensorCore display suffix) over real Linux
+# kernel non-HOL-blocking UDP with dynamic reference promotion (k_ref in {1, 2, 4, 8}),
+# Pass-1 overlapped pre-decode, zero-opportunity-cost RD-gated suffix admission,
+# compact LD wire framing, and conditional XOR-FEC/UEP.
+codec:
+  backend: pht_ld
+  checkpoint: ../artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1
+  variant: drec
+  layers: 8
+  reference_stage: 8
+  device: cuda:0
+network:
+  pacing: kernel
+  transport: udp
+  udp_fec: true
+  initial_estimate_mbps: 3.0
+  rtt_ms: 35.0
+  jitter_ms: 5.0
+streaming:
+  mode: live
+  policy: deadline_mpc
+  delay_ms: 150
+  gop_frames: 129
+  feedback_ms: 100
+  max_units: null
+  immediate_retire: true
+  live_catch_up: true
+  joint_reference: false
+  compact_ld: true
+  selective_prefix_split: false
+  defer_periodic_intra: true
+  cancel_post_encode_opt: true
+  overlap_pre_decode: true
+  adaptive_suffix: true
+  budget_aware_suffix: true
+seed: 272026

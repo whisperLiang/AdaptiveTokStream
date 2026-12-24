@@ -69,6 +69,7 @@ class StreamingConfig:
     cancel_post_encode_opt: bool = False
     overlap_pre_decode: bool = False
     adaptive_suffix: bool = False
+    budget_aware_suffix: bool = False
     max_useful_stage: int | None = None
 
     def __post_init__(self) -> None:
@@ -88,7 +89,8 @@ class StreamingConfig:
                 or type(self.defer_periodic_intra) is not bool
                 or type(self.cancel_post_encode_opt) is not bool
                 or type(self.overlap_pre_decode) is not bool
-                or type(self.adaptive_suffix) is not bool):
+                or type(self.adaptive_suffix) is not bool
+                or type(self.budget_aware_suffix) is not bool):
             raise TypeError("LD optimization switches must be booleans")
         if self.max_useful_stage is not None and (
             type(self.max_useful_stage) is not int or not 1 <= self.max_useful_stage <= 32
@@ -134,14 +136,14 @@ class Config:
             raise ValueError("defer_periodic_intra requires live mode")
         if self.streaming.compact_ld and (
             self.streaming.mode != "live" or self.codec.backend != "pht_ld"
-            or caps.layers != 8 or caps.reference_stage != 5
+            or caps.layers != 8 or caps.reference_stage not in (2, 5, 8)
         ):
-            raise ValueError("compact_ld requires live PHT-LD L8 with reference stage 5")
+            raise ValueError("compact_ld requires live PHT-LD L8 with reference stage 2, 5, or 8")
         if (self.streaming.joint_reference or self.streaming.selective_prefix_split
                 or self.streaming.cancel_post_encode_opt):
             if (self.streaming.mode != "live" or self.codec.backend != "pht_ld"
-                    or caps.layers != 8 or caps.reference_stage not in (1, 5)):
-                raise ValueError("LD optimizations require live PHT-LD L8 with reference stage 1 or 5")
+                    or caps.layers != 8 or caps.reference_stage not in (1, 2, 5, 8)):
+                raise ValueError("LD optimizations require live PHT-LD L8 with reference stage 1, 2, 5, or 8")
             if self.streaming.policy != "deadline_mpc":
                 raise ValueError("LD optimizations require deadline_mpc")
         if self.streaming.overlap_pre_decode and (
@@ -158,11 +160,13 @@ class Config:
             self.streaming.mode != "live"
             or self.streaming.policy != "deadline_mpc"
             or not self.streaming.cancel_post_encode_opt
-            or caps.layers <= caps.reference_stage
+            or (caps.layers < caps.reference_stage if self.streaming.budget_aware_suffix else caps.layers <= caps.reference_stage)
         ):
             raise ValueError(
                 "adaptive_suffix requires live deadline_mpc with cancel_post_encode_opt and suffix stages"
             )
+        if self.streaming.budget_aware_suffix and not self.streaming.adaptive_suffix:
+            raise ValueError("budget_aware_suffix requires adaptive_suffix")
         if self.streaming.max_useful_stage is not None and not 1 <= self.streaming.max_useful_stage <= caps.layers:
             raise ValueError("max_useful_stage must be in [1, layers]")
         if self.streaming.policy == "stage5_only" and (
