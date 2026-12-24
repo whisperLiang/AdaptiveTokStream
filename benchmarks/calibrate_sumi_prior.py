@@ -1,4 +1,4 @@
-"""Calibrate frozen 56-QP Sumi-BI-DynRef prior (k_ref in {1, 2, 4, 8}) on the 4 calibration videos."""
+"""Calibrate frozen 56-QP Sumi prior (k_ref in {1, 2, 4, 8}) on the 4 calibration videos."""
 
 from __future__ import annotations
 

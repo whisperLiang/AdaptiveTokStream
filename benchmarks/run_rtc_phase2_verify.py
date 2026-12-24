@@ -1,4 +1,4 @@
-"""Phase 2 minimal scientific verification: Kernel-UDP PHT-Tok (k_ref=1,5) vs Native Dynamic-QP+ and H.264."""
+"""Kernel-UDP live RTC runner and method registry for Sumi, Native, and external baselines."""
 
 from __future__ import annotations
 
@@ -24,9 +24,7 @@ from benchmarks.run_ld_p0 import ROOT, TIMEOUT, WarmPeer, shutdown
 
 PY_NATIVE = os.environ.get("SUMI_NATIVE_PYTHON", sys.executable)
 EXT_DUAL = os.environ.get("SUMI_EXTENSION_DIR", str(Path.home() / "CP-AdapTok/.build/pht-tok/dual/site"))
-PHT_V2_WEIGHTS = ROOT / "artifacts/weights/pht_tok_ld_v2_joint"
 PHT_V3_WEIGHTS = ROOT / "artifacts/weights/pht_tok_ld_v3_dual"
-PHT_R1_WEIGHTS = ROOT / "artifacts/weights/pht_tok_ld_r1_sfu"
 NATIVE_WEIGHTS = Path(os.environ.get("SUMI_OFFICIAL_WEIGHTS", Path.home() / "CP-AdapTok/checkpoints"))
 CAL_ROOT = ROOT / "artifacts/dynamic_streaming_eval/calibration"
 COHORT_MANIFEST = ROOT / "artifacts/dynamic_streaming_eval/manifests/video_cohorts.json"
@@ -44,44 +42,12 @@ CODEC_WORKERS = {
         "prior": CAL_ROOT / "native_ld/stage-prior.json",
         "ext_site": EXT_DUAL,
     },
-    "pht_ld_v2_kref5": {
-        "backend": "pht_ld",
-        "layers": 8,
-        "reference_stage": 5,
-        "checkpoint": PHT_V2_WEIGHTS,
-        "prior": CAL_ROOT / "pht_ld_v2_l8/stage-prior.json",
-        "ext_site": EXT_DUAL,
-    },
-    "pht_ld_v2_kref1": {
-        "backend": "pht_ld",
-        "layers": 8,
-        "reference_stage": 1,
-        "checkpoint": PHT_V2_WEIGHTS,
-        "prior": CAL_ROOT / "pht_ld_v2_kref1_l8/stage-prior.json",
-        "ext_site": EXT_DUAL,
-    },
     "pht_ld_v3_kref5": {
         "backend": "pht_ld",
         "layers": 8,
         "reference_stage": 5,
         "checkpoint": PHT_V3_WEIGHTS,
         "prior": CAL_ROOT / "pht_ld_v3_l8/stage-prior.json",
-        "ext_site": EXT_DUAL,
-    },
-    "pht_ld_v3_kref1": {
-        "backend": "pht_ld",
-        "layers": 8,
-        "reference_stage": 1,
-        "checkpoint": PHT_V3_WEIGHTS,
-        "prior": CAL_ROOT / "pht_ld_v3_kref1_l8/stage-prior.json",
-        "ext_site": EXT_DUAL,
-    },
-    "pht_ld_r1_kref1": {
-        "backend": "pht_ld",
-        "layers": 8,
-        "reference_stage": 1,
-        "checkpoint": PHT_R1_WEIGHTS,
-        "prior": CAL_ROOT / "pht_ld_r1_kref1_l8/stage-prior.json",
         "ext_site": EXT_DUAL,
     },
     "pht_ld_bi_kref8": {
@@ -103,7 +69,9 @@ CODEC_WORKERS = {
 }
 
 METHOD_SPECS = {
-    "Native_Dynamic_QP": {
+    # Matched monolithic neural baseline: DCVC-UF LD with Dense-QP (8..63),
+    # congestion-deferred periodic intra, and leaky-bucket phase-aware rate control.
+    "Native": {
         "runner": "neural",
         "codec_key": "native_ld",
         "policy": "qp_only",
@@ -111,85 +79,29 @@ METHOD_SPECS = {
         "compact_ld": False,
         "selective_prefix_split": False,
         "cancel_post_encode_opt": False,
-        "defer_periodic_intra": False,
-        "live_catch_up": False,
-        "immediate_retire": False,
+        "leaky_bucket_budget": True,
         "qp": None,
     },
-    "Native_Dynamic_QP_Plus": {
+    # Primary Sumi configuration: Band-Interleaved L8 PHT-LD with leaky-bucket
+    # phase-aware rate control, unified joint (QP, k_ref in {1, 2, 4, 8}) RD planner
+    # with jitter-adjusted enhancement capacity, Pass-1 overlap, FP16 display suffix,
+    # and cancelable Suffix-as-a-Probe.
+    "Sumi": {
         "runner": "neural",
-        "codec_key": "native_ld",
-        "policy": "qp_only",
-        "joint_reference": False,
-        "compact_ld": False,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": False,
-        "qp": None,
-    },
-    "PHT_v2_FullOnly": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v2_kref1",
-        "policy": "full_only",
-        "joint_reference": False,
-        "compact_ld": False,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": False,
-        "qp": None,
-    },
-    "SUMI_PHT_v2_kref5": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v2_kref5",
+        "codec_key": "pht_ld_bi_kref8",
         "policy": "deadline_mpc",
-        "joint_reference": True,
-        "compact_ld": True,
-        "selective_prefix_split": True,
-        "cancel_post_encode_opt": False,
-        "qp": None,
-    },
-    "SUMI_PHT_v2_kref1": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v2_kref1",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "max_useful_stage": 5,
-        "compact_ld": False,
-        "selective_prefix_split": True,
-        "cancel_post_encode_opt": True,
-        "qp": None,
-    },
-    "PHT_v3_FullOnly": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v3_kref5",
-        "policy": "full_only",
-        "joint_reference": False,
-        "compact_ld": True,
-        "overlap_pre_decode": False,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": False,
-        "qp": None,
-    },
-    "PHT_v3_k5_Atomic": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v3_kref5",
-        "policy": "stage5_only",
-        "joint_reference": False,
-        "compact_ld": True,
-        "overlap_pre_decode": False,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": False,
-        "qp": None,
-    },
-    "PHT_v3_k5_Overlap": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v3_kref5",
-        "policy": "stage5_only",
         "joint_reference": False,
         "compact_ld": True,
         "overlap_pre_decode": True,
         "selective_prefix_split": False,
-        "cancel_post_encode_opt": False,
+        "cancel_post_encode_opt": True,
+        "adaptive_suffix": True,
+        "leaky_bucket_budget": True,
+        "unified_rd_planner": True,
+        "suffix_probe": True,
         "qp": None,
     },
+    # Sequential progressive baseline (Sumi-Seq r=5): mandatory S1-S5 + Pass-1 overlap + dynamic S6-S8.
     "PHT_v3_k5_AdaptiveSuffix": {
         "runner": "neural",
         "codec_key": "pht_ld_v3_kref5",
@@ -200,56 +112,6 @@ METHOD_SPECS = {
         "selective_prefix_split": False,
         "cancel_post_encode_opt": True,
         "adaptive_suffix": True,
-        "qp": None,
-    },
-    # Primary Sumi-BI-DynRef configuration: Band-Interleaved L8 with dynamic reference
-    # promotion (k_ref in {1, 2, 4, 8}), Pass-1 overlap, FP16 display suffix, and
-    # zero-opportunity-cost RD-gated suffix admission.
-    "PHT_bi_dynref": {
-        "runner": "neural",
-        "codec_key": "pht_ld_bi_kref8",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "compact_ld": True,
-        "overlap_pre_decode": True,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": True,
-        "adaptive_suffix": True,
-        "budget_aware_suffix": True,
-        "qp": None,
-    },
-    "SUMI_PHT_v3_kref1": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v3_kref1",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "max_useful_stage": 5,
-        "compact_ld": False,
-        "selective_prefix_split": True,
-        "cancel_post_encode_opt": True,
-        "qp": None,
-    },
-    "PHT_v2_Progressive": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v2_kref1",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "compact_ld": False,
-        "selective_prefix_split": True,
-        "cancel_post_encode_opt": True,
-        "defer_periodic_intra": False,
-        "live_catch_up": False,
-        "immediate_retire": False,
-        "qp": None,
-    },
-    "SUMI_PHT_r1_kref1": {
-        "runner": "neural",
-        "codec_key": "pht_ld_r1_kref1",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "compact_ld": False,
-        "selective_prefix_split": True,
-        "cancel_post_encode_opt": True,
         "qp": None,
     },
     "H264_WebRTC_GCC": {
@@ -264,86 +126,16 @@ METHOD_SPECS = {
         "runner": "neural",
         "codec_key": "grace_webrtc",
     },
-    "LockedQP48_FullOnly": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v2_kref1",
-        "policy": "full_only",
-        "joint_reference": False,
-        "compact_ld": False,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": False,
-        "qp": 48,
-    },
-    "LockedQP48_SUMI_kref1": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v2_kref1",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "compact_ld": False,
-        "selective_prefix_split": True,
-        "cancel_post_encode_opt": True,
-        "qp": 48,
-    },
-    "LockedQP48_FullOnly_v3": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v3_kref1",
-        "policy": "full_only",
-        "joint_reference": False,
-        "compact_ld": False,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": False,
-        "qp": 48,
-    },
-    "LockedQP48_SUMI_v3_kref1": {
-        "runner": "neural",
-        "codec_key": "pht_ld_v3_kref1",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "max_useful_stage": 5,
-        "compact_ld": False,
-        "selective_prefix_split": True,
-        "cancel_post_encode_opt": True,
-        "qp": 48,
-    },
 }
 
 PRIMARY_METHODS = (
-    "Native_Dynamic_QP_Plus",
-    "PHT_v2_FullOnly",
-    "SUMI_PHT_v2_kref5",
-    "SUMI_PHT_v2_kref1",
-    "SUMI_PHT_r1_kref1",
+    "Native",
+    "Sumi",
+    "PHT_v3_k5_AdaptiveSuffix",
     "H264_WebRTC_GCC",
     "H264_MAE_Style",
 )
-PHASE2B_METHODS = (
-    "Native_Dynamic_QP_Plus",
-    "PHT_v2_FullOnly",
-    "SUMI_PHT_v2_kref5",
-    "SUMI_PHT_v2_kref1",
-    "SUMI_PHT_r1_kref1",
-    "H264_MAE_Style",
-)
-PHASE2C_METHODS = (
-    "Native_Dynamic_QP_Plus",
-    "PHT_v2_FullOnly",
-    "SUMI_PHT_v2_kref1",
-    "H264_WebRTC_GCC",
-    "H264_MAE_Style",
-)
-LOCKED_QP_METHODS = ("LockedQP48_FullOnly", "LockedQP48_SUMI_kref1")
-LOCKED_QP_SCENARIOS = {
-    "cliff_10to2_150ms",
-    "cliff_5to0p8_150ms",
-    "cliff_6to1p5_200ms",
-    "osc_250ms_200ms",
-    "cliff_10to2_150ms_p1",
-    "cliff_5to0p8_150ms_p1",
-}
-CORE_NEURAL_METHODS = ("Native_Dynamic_QP_Plus", "PHT_v2_FullOnly", "SUMI_PHT_v2_kref1")
-CORE_NEURAL_METHODS_V3 = ("Native_Dynamic_QP_Plus", "PHT_v3_k5_Atomic", "PHT_v3_k5_Overlap")
-EXP2_V3_METHODS = (*CORE_NEURAL_METHODS_V3, "H264_WebRTC_GCC", "H264_MAE_Style")
-LOCKED_QP_METHODS_V3 = ("LockedQP48_FullOnly_v3", "LockedQP48_SUMI_v3_kref1")
+CORE_NEURAL_METHODS = ("Native", "PHT_v3_k5_AdaptiveSuffix", "Sumi")
 
 
 def _worker_env(ext_site: str | None) -> dict[str, str]:
@@ -523,9 +315,6 @@ def build_config(job: dict[str, Any]):
     spec = METHOD_SPECS[job["method"]]
     cinfo = CODEC_WORKERS[spec["codec_key"]]
     backend = cinfo["backend"]
-    cancel_opt = spec["cancel_post_encode_opt"]
-    if job.get("profile") == "phase2b" and job["method"] == "SUMI_PHT_v2_kref5":
-        cancel_opt = True
     return Config(
         BackendConfig(
             backend,
@@ -553,10 +342,12 @@ def build_config(job: dict[str, Any]):
             compact_ld=spec["compact_ld"],
             selective_prefix_split=spec["selective_prefix_split"],
             defer_periodic_intra=bool(job.get("defer_periodic_intra", spec.get("defer_periodic_intra", True))),
-            cancel_post_encode_opt=cancel_opt,
+            cancel_post_encode_opt=spec["cancel_post_encode_opt"],
             overlap_pre_decode=bool(spec.get("overlap_pre_decode", False)),
             adaptive_suffix=bool(spec.get("adaptive_suffix", False)),
-            budget_aware_suffix=bool(spec.get("budget_aware_suffix", False)),
+            leaky_bucket_budget=bool(spec.get("leaky_bucket_budget", False)),
+            unified_rd_planner=bool(spec.get("unified_rd_planner", False)),
+            suffix_probe=bool(spec.get("suffix_probe", False)),
             max_useful_stage=spec.get("max_useful_stage"),
             live_catch_up=bool(job.get("live_catch_up", spec.get("live_catch_up", True))),
             immediate_retire=bool(job.get("immediate_retire", spec.get("immediate_retire", True))),
@@ -577,30 +368,10 @@ def plan_jobs(
     rng.shuffle(blocks)
     jobs: list[dict[str, Any]] = []
     for sc, vname in blocks:
-        if profile == "phase2b":
-            methods = list(PHASE2B_METHODS)
-        elif profile == "phase2c":
-            methods = list(PHASE2C_METHODS)
-            if sc["scenario"] in LOCKED_QP_SCENARIOS:
-                methods.extend(LOCKED_QP_METHODS)
-        elif profile == "exp2":
-            if sc["scenario"].endswith(("_p0", "_p2")):
-                methods = list(CORE_NEURAL_METHODS)
-            else:
-                methods = list(PHASE2C_METHODS)
-                if sc["scenario"] in LOCKED_QP_SCENARIOS:
-                    methods.extend(LOCKED_QP_METHODS)
-        elif profile == "exp2_v3":
-            if sc["scenario"].endswith(("_p0", "_p2")):
-                methods = list(CORE_NEURAL_METHODS_V3)
-            else:
-                methods = list(EXP2_V3_METHODS)
-                if sc["scenario"] in LOCKED_QP_SCENARIOS:
-                    methods.extend(LOCKED_QP_METHODS_V3)
+        if profile == "exp2" and sc["scenario"].endswith(("_p0", "_p2")):
+            methods = list(CORE_NEURAL_METHODS)
         else:
             methods = list(PRIMARY_METHODS)
-            if sc["scenario"] in LOCKED_QP_SCENARIOS:
-                methods.extend(LOCKED_QP_METHODS)
         rng.shuffle(methods)
         for m in methods:
             spec = METHOD_SPECS[m]
@@ -708,13 +479,9 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
 
     audit = rt.ReceiverReadAudit() if role == "rx" else None
     sample_method = {
-        "native_ld": "Native_Dynamic_QP_Plus",
-        "pht_ld_v2_kref5": "SUMI_PHT_v2_kref5",
-        "pht_ld_v2_kref1": "SUMI_PHT_v2_kref1",
-        "pht_ld_v3_kref5": "PHT_v3_k5_Overlap",
-        "pht_ld_v3_kref1": "SUMI_PHT_v3_kref1",
-        "pht_ld_r1_kref1": "SUMI_PHT_r1_kref1",
-        "pht_ld_bi_kref8": "PHT_bi_dynref",
+        "native_ld": "Native",
+        "pht_ld_v3_kref5": "PHT_v3_k5_AdaptiveSuffix",
+        "pht_ld_bi_kref8": "Sumi",
     }[codec_key]
     cfg0 = build_config({"method": sample_method, "initial_mbps": 4.0, "delay_ms": 200})
     _seed(cfg0.seed)
@@ -986,13 +753,9 @@ def plot_cliff_5panel(
 
     video = "ReadySteadyGo"
     compare = [
-        ("Native_Dynamic_QP_Plus", "#555555", "--"),
-        ("PHT_v3_k5_Atomic", "#1f77b4", "-."),
-        ("PHT_v3_k5_Overlap", "#2ca02c", "-"),
-        ("PHT_v2_FullOnly", "#1f77b4", "-."),
-        ("SUMI_PHT_v2_kref5", "#ff7f0e", "-."),
-        ("SUMI_PHT_v2_kref1", "#2ca02c", "-"),
-        ("SUMI_PHT_r1_kref1", "#d62728", "-"),
+        ("Native", "#555555", "--"),
+        ("PHT_v3_k5_AdaptiveSuffix", "#1f77b4", "-."),
+        ("Sumi", "#2ca02c", "-"),
         ("H264_WebRTC_GCC", "#8c564b", ":"),
         ("H264_MAE_Style", "#9467bd", ":"),
     ]
@@ -1094,14 +857,13 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in rows:
         grouped.setdefault((r["scenario"], r["method"]), []).append(r)
-    if profile in ("exp2", "exp2_v3"):
-        core_set = CORE_NEURAL_METHODS_V3 if profile == "exp2_v3" else CORE_NEURAL_METHODS
+    if profile == "exp2":
         for prefix, pooled_name in (
             ("cliff_10to2_150ms_p", "cliff_10to2_pooled_3phase"),
             ("cliff_5to0p8_150ms_p", "cliff_5to0p8_pooled_3phase"),
         ):
             for r in rows:
-                if r["scenario"].startswith(prefix) and r["method"] in core_set:
+                if r["scenario"].startswith(prefix) and r["method"] in CORE_NEURAL_METHODS:
                     grouped.setdefault((pooled_name, r["method"]), []).append(r)
 
     agg_rows: dict[str, dict[str, dict[str, Any]]] = {}
@@ -1125,15 +887,9 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
         }
 
     deltas: dict[str, dict[str, Any]] = {}
-    full_name = "PHT_v3_FullOnly" if profile == "exp2_v3" else "PHT_v2_FullOnly"
-    cands = (
-        ("PHT_v3_k5_Overlap", "PHT_v3_k5_Atomic")
-        if profile == "exp2_v3"
-        else ("SUMI_PHT_v2_kref1", "SUMI_PHT_r1_kref1", "SUMI_PHT_v2_kref5")
-    )
+    cands = ("Sumi", "PHT_v3_k5_AdaptiveSuffix")
     for sc, m_map in agg_rows.items():
-        nat = m_map.get("Native_Dynamic_QP_Plus")
-        full = m_map.get(full_name)
+        nat = m_map.get("Native")
         deltas[sc] = {}
         for cand in cands:
             if cand not in m_map:
@@ -1147,33 +903,7 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
                     "d_dmr": round((c["deadline_miss_rate"] or 0) - (nat["deadline_miss_rate"] or 0), 4),
                     "d_qoe": round((c["qoe"] or 0) - (nat["qoe"] or 0), 4),
                 }
-            if full:
-                d_entry["vs_pht_fullonly"] = {
-                    "d_vmaf": round((c["mean_vmaf"] or 0) - (full["mean_vmaf"] or 0), 3),
-                    "d_age95_ms": round((c["l_e2e_age_p95_ms"] or 0) - (full["l_e2e_age_p95_ms"] or 0), 2),
-                    "d_dmr": round((c["deadline_miss_rate"] or 0) - (full["deadline_miss_rate"] or 0), 4),
-                    "d_qoe": round((c["qoe"] or 0) - (full["qoe"] or 0), 4),
-                }
             deltas[sc][cand] = d_entry
-
-    locked_deltas: dict[str, Any] = {}
-    lf_name, la_name = (
-        ("LockedQP48_FullOnly_v3", "LockedQP48_SUMI_v3_kref1")
-        if profile == "exp2_v3"
-        else ("LockedQP48_FullOnly", "LockedQP48_SUMI_kref1")
-    )
-    for sc in sorted(LOCKED_QP_SCENARIOS):
-        m_map = agg_rows.get(sc, {})
-        lf, la = m_map.get(lf_name), m_map.get(la_name)
-        if lf and la:
-            locked_deltas[sc] = {
-                "d_vmaf": round((la["mean_vmaf"] or 0) - (lf["mean_vmaf"] or 0), 3),
-                "d_fps": round((la["playback_fps"] or 0) - (lf["playback_fps"] or 0), 3),
-                "d_dmr": round((la["deadline_miss_rate"] or 0) - (lf["deadline_miss_rate"] or 0), 4),
-                "d_age95_ms": round((la["l_e2e_age_p95_ms"] or 0) - (lf["l_e2e_age_p95_ms"] or 0), 2),
-                "d_qoe": round((la["qoe"] or 0) - (lf["qoe"] or 0), 4),
-                "cancelled_opt_bytes": la["cancelled_opt_bytes"],
-            }
 
     summary_obj = {
         "total_runs": len(rows),
@@ -1181,7 +911,6 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
         "all_rc_zero": all(r["tx_rc"] == 0 and r["rx_rc"] == 0 for r in rows),
         "by_scenario_method": agg_rows,
         "deltas_vs_baselines": deltas,
-        "locked_qp48_deltas": locked_deltas,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary_obj, indent=2))
 
@@ -1196,7 +925,7 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
 
     md = [f"# Phase 2 ({profile}) Kernel-UDP Verification Report\n"]
     md.append(f"- Total completed sessions: **{len(rows)}** | All `audit_zero_reads`: `{summary_obj['all_audit_zero']}` | All `rc==0`: `{summary_obj['all_rc_zero']}`\n")
-    method_order = list(dict.fromkeys((*PRIMARY_METHODS, *EXP2_V3_METHODS, *LOCKED_QP_METHODS, *LOCKED_QP_METHODS_V3)))
+    method_order = list(PRIMARY_METHODS)
     for sc, m_map in agg_rows.items():
         md.append(f"\n## Scenario: `{sc}`\n")
         md.append("| Method | VMAF | Worst10 VMAF | FPS | DMR | Stall | Age P95 (ms) | Eta | Cancel (B) | QoE |")
@@ -1210,14 +939,6 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
                 f"{x['deadline_miss_rate']:.4f} | {x['stall_ratio']:.4f} | {x['l_e2e_age_p95_ms']} | "
                 f"{x['eta_useful']:.3f} | {int(x['cancelled_opt_bytes'] or 0)} | {x['qoe']:.4f} |"
             )
-    md.append(f"\n## Locked-QP48 Mechanism Isolation (`{la_name} - {lf_name}`)\n")
-    md.append("| Scenario | dVMAF | dFPS | dDMR | dAge95 (ms) | dQoE | Cancel (B) |")
-    md.append("|---|---:|---:|---:|---:|---:|---:|")
-    for sc, ld in locked_deltas.items():
-        md.append(
-            f"| {sc} | {ld['d_vmaf']:+.2f} | {ld['d_fps']:+.2f} | {ld['d_dmr']:+.4f} | "
-            f"{ld['d_age95_ms']:+.2f} | {ld['d_qoe']:+.4f} | {int(ld['cancelled_opt_bytes'] or 0)} |"
-        )
     (out_dir / "PHASE2_REPORT.md").write_text("\n".join(md) + "\n")
     return summary_obj
 
@@ -1283,7 +1004,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=ROOT / "artifacts/rtc_eval/phase2")
-    parser.add_argument("--profile", choices=("phase2", "phase2b", "phase2c", "exp2", "exp2_v3"), default="phase2")
+    parser.add_argument("--profile", choices=("phase2", "exp2"), default="phase2")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     out = args.out.resolve()

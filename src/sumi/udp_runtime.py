@@ -449,7 +449,11 @@ class UdpSenderRuntime:
         self.assembly = FrameAssembler(
             video, tx.hello.capabilities, tx.hello.capabilities.effective_gop(cfg.streaming.gop_frames)
         )
-        self.cc = UdpCongestionControl(cfg.network.initial_estimate_mbps, cfg.network.rtt_ms)
+        self.cc = UdpCongestionControl(
+            cfg.network.initial_estimate_mbps,
+            cfg.network.rtt_ms,
+            suffix_probe=cfg.streaming.suffix_probe,
+        )
         self.udp = UdpSendScheduler(
             enable_fec=cfg.network.udp_fec,
             unit_ordered_opt=(tx.hello.capabilities.max_active_decode_sessions == 1),
@@ -549,13 +553,20 @@ class UdpSenderRuntime:
     def _sync_telemetry(self, now: float) -> float:
         queued = self.udp.queued_bytes()
         mand_queued = self.udp.mandatory_queued_bytes()
+        full_inf = self.udp.inflight_bytes()
         if now - self._last_telemetry_at >= 0.008 or self._last_telemetry_at < 0:
             ti = self.cc.telemetry_dict(
                 mand_queued if self.cfg.streaming.cancel_post_encode_opt else queued,
                 len(self.udp.unacked),
-                inflight_bytes=self.udp.inflight_bytes(),
+                inflight_bytes=full_inf,
                 now=now,
             )
+            if self.cfg.streaming.suffix_probe:
+                # Decouple cancelable low-priority probe suffixes from mandatory backlog accounting U.
+                ti["inflight_bytes"] = self.udp.mandatory_inflight_bytes()
+                ti["probe_credit_bytes"] = self.cc.probe_credit_bytes(
+                    now, queued_bytes=queued, inflight_bytes=full_inf
+                )
             self.tx.observe_kernel_telemetry(ti, now)
             self._last_telemetry_at = now
         if now - self._last_series_at >= 0.025 or self._last_series_at < 0:
@@ -600,7 +611,7 @@ class UdpSenderRuntime:
         }
         adaptive_suffix = self.cfg.streaming.adaptive_suffix
         suffix_dec_margin = (
-            0.001 if self.cfg.streaming.budget_aware_suffix
+            0.001 if self.cfg.streaming.suffix_probe
             else (0.005 if adaptive_suffix else 0.0)
         )
         cancelled = self.udp.prune_expired_optional(
@@ -882,7 +893,10 @@ class UdpSenderRuntime:
             dyn_ref = bool(
                 getattr(self.encoder, "supports_dynamic_reference", False)
                 and self.tx.scheduler.policy.stage_stepping
-                and (not self.cfg.streaming.adaptive_suffix or self.cfg.streaming.budget_aware_suffix)
+                and (
+                    not self.cfg.streaming.adaptive_suffix
+                    or self.cfg.streaming.unified_rd_planner
+                )
             )
             qp, ref_stage = self.tx.choose_encoding_plan(
                 frame, len(frames.frame_ids), intra=intra, now=now,

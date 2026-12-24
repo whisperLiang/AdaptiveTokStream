@@ -90,8 +90,6 @@ class Pending:
     abandoned: bool = False
     cancelled_from_offset: int | None = None
     suffix_evaluated: bool = False
-    budget_bytes: float = 0.0
-    qp_capped: bool = False
 
 
 class StreamSender:
@@ -128,11 +126,13 @@ class StreamSender:
         self._kernel_last_retrans_at: float = -1e9
         self._kernel_last_queue_cong_at: float = -1e9
         self._last_encoded_qp: int | None = None
+        self._last_encoded_ref_stage: int = 2
         self._last_inter_bytes: float | None = None
-        self._last_intra_frame: int = 0
-        self._pending_plan_meta: dict[int, tuple[float, bool]] = {}
         self.complexity_scale: float = 1.0
         self._complexity_window: deque[float] = deque(maxlen=3)
+        self._phase_complexity_scales: list[float] = [1.0, 1.0]
+        self._phase_complexity_windows: tuple[deque[float], deque[float]] = (deque(maxlen=3), deque(maxlen=3))
+        self.suffix_scale: float = 1.0
         self._next_vod_gop = 0
         self._pending_vod_units: deque[EncodedUnit] = deque()
         self._last_vod_qp: int | None = None
@@ -368,14 +368,11 @@ class StreamSender:
             if not d.is_intra:
                 return
             self.suspended_until_intra = False
-        if d.is_intra:
-            self._last_intra_frame = int(d.frame_ids[0])
-        bud_b, qp_cap = self._pending_plan_meta.pop(d.unit_id, (0.0, False))
-        self.pending[d.unit_id] = Pending(
-            unit, budget_bytes=bud_b, qp_capped=qp_cap,
-        )
+        self.pending[d.unit_id] = Pending(unit)
         if d.qp is not None:
             self._last_encoded_qp = int(d.qp)
+        if not d.is_intra and d.reference_stage > 0:
+            self._last_encoded_ref_stage = int(d.reference_stage)
         if not d.is_intra:
             cap_s = (
                 min(unit.descriptor.full_stage, self.config.streaming.max_useful_stage)
@@ -388,16 +385,24 @@ class StreamSender:
                 if d.unit_id > 0:
                     self._complexity_window.clear()
                     self.complexity_scale = 0.5 * self.complexity_scale + 0.5
+                    for ph in (0, 1):
+                        self._phase_complexity_windows[ph].clear()
+                        self._phase_complexity_scales[ph] = 0.5 * self._phase_complexity_scales[ph] + 0.5
             else:
                 from .scheduler import Policy
                 full = self.scheduler.policy in (Policy.QP_ONLY, Policy.FULL_ONLY)
-                k_target = d.full_stage if full else max(1, d.reference_stage)
+                unified = self.config.streaming.unified_rd_planner
+                # Under unified RD, track base-layer (k_ref<=2) complexity orthogonally from suffix energy gamma.
+                if unified:
+                    k_target = 1 if d.reference_stage == 1 else min(2, d.full_stage)
+                else:
+                    k_target = d.full_stage if full else max(1, d.reference_stage)
                 prior_bytes = self.scheduler.prior.expected_ref_bytes(
                     intra=False,
                     qp=d.qp,
                     reference_stage=k_target,
                     count=len(d.frame_ids),
-                    full=full,
+                    full=full and not unified,
                 )
                 if prior_bytes and prior_bytes > 0:
                     actual_bytes = float(data_wire_bytes(d.end_offset(k_target)))
@@ -405,6 +410,22 @@ class StreamSender:
                     self._complexity_window.append(ratio)
                     med = sorted(self._complexity_window)[len(self._complexity_window) // 2]
                     self.complexity_scale = 0.75 * self.complexity_scale + 0.25 * med
+                    if self.config.streaming.leaky_bucket_budget:
+                        ph = int(d.unit_id) & 1
+                        pw = self._phase_complexity_windows[ph]
+                        pw.append(ratio)
+                        pmed = sorted(pw)[len(pw) // 2]
+                        self._phase_complexity_scales[ph] = 0.75 * self._phase_complexity_scales[ph] + 0.25 * pmed
+                if unified and d.full_stage >= 8:
+                    o2 = d.end_offset(2)
+                    o8 = d.end_offset(8)
+                    cal_ratio = self.scheduler.prior.expected_suffix_ratio(
+                        qp=d.qp, reference_stage=max(2, d.reference_stage)
+                    )
+                    if o2 > 0 and o8 >= o2 and cal_ratio and cal_ratio > 0:
+                        obs_ratio = (o8 - o2) / float(o2)
+                        raw_gamma = min(2.0, max(0.25, obs_ratio / cal_ratio))
+                        self.suffix_scale = 0.75 * self.suffix_scale + 0.25 * raw_gamma
 
     def observe_kernel_telemetry(self, ti: dict[str, int | float], now: float) -> None:
         self.last_tcp = ti
@@ -574,13 +595,17 @@ class StreamSender:
         j_guard = min(rttvar_val, max(2.0, 1.8 * idle_rv) if idle_rv > 0 else 8.0)
         q_ms = max(0.0, rtt_val - (min_rtt_val + 1.8 * j_guard)) if (rtt_val > 0 and min_rtt_val > 0) else 0.0
         recent_rtx = self._kernel_last_retrans > 0 and (now - self._kernel_last_retrans_at) < 1.5
+        probe_credit = int(self.last_tcp.get("probe_credit_bytes", 0)) if self.config.streaming.suffix_probe else 0
         return SendState(now, available, decoder_available, est_gp, one_way,
                          unconfirmed, self.config.streaming.max_bytes, self.decoder_ms,
                          harmonic_goodput=harmonic, complexity_scale=c_scale,
                          congestion_alpha=alpha_cong_out, loss_ewma=loss_ewma,
                          queue_ms=q_ms, rttvar_ms=rttvar_val, recent_rtx=recent_rtx,
                          frame_period_s=1.0 / max(1.0, float(self.hello.fps)),
-                         notsent_bytes=self.kernel_notsent_bytes)
+                         notsent_bytes=self.kernel_notsent_bytes,
+                         suffix_scale=self.suffix_scale,
+                         prev_ref_stage=self._last_encoded_ref_stage,
+                         probe_credit_bytes=probe_credit)
 
     def deadline(self, frame: int) -> float:
         return (self.hello.pts_us[frame] - self.hello.pts_us[0]) / 1e6 + (
@@ -594,12 +619,43 @@ class StreamSender:
                              allow_dynamic_ref: bool = False) -> tuple[int | None, int]:
         began = perf_counter_ns()
         state = self.state(now, available)
+        if (
+            self.config.streaming.leaky_bucket_budget
+            and self.config.streaming.content_scaling
+            and not intra
+        ):
+            ph = int(first) & 1
+            if self._phase_complexity_windows[ph]:
+                state = SendState(
+                    state.now, state.available, state.decoder_available, state.goodput, state.one_way,
+                    state.unconfirmed_bytes, state.offered_credit, state.observed_decode_ms,
+                    harmonic_goodput=state.harmonic_goodput,
+                    complexity_scale=self._phase_complexity_scales[ph],
+                    congestion_alpha=state.congestion_alpha, loss_ewma=state.loss_ewma,
+                    queue_ms=state.queue_ms, rttvar_ms=state.rttvar_ms, recent_rtx=state.recent_rtx,
+                    frame_period_s=state.frame_period_s, notsent_bytes=state.notsent_bytes,
+                    suffix_scale=state.suffix_scale, prev_ref_stage=state.prev_ref_stage,
+                    probe_credit_bytes=state.probe_credit_bytes,
+                )
         deadline, duration = self.deadline(first), count / float(self.hello.fps)
         allocation = self.scheduler.encoding_budget(
-            state, deadline, duration, intra_boost=intra and self.hello.capabilities.stateful_reference,
+            state, deadline, duration,
+            intra_boost=intra and self.hello.capabilities.stateful_reference,
+            leaky_bucket=self.config.streaming.leaky_bucket_budget,
         )
         prediction = None
         full_ref = self.hello.capabilities.reference_stage
+        max_qp_slew = (
+            self._last_encoded_qp + 6
+            if (
+                self.config.streaming.unified_rd_planner
+                and not intra
+                and self.config.streaming.qp is None
+                and self._last_encoded_qp is not None
+                and len(self.hello.capabilities.qp_candidates) > 8
+            )
+            else None
+        )
         plan = self.scheduler.choose_encoding_plan(
             self.hello.capabilities, self.config.streaming.qp, intra=intra, count=count,
             state=state, deadline=deadline, duration=duration, allow_dynamic_ref=allow_dynamic_ref,
@@ -609,6 +665,7 @@ class StreamSender:
                 and self.hello.capabilities.reference_stage == 1
             ),
             compact_ld=self.config.streaming.compact_ld,
+            max_qp_slew=max_qp_slew,
         )
         qp, original_ref = plan
         if (self.config.streaming.joint_reference and not intra and allow_dynamic_ref
@@ -619,10 +676,6 @@ class StreamSender:
             )
             if prediction is not None:
                 plan = qp, prediction.reference
-        is_bi_dynref = (
-            self.config.streaming.budget_aware_suffix
-            and self.hello.capabilities.reference_stage == 8
-        )
         slew_capped = False
         if (
             not intra
@@ -637,25 +690,8 @@ class StreamSender:
             if plan[0] > max_up:
                 capped = [q for q in self.hello.capabilities.qp_candidates if q <= max_up]
                 if capped:
-                    new_qp = max(capped)
-                    new_ref = min(plan[1], 2) if (is_bi_dynref and plan[1] > 2) else plan[1]
-                    plan = (new_qp, new_ref)
+                    plan = (max(capped), plan[1])
                     slew_capped = True
-        gop = int(self.config.streaming.gop_frames)
-        near_periodic_intra = (
-            not intra and gop > 0 and (first - self._last_intra_frame) >= max(1, gop - 3)
-        )
-        if near_periodic_intra and is_bi_dynref and plan[1] > 2:
-            plan = (plan[0], 2)
-        qp_capped = (
-            not intra
-            and not near_periodic_intra
-            and plan[0] is not None
-            and bool(self.hello.capabilities.qp_candidates)
-            and int(plan[0]) >= max(self.hello.capabilities.qp_candidates)
-            and (not is_bi_dynref or plan[1] >= 4)
-        )
-        self._pending_plan_meta[first] = (float(allocation.budget_bytes), bool(qp_capped))
         if intra:
             self._intra_start = now
             if first == self._refresh_unit:
@@ -668,7 +704,7 @@ class StreamSender:
         self.events.append({
             "kind": "ENCODING_PLAN", "unit": first, "time": now, "intra": intra,
             "qp": plan[0], "reference_stage": plan[1], "deadline": deadline,
-            "qp_capped": qp_capped, "slew_capped": slew_capped,
+            "slew_capped": slew_capped,
             "reference_before_joint": original_ref, "inter_encode_s": self._inter_encode_s,
             "display_prediction": asdict(prediction) if prediction is not None else None,
             "duration_s": duration, "pending": len(self.pending), "max_units": self.max_units,
@@ -777,8 +813,7 @@ class StreamSender:
         d = pending.unit.descriptor
         frame = min(max(self.playback_frame, d.frame_ids[0]), d.frame_ids[-1])
         return UnitView(d, pending.queued_offset, pending.acked_offset, pending.decoded_stage,
-                        self.deadline(frame), d.reference_stage > 0 and not pending.reference_committed,
-                        pending.budget_bytes, pending.qp_capped)
+                        self.deadline(frame), d.reference_stage > 0 and not pending.reference_committed)
 
     def _data(self, decision, now: float, state: SendState) -> bytes:
         p = self.pending[decision.unit_id]

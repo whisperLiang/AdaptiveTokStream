@@ -1,4 +1,4 @@
-"""Full 198-block 6-method paired evaluation for converged PHT_v3_k5_Overlap and all baselines.
+"""Full 198-block 6-method paired evaluation runner and shared live UDP worker execution helpers.
 
 Evaluates on the canonical 198 blocks (artifacts/rtc_eval_v3_overlap/canonical_198_blocks.json):
   - main24    (24 traces x 3 videos = 72 blocks)
@@ -6,12 +6,12 @@ Evaluates on the canonical 198 blocks (artifacts/rtc_eval_v3_overlap/canonical_1
   - exp5      (6 loss profiles x 3 videos x 3 seeds = 54 blocks)
 
 Methods:
-  - Native_Dynamic_QP_Plus  (strong Dense-QP 8..63 + symmetric XOR-FEC neural baseline)
-  - PHT_v3_k5_Atomic        (k_ref=5, S5, compact_ld=True, w/o Overlap ablation)
-  - PHT_v3_k5_Overlap       (converged main method: compact_ld + P0 single-shot overlap)
-  - PHT_v3_FullOnly         (8-layer full progressive baseline, w/o truncation/overlap)
-  - H264_WebRTC_GCC         (traditional WebRTC GCC + low-latency x264 baseline)
-  - H264_MAE_Style          (MAE-NSDI-26 style real-time H.264 baseline)
+  - Native                    (Monolithic DCVC-UF LD + Dense-QP 8..63 + leaky-bucket rate control)
+  - Sumi                      (Primary Band-Interleaved L8 + unified RD planner + Suffix-as-a-Probe)
+  - PHT_v3_k5_AdaptiveSuffix  (Sequential Sumi-Seq r=5 progressive ablation baseline)
+  - H264_WebRTC_GCC           (Traditional WebRTC GCC + low-latency x264 baseline)
+  - H264_MAE_Style            (MAE-NSDI-26 style real-time H.264 baseline)
+  - GRACE_WebRTC              (GRACE NSDI'24 WebRTC/UDP baseline)
 """
 
 from __future__ import annotations
@@ -46,27 +46,20 @@ DEFAULT_OUT = ROOT / "artifacts/rtc_eval_v3_overlap"
 CANONICAL_MANIFEST = DEFAULT_OUT / "canonical_198_blocks.json"
 VIDEOS = ("ReadySteadyGo", "Beauty", "mae_lecture")
 METHODS = (
-    "Native_Dynamic_QP_Plus",
-    "PHT_v3_k5_Atomic",
-    "PHT_v3_k5_Overlap",
+    "Native",
+    "Sumi",
     "PHT_v3_k5_AdaptiveSuffix",
-    "PHT_v3_FullOnly",
     "H264_WebRTC_GCC",
     "H264_MAE_Style",
     "GRACE_WebRTC",
 )
 PAIRS = (
-    ("AS-A (AdapSuf vs Native+)", "PHT_v3_k5_AdaptiveSuffix", "Native_Dynamic_QP_Plus"),
-    ("AS-B (AdapSuf vs k5_Atomic)", "PHT_v3_k5_AdaptiveSuffix", "PHT_v3_k5_Atomic"),
-    ("AS-S5 (AdapSuf vs Overlap_S5)", "PHT_v3_k5_AdaptiveSuffix", "PHT_v3_k5_Overlap"),
-    ("AS-Full (AdapSuf vs FullOnly)", "PHT_v3_k5_AdaptiveSuffix", "PHT_v3_FullOnly"),
-    ("AS-GCC (AdapSuf vs H264_GCC)", "PHT_v3_k5_AdaptiveSuffix", "H264_WebRTC_GCC"),
-    ("AS-MAE (AdapSuf vs H264_MAE)", "PHT_v3_k5_AdaptiveSuffix", "H264_MAE_Style"),
-    ("AS-GRACE (AdapSuf vs GRACE)", "PHT_v3_k5_AdaptiveSuffix", "GRACE_WebRTC"),
-    ("C-A (Overlap vs Native+)", "PHT_v3_k5_Overlap", "Native_Dynamic_QP_Plus"),
-    ("C-B (pure P0 vs k5_Atomic)", "PHT_v3_k5_Overlap", "PHT_v3_k5_Atomic"),
-    ("C-Full (Overlap vs FullOnly)", "PHT_v3_k5_Overlap", "PHT_v3_FullOnly"),
-    ("B-A (compact_ld vs Native+)", "PHT_v3_k5_Atomic", "Native_Dynamic_QP_Plus"),
+    ("Sumi vs Native", "Sumi", "Native"),
+    ("Sumi vs Sumi-Seq(r=5)", "Sumi", "PHT_v3_k5_AdaptiveSuffix"),
+    ("Sumi vs H264_GCC", "Sumi", "H264_WebRTC_GCC"),
+    ("Sumi vs H264_MAE", "Sumi", "H264_MAE_Style"),
+    ("Sumi vs GRACE", "Sumi", "GRACE_WebRTC"),
+    ("Sumi-Seq(r=5) vs Native", "PHT_v3_k5_AdaptiveSuffix", "Native"),
 )
 
 
@@ -587,17 +580,18 @@ def main() -> int:
         cat_out: dict[str, Any] = {}
         print(f"  --- Breakdown by {key_field} ({split}) ---", flush=True)
         for cat, crs in sorted(by_cat.items()):
-            qa = float(np.mean([r["methods"]["Native_Dynamic_QP_Plus"]["qoe"] for r in crs]))
-            qb = float(np.mean([r["methods"]["PHT_v3_k5_Atomic"]["qoe"] for r in crs]))
-            qc = float(np.mean([r["methods"]["PHT_v3_k5_Overlap"]["qoe"] for r in crs]))
-            ovc = float(np.mean([r["methods"]["PHT_v3_k5_Overlap"]["overlap_pct"] for r in crs]))
+            q_nat = float(np.mean([r["methods"]["Native"]["qoe"] for r in crs]))
+            q_seq = float(np.mean([r["methods"]["PHT_v3_k5_AdaptiveSuffix"]["qoe"] for r in crs]))
+            q_sumi = float(np.mean([r["methods"]["Sumi"]["qoe"] for r in crs]))
+            ov_sumi = float(np.mean([r["methods"]["Sumi"]["overlap_pct"] for r in crs]))
             cat_out[cat] = {
-                "n": len(crs), "A": round(qa, 4), "B-A": round(qb - qa, 4),
-                "C-A": round(qc - qa, 4), "C-B": round(qc - qb, 4), "C_ov_pct": round(ovc, 1),
+                "n": len(crs), "Native": round(q_nat, 4), "Seq-Native": round(q_seq - q_nat, 4),
+                "Sumi-Native": round(q_sumi - q_nat, 4), "Sumi-Seq": round(q_sumi - q_seq, 4),
+                "Sumi_ov_pct": round(ov_sumi, 1),
             }
             print(
-                f"    {cat:22s} (N={len(crs):2d}) | A={qa:+.3f} | B-A={qb-qa:+.3f} "
-                f"C-A={qc-qa:+.3f} | C-B={qc-qb:+.3f} | C_ov={ovc:4.1f}%",
+                f"    {cat:22s} (N={len(crs):2d}) | Native={q_nat:+.3f} | Seq-Nat={q_seq-q_nat:+.3f} "
+                f"Sumi-Nat={q_sumi-q_nat:+.3f} | Sumi-Seq={q_sumi-q_seq:+.3f} | Sumi_ov={ov_sumi:4.1f}%",
                 flush=True,
             )
         split_sum["breakdown"] = cat_out

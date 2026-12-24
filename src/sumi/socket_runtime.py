@@ -671,7 +671,10 @@ class SenderRuntime:
             dyn_ref = bool(
                 getattr(self.encoder, "supports_dynamic_reference", False)
                 and self.tx.scheduler.policy.stage_stepping
-                and (not self.cfg.streaming.adaptive_suffix or self.cfg.streaming.budget_aware_suffix)
+                and (
+                    not self.cfg.streaming.adaptive_suffix
+                    or self.cfg.streaming.unified_rd_planner
+                )
             )
             qp, ref_stage = self.tx.choose_encoding_plan(
                 frame, len(frames.frame_ids), intra=intra, now=now,

@@ -62,7 +62,9 @@ def scheduler_for(cfg: Config, prior_path: Path | None, rd_path: Path | None,
                              lazy_render_lead_s=lead,
                              max_useful_stage=cfg.streaming.max_useful_stage,
                              adaptive_suffix=cfg.streaming.adaptive_suffix,
-                             budget_aware_suffix=cfg.streaming.budget_aware_suffix,
+                             leaky_bucket_budget=cfg.streaming.leaky_bucket_budget,
+                             unified_rd_planner=cfg.streaming.unified_rd_planner,
+                             suffix_probe=cfg.streaming.suffix_probe,
                              oracle_service=future_service)
 
 
@@ -308,7 +310,10 @@ class Simulation:
             dyn_ref = bool(
                 getattr(self.encoder, "supports_dynamic_reference", False)
                 and self.tx.scheduler.policy.stage_stepping
-                and (not self.config.streaming.adaptive_suffix or self.config.streaming.budget_aware_suffix)
+                and (
+                    not self.config.streaming.adaptive_suffix
+                    or self.config.streaming.unified_rd_planner
+                )
             )
             qp, ref_stage = self.tx.choose_encoding_plan(
                 frame, len(frames.frame_ids), intra=intra, now=self.now,

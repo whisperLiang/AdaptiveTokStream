@@ -1,0 +1,26 @@
+# Native matched monolithic neural baseline: DCVC-UF LD over real Linux kernel
+# non-HOL-blocking UDP with symmetric XOR-FEC, Dense-QP (8..63), congestion-deferred
+# periodic intra refresh, and matched leaky-bucket phase-aware rate control.
+codec:
+  backend: native_ld
+  variant: drec
+  device: cuda:0
+network:
+  pacing: kernel
+  transport: udp
+  udp_fec: true
+  initial_estimate_mbps: 3.0
+  rtt_ms: 35.0
+  jitter_ms: 5.0
+streaming:
+  mode: live
+  policy: qp_only
+  delay_ms: 150
+  gop_frames: 129
+  feedback_ms: 100
+  max_units: null
+  immediate_retire: true
+  live_catch_up: true
+  defer_periodic_intra: true
+  leaky_bucket_budget: true
+seed: 272026

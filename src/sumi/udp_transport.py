@@ -597,9 +597,19 @@ class UdpCongestionControl:
     MIN_RATE_BPS = 40_000.0  # 320 kbps floor
     MAX_RATE_BPS = 4_000_000.0  # 32 Mbps ceiling
 
-    def __init__(self, initial_mbps: float, rtt_ms: float, *, loss_backoff_thresh: float = 0.025) -> None:
+    def __init__(
+        self,
+        initial_mbps: float,
+        rtt_ms: float,
+        *,
+        loss_backoff_thresh: float = 0.025,
+        suffix_probe: bool = False,
+    ) -> None:
         self.pacing_bps = max(self.MIN_RATE_BPS, min(self.MAX_RATE_BPS, min(initial_mbps, 6.0) * 125_000.0))
         self._initial_bps = self.pacing_bps
+        self.suffix_probe = bool(suffix_probe)
+        self._probe_window_start = -1e9
+        self._probe_active_until = -1e9
         self.srtt_ms = max(5.0, float(rtt_ms))
         self.min_rtt_ms = self.srtt_ms
         self.rttvar_ms = 2.0
@@ -704,9 +714,24 @@ class UdpCongestionControl:
 
         if fb.rx_acked_bytes > self.bytes_acked:
             if self._last_fb_at >= 0 and now - self._last_fb_at >= 0.020:
-                inst = (fb.rx_acked_bytes - self._last_fb_acked) / (now - self._last_fb_at)
+                delta_acked = fb.rx_acked_bytes - self._last_fb_acked
+                inst = delta_acked / (now - self._last_fb_at)
                 if inst > 0:
-                    if allow_down or inst > self.delivery_bps:
+                    probe_recent = (
+                        self.suffix_probe
+                        and now <= self._probe_active_until + max(0.08, 2.5 * max(0.020, self.srtt_ms / 1000.0))
+                    )
+                    if (
+                        probe_recent
+                        and q_ms < 3.0
+                        and loss_now < 0.005
+                        and delta_acked >= 4 * MAX_CHUNK_BYTES
+                        and inst >= 0.72 * self.pacing_bps
+                    ):
+                        # Useful suffix-probe burst arrived cleanly without queueing: update delivery estimate.
+                        self.delivery_bps = max(self.delivery_bps, 0.50 * self.delivery_bps + 0.50 * inst)
+                        self._record_delivery(inst, now)
+                    elif allow_down or inst > self.delivery_bps:
                         alpha = 0.40 if inst < self.delivery_bps else 0.25
                         self.delivery_bps = (1.0 - alpha) * self.delivery_bps + alpha * inst
                         self._record_delivery(self.delivery_bps, now)
@@ -777,6 +802,13 @@ class UdpCongestionControl:
                     self.delivery_bps >= 0.82 * self.pacing_bps
                     and (queued_bytes > 0 or inflight_bytes >= 2 * MAX_CHUNK_BYTES)
                 )
+                or (
+                    self.suffix_probe
+                    and q_ms < 3.0
+                    and loss_now < 0.005
+                    and self.delivery_bps >= 0.80 * self.pacing_bps
+                    and now <= self._probe_active_until + max(0.08, 2.5 * rtt_s)
+                )
             )
         ):
             # Fast clean-link upward probe bounded within BBR 1.25x measured max delivery
@@ -816,6 +848,33 @@ class UdpCongestionControl:
                 rec_cap = min(rec_cap, max(self.pacing_bps, 1.35 * self.delivery_bps + 25_000.0))
             self.pacing_bps = min(rec_cap, self.pacing_bps * 1.08 + 8_000.0)
             self._last_increase_at = now
+
+    def probe_credit_bytes(self, now: float, *, queued_bytes: int, inflight_bytes: int) -> int:
+        """Periodic app-limited probe credit fulfilled by useful, cancelable progressive suffixes."""
+        if not self.suffix_probe or self.pacing_bps >= self.MAX_RATE_BPS:
+            return 0
+        jitter_guard = self._jitter_guard_ms()
+        q_ms = max(0.0, self.srtt_ms - (self.min_rtt_ms + 1.8 * jitter_guard))
+        if (
+            queued_bytes > 0
+            or q_ms >= 3.0
+            or self.rttvar_ms >= 10.0
+            or self.loss_ewma >= 0.005
+            or (self._last_decrease_at >= 0.0 and now - self._last_decrease_at < 0.45)
+        ):
+            self._probe_active_until = -1e9
+            return 0
+        # Only emit probe suffixes when delivery_bps is actually under-measured relative to pacing_bps.
+        if self._delivery_measured and self.delivery_bps >= 0.78 * self.pacing_bps:
+            return 0
+        if self._is_window_saturated(now, queued_bytes=queued_bytes, inflight_bytes=inflight_bytes):
+            return 0
+        if now > self._probe_active_until and now - self._probe_window_start >= 0.25:
+            self._probe_window_start = now
+            self._probe_active_until = now + 0.070
+        if now <= self._probe_active_until:
+            return int(min(18_000, max(4_000, 0.55 * self.pacing_bps / 30.0)))
+        return 0
 
     def max_inflight_bytes(self) -> float:
         if self.bytes_acked == 0:
@@ -1495,3 +1554,10 @@ class UdpSendScheduler:
 
     def inflight_bytes(self) -> int:
         return sum(len(item.wire_bytes) for s, item in self.unacked.items() if item.seq == s)
+
+    def mandatory_inflight_bytes(self) -> int:
+        return sum(
+            len(item.wire_bytes)
+            for s, item in self.unacked.items()
+            if item.seq == s and item.pkt.tier != TIER_OPT
+        )

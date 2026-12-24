@@ -69,7 +69,9 @@ class StreamingConfig:
     cancel_post_encode_opt: bool = False
     overlap_pre_decode: bool = False
     adaptive_suffix: bool = False
-    budget_aware_suffix: bool = False
+    leaky_bucket_budget: bool = False
+    unified_rd_planner: bool = False
+    suffix_probe: bool = False
     max_useful_stage: int | None = None
 
     def __post_init__(self) -> None:
@@ -90,7 +92,9 @@ class StreamingConfig:
                 or type(self.cancel_post_encode_opt) is not bool
                 or type(self.overlap_pre_decode) is not bool
                 or type(self.adaptive_suffix) is not bool
-                or type(self.budget_aware_suffix) is not bool):
+                or type(self.leaky_bucket_budget) is not bool
+                or type(self.unified_rd_planner) is not bool
+                or type(self.suffix_probe) is not bool):
             raise TypeError("LD optimization switches must be booleans")
         if self.max_useful_stage is not None and (
             type(self.max_useful_stage) is not int or not 1 <= self.max_useful_stage <= 32
@@ -160,13 +164,28 @@ class Config:
             self.streaming.mode != "live"
             or self.streaming.policy != "deadline_mpc"
             or not self.streaming.cancel_post_encode_opt
-            or (caps.layers < caps.reference_stage if self.streaming.budget_aware_suffix else caps.layers <= caps.reference_stage)
+            or (
+                caps.layers < caps.reference_stage
+                if self.streaming.unified_rd_planner
+                else caps.layers <= caps.reference_stage
+            )
         ):
             raise ValueError(
                 "adaptive_suffix requires live deadline_mpc with cancel_post_encode_opt and suffix stages"
             )
-        if self.streaming.budget_aware_suffix and not self.streaming.adaptive_suffix:
-            raise ValueError("budget_aware_suffix requires adaptive_suffix")
+        if self.streaming.suffix_probe and (
+            not self.streaming.adaptive_suffix or not self.streaming.cancel_post_encode_opt
+        ):
+            raise ValueError("suffix_probe requires adaptive_suffix and cancel_post_encode_opt")
+        if self.streaming.unified_rd_planner and (
+            self.streaming.mode != "live"
+            or self.streaming.policy != "deadline_mpc"
+            or self.codec.backend != "pht_ld"
+            or caps.reference_stage != 8
+        ):
+            raise ValueError("unified_rd_planner requires live deadline_mpc PHT-LD with reference_stage=8")
+        if self.streaming.leaky_bucket_budget and self.streaming.mode != "live":
+            raise ValueError("leaky_bucket_budget requires live mode")
         if self.streaming.max_useful_stage is not None and not 1 <= self.streaming.max_useful_stage <= caps.layers:
             raise ValueError("max_useful_stage must be in [1, layers]")
         if self.streaming.policy == "stage5_only" and (

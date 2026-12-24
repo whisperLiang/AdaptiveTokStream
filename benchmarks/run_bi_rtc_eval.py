@@ -1,10 +1,12 @@
-"""Paired 150 ms Live Kernel-UDP Evaluation of Sumi-BI-DynRef vs Sumi-Seq (r=5) & Native+.
+"""Paired 150 ms Live Kernel-UDP Evaluation of Sumi vs Native & Sumi-Seq (r=5).
 
-Compares 3 strictly matched configurations on live Linux veth + tc/netem UDP:
-  1. Native_Dynamic_QP_Plus    (Monolithic DCVC-UF LD baseline)
+Compares strictly matched configurations on live Linux veth + tc/netem UDP:
+  1. Native                    (Monolithic DCVC-UF LD + leaky-bucket phase-aware rate control)
   2. PHT_v3_k5_AdaptiveSuffix  (Sumi-Seq r=5: mandatory S1-S5, Pass-1 overlap, dynamic S6-S8)
-  3. PHT_bi_dynref             (Sumi-BI-DynRef: primary Band-Interleaved method, dynamic k_ref in {1, 2, 4, 8},
-                                Pass-1 overlap, FP16 display suffix, zero-opportunity-cost RD-gated suffix)
+  3. Sumi                      (Primary Band-Interleaved L8 method: leaky-bucket phase-aware rate
+                                control, unified joint (QP, k_ref in {1, 2, 4, 8}) RD planner with
+                                jitter-adjusted enhancement capacity, Pass-1 overlap, FP16 display
+                                suffix, and cancelable Suffix-as-a-Probe)
 """
 
 from __future__ import annotations
@@ -24,23 +26,91 @@ for p in (str(ROOT), str(ROOT / "src")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from benchmarks import run_adaptive_suffix_eval as asuf
 from benchmarks import run_level2_kernel_tcp_suite as suite
 from benchmarks import run_rtc_phase2_verify as p2v
 from benchmarks import run_rtc_v3_overlap_eval as v3ov
 
-DEFAULT_OUT = ROOT / "artifacts/bi_s1s5_experiment/rtc_eval_dynref"
+DEFAULT_OUT = ROOT / "artifacts/bi_s1s5_experiment/rtc_eval_sumi"
 DEFAULT_METHODS = (
-    "Native_Dynamic_QP_Plus",
+    "Native",
     "PHT_v3_k5_AdaptiveSuffix",
-    "PHT_bi_dynref",
+    "Sumi",
 )
 
 METHOD_REF_STAGE = {
-    "Native_Dynamic_QP_Plus": 1,
+    "Native": 1,
     "PHT_v3_k5_AdaptiveSuffix": 5,
-    "PHT_bi_dynref": 2,
+    "Sumi": 2,
 }
+
+
+def _family_prefix(block: dict[str, Any]) -> str:
+    sc = str(block.get("scenario", ""))
+    if sc.startswith("N") and len(sc) >= 2 and sc[1].isdigit():
+        return sc[:2]
+    return sc
+
+
+def _regime(block: dict[str, Any]) -> str:
+    fam = _family_prefix(block)
+    if fam in ("N1", "N2", "N4"):
+        return "clean_headroom (N1/N2/N4)"
+    if fam in ("N3", "N5", "N6", "N7", "N8"):
+        return "stressed_volatile (N3/N5-N8)"
+    if fam == "wired_8mbps_15ms":
+        return "high_headroom_8mbps"
+    return "loss_exp5"
+
+
+def select_blocks(panel: str) -> list[dict[str, Any]]:
+    manifest = json.loads(v3ov.CANONICAL_MANIFEST.read_bytes())
+    if panel in ("main24", "holdout24", "exp5"):
+        blocks = list(manifest[panel])
+        for b in blocks:
+            b["split"] = panel
+        return blocks
+
+    main_b = [{**b, "split": "main24"} for b in manifest["main24"]]
+    hold_b = [{**b, "split": "holdout24"} for b in manifest["holdout24"]]
+    exp5_b = [{**b, "split": "exp5"} for b in manifest["exp5"]]
+    real_all = [*main_b, *hold_b]
+
+    if panel == "smoke":
+        n1 = next(b for b in main_b if _family_prefix(b) == "N1" and b["video"] == "ReadySteadyGo")
+        n3 = next(b for b in main_b if _family_prefix(b) == "N3" and b["video"] == "ReadySteadyGo")
+        return [n1, n3]
+
+    if panel == "stratified24":
+        picked: list[dict[str, Any]] = []
+        fam_targets = {
+            "N1": ("ReadySteadyGo", "Beauty", "mae_lecture"),
+            "N2": ("ReadySteadyGo", "Beauty", "mae_lecture"),
+            "N4": ("ReadySteadyGo", "Beauty", "mae_lecture"),
+            "N3": ("ReadySteadyGo", "Beauty", "mae_lecture"),
+            "N5": ("ReadySteadyGo", "Beauty"),
+            "N6": ("ReadySteadyGo", "Beauty"),
+            "N7": ("ReadySteadyGo", "mae_lecture"),
+            "N8": ("ReadySteadyGo", "mae_lecture"),
+        }
+        for fam, vids in fam_targets.items():
+            cand = [b for b in real_all if _family_prefix(b) == fam]
+            seen_sc: set[str] = set()
+            for v in vids:
+                hit = next((b for b in cand if b["video"] == v and b["scenario"] not in seen_sc), None)
+                if hit is None:
+                    hit = next(b for b in cand if b["video"] == v)
+                seen_sc.add(hit["scenario"])
+                picked.append(hit)
+        for sc, v in (
+            ("rand_loss_0p1pct", "ReadySteadyGo"),
+            ("rand_loss_1pct", "Beauty"),
+            ("rand_loss_5pct", "ReadySteadyGo"),
+            ("ge_burst_mod", "mae_lecture"),
+        ):
+            picked.append(next(b for b in exp5_b if b["scenario"] == sc and b["video"] == v))
+        return picked
+
+    raise ValueError(f"Unknown panel: {panel}")
 
 
 def extract_bi_metrics(folder: Path, method: str) -> dict[str, Any]:
@@ -79,7 +149,6 @@ def extract_bi_metrics(folder: Path, method: str) -> dict[str, Any]:
             uid = int(ev["unit"])
             if uid == 0:
                 continue
-            stg = int(ev.get("stage", 0))
             render = bool(ev.get("render", True))
             ms = float(ev.get("decode_ms", 0.0))
             if not render:
@@ -112,7 +181,7 @@ def extract_bi_metrics(folder: Path, method: str) -> dict[str, Any]:
         uid = r.get("unit_id")
         if uid is None or int(uid) == 0 or int(r.get("reference_stage", 0)) <= 0 or r.get("missed"):
             continue
-        if int(r.get("reference_stage", 0)) == 1 and int(r.get("stage", 0)) == 1 and method != "Native_Dynamic_QP_Plus":
+        if int(r.get("reference_stage", 0)) == 1 and int(r.get("stage", 0)) == 1 and method != "Native":
             continue
         ontime_p += 1
         rx_stage_counts[int(r.get("stage", 0))] += 1
@@ -190,9 +259,9 @@ def summarize(title: str, records: list[dict[str, Any]], methods: tuple[str, ...
 
     pairs: dict[str, Any] = {}
     pair_candidates = [
-        ("Sumi-BI-DynRef - Sumi-Seq(r=5)", "PHT_bi_dynref", "PHT_v3_k5_AdaptiveSuffix"),
-        ("Sumi-BI-DynRef - Native+", "PHT_bi_dynref", "Native_Dynamic_QP_Plus"),
-        ("Sumi-Seq(r=5) - Native+", "PHT_v3_k5_AdaptiveSuffix", "Native_Dynamic_QP_Plus"),
+        ("Sumi - Native", "Sumi", "Native"),
+        ("Sumi - Sumi-Seq(r=5)", "Sumi", "PHT_v3_k5_AdaptiveSuffix"),
+        ("Sumi-Seq(r=5) - Native", "PHT_v3_k5_AdaptiveSuffix", "Native"),
     ]
     for lbl, m1, m0 in pair_candidates:
         if m1 in methods and m0 in methods:
@@ -213,17 +282,40 @@ def summarize(title: str, records: list[dict[str, Any]], methods: tuple[str, ...
     return {"methods": out_m, "pairs": pairs}
 
 
-def load_blind24_blocks(video_map: dict[str, str]) -> list[dict[str, Any]]:
+def load_blind24_blocks(video_map: dict[str, str], *, dedup: bool = True) -> list[dict[str, Any]]:
+    if dedup:
+        from benchmarks import run_bi_matched_eval as matched
+
+        jobs = matched.frozen_jobs("blind24")
+        blind_videos = ("Jockey", "Bosphorus", "HoneyBee")
+        by_fam: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        seen_sc: set[str] = set()
+        for j in jobs:
+            if j["scenario"] in seen_sc:
+                continue
+            seen_sc.add(j["scenario"])
+            by_fam[_family_prefix(j)].append(j)
+        blocks: list[dict[str, Any]] = []
+        for fam in sorted(by_fam):
+            for idx, j in enumerate(by_fam[fam]):
+                vname = blind_videos[idx % len(blind_videos)]
+                b = dict(j)
+                b["video"] = vname
+                b["video_path"] = video_map[vname]
+                b["group"] = f"{b['scenario']}/{vname}"
+                blocks.append(b)
+        return blocks
+
     manifest = json.loads((ROOT / "artifacts/rtc_eval_v3_blind/blind24_manifest.json").read_bytes())
     blind_videos = ("Jockey", "Bosphorus", "HoneyBee")
-    by_fam: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_fam_m: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for t in manifest["traces"]:
-        by_fam[t["scenario_family"]].append(t)
-    blocks: list[dict[str, Any]] = []
-    for fam in sorted(by_fam):
-        for idx, t in enumerate(by_fam[fam]):
+        by_fam_m[t["scenario_family"]].append(t)
+    blocks_m: list[dict[str, Any]] = []
+    for fam in sorted(by_fam_m):
+        for idx, t in enumerate(by_fam_m[fam]):
             vname = blind_videos[idx % len(blind_videos)]
-            blocks.append({
+            blocks_m.append({
                 "profile": "bi_rtc_blind24",
                 "split": "blind24",
                 "scenario": t["trace_name"],
@@ -242,7 +334,34 @@ def load_blind24_blocks(video_map: dict[str, str]) -> list[dict[str, Any]]:
                 "video_path": video_map[vname],
                 "group": f"{t['trace_name']}/{vname}",
             })
-    return blocks
+    return blocks_m
+
+
+def load_8mbps_blocks(video_map: dict[str, str]) -> list[dict[str, Any]]:
+    order = ("ReadySteadyGo", "Beauty", "mae_lecture", "Jockey", "Bosphorus", "HoneyBee")
+    return [
+        {
+            "profile": "bi_rtc_8mbps",
+            "split": "high_headroom_8mbps",
+            "scenario": "wired_8mbps_15ms",
+            "trace_path": None,
+            "constant_mbps": 8.0,
+            "initial_mbps": 6.0,
+            "delay_ms": 150,
+            "rtt_ms": 15.0,
+            "jitter_ms": 1.0,
+            "queue_ms": 80.0,
+            "loss_pct": 0.0,
+            "burst_loss": None,
+            "phase_offset_s": 0.0,
+            "burst_cross_traffic": None,
+            "video": vname,
+            "video_path": video_map[vname],
+            "group": f"wired_8mbps_15ms/{vname}",
+        }
+        for vname in order
+        if vname in video_map
+    ]
 
 
 def main() -> int:
@@ -250,12 +369,12 @@ def main() -> int:
     parser.add_argument(
         "--panel",
         default="stratified24",
-        choices=["smoke", "stratified24", "blind24", "main24", "holdout24", "exp5"],
+        choices=["smoke", "stratified24", "blind24_dedup", "blind24", "high_headroom_8mbps", "main24", "holdout24", "exp5"],
     )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--methods", nargs="+", default=list(DEFAULT_METHODS))
     parser.add_argument("--max-clean-enc-ms", type=float, default=30.0)
-    parser.add_argument("--seed", type=int, default=20261223)
+    parser.add_argument("--seed", type=int, default=20261224)
     args = parser.parse_args()
 
     out_root = args.out / args.panel
@@ -263,13 +382,17 @@ def main() -> int:
     methods = tuple(args.methods)
 
     cohort = json.loads(p2v.COHORT_MANIFEST.read_bytes())["streaming_test"]
-    if args.panel == "blind24":
+    if args.panel in ("blind24", "blind24_dedup"):
         target_vids = ("Jockey", "Bosphorus", "HoneyBee")
         video_map = {r["name"]: r["path"] for r in cohort if r["name"] in target_vids}
-        blocks = load_blind24_blocks(video_map)
+        blocks = load_blind24_blocks(video_map, dedup=(args.panel == "blind24_dedup"))
+    elif args.panel == "high_headroom_8mbps":
+        target_vids = ("ReadySteadyGo", "Beauty", "mae_lecture", "Jockey", "Bosphorus", "HoneyBee")
+        video_map = {r["name"]: r["path"] for r in cohort if r["name"] in target_vids}
+        blocks = load_8mbps_blocks(video_map)
     else:
         video_map = {r["name"]: r["path"] for r in cohort if r["name"] in v3ov.VIDEOS}
-        blocks = asuf.select_blocks(args.panel)
+        blocks = select_blocks(args.panel)
     videos = {k: suite.read_prepared(Path(p)) for k, p in video_map.items()}
     cal_manifest = json.loads(p2v.FROZEN_CAL_MANIFEST.read_bytes())
 
@@ -311,8 +434,8 @@ def main() -> int:
             "split": b["split"],
             "group": b["group"],
             "scenario": b["scenario"],
-            "family": asuf._family_prefix(b),
-            "regime": asuf._regime(b),
+            "family": _family_prefix(b),
+            "regime": _regime(b),
             "video": b["video"],
             "methods": {m: extract_bi_metrics(out_root / b["split"] / b["group"] / m, m) for m in methods},
         })
@@ -332,7 +455,7 @@ def main() -> int:
 
     out_json = out_root / f"bi_rtc_{args.panel}_summary.json"
     out_json.write_text(json.dumps(report, indent=2))
-    print(f"\nSaved BI live evaluation summary to {out_json}", flush=True)
+    print(f"\nSaved Sumi live evaluation summary to {out_json}", flush=True)
     return 0
 
 
