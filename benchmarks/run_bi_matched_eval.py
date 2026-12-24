@@ -24,7 +24,7 @@ BI, MAE, H264, GRACE, NATIVE, SEQ = (
     "H264_WebRTC_GCC",
     "GRACE_WebRTC",
     "Native",
-    "PHT_v3_k5_AdaptiveSuffix",
+    "Sumi-Seq (r=5)",
 )
 SUMI = BI
 METHODS = (BI, MAE, H264, GRACE, NATIVE, SEQ)

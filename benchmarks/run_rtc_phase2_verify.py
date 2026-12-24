@@ -101,8 +101,8 @@ METHOD_SPECS = {
         "suffix_probe": True,
         "qp": None,
     },
-    # Sequential progressive baseline (Sumi-Seq r=5): mandatory S1-S5 + Pass-1 overlap + dynamic S6-S8.
-    "PHT_v3_k5_AdaptiveSuffix": {
+    # Sequential progressive baseline (Sumi-Seq (r=5)): mandatory S1-S5 + Pass-1 overlap + dynamic S6-S8.
+    "Sumi-Seq (r=5)": {
         "runner": "neural",
         "codec_key": "pht_ld_v3_kref5",
         "policy": "deadline_mpc",
@@ -131,11 +131,11 @@ METHOD_SPECS = {
 PRIMARY_METHODS = (
     "Native",
     "Sumi",
-    "PHT_v3_k5_AdaptiveSuffix",
+    "Sumi-Seq (r=5)",
     "H264_WebRTC_GCC",
     "H264_MAE_Style",
 )
-CORE_NEURAL_METHODS = ("Native", "PHT_v3_k5_AdaptiveSuffix", "Sumi")
+CORE_NEURAL_METHODS = ("Native", "Sumi-Seq (r=5)", "Sumi")
 
 
 def _worker_env(ext_site: str | None) -> dict[str, str]:
@@ -480,7 +480,7 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
     audit = rt.ReceiverReadAudit() if role == "rx" else None
     sample_method = {
         "native_ld": "Native",
-        "pht_ld_v3_kref5": "PHT_v3_k5_AdaptiveSuffix",
+        "pht_ld_v3_kref5": "Sumi-Seq (r=5)",
         "pht_ld_bi_kref8": "Sumi",
     }[codec_key]
     cfg0 = build_config({"method": sample_method, "initial_mbps": 4.0, "delay_ms": 200})
@@ -754,7 +754,7 @@ def plot_cliff_5panel(
     video = "ReadySteadyGo"
     compare = [
         ("Native", "#555555", "--"),
-        ("PHT_v3_k5_AdaptiveSuffix", "#1f77b4", "-."),
+        ("Sumi-Seq (r=5)", "#1f77b4", "-."),
         ("Sumi", "#2ca02c", "-"),
         ("H264_WebRTC_GCC", "#8c564b", ":"),
         ("H264_MAE_Style", "#9467bd", ":"),
@@ -887,7 +887,7 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
         }
 
     deltas: dict[str, dict[str, Any]] = {}
-    cands = ("Sumi", "PHT_v3_k5_AdaptiveSuffix")
+    cands = ("Sumi", "Sumi-Seq (r=5)")
     for sc, m_map in agg_rows.items():
         nat = m_map.get("Native")
         deltas[sc] = {}

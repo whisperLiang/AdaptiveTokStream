@@ -322,6 +322,7 @@ def test_benchmark_specs_promote_sumi_and_native_and_drop_transitional_variants(
     assert "native_ld" in p2v.CODEC_WORKERS
     assert "Sumi" in p2v.METHOD_SPECS
     assert "Native" in p2v.METHOD_SPECS
+    assert "Sumi-Seq (r=5)" in p2v.METHOD_SPECS
     assert p2v.METHOD_SPECS["Sumi"]["unified_rd_planner"] is True
     assert p2v.METHOD_SPECS["Sumi"]["leaky_bucket_budget"] is True
     assert p2v.METHOD_SPECS["Sumi"]["suffix_probe"] is True
@@ -330,6 +331,7 @@ def test_benchmark_specs_promote_sumi_and_native_and_drop_transitional_variants(
     for removed in (
         "PHT_bi_dynref",
         "PHT_bi_unified",
+        "PHT_v3_k5_AdaptiveSuffix",
         "Native_Leaky",
         "Native_Dynamic_QP_Plus",
         "Native_Dynamic_QP",
@@ -343,4 +345,5 @@ def test_benchmark_specs_promote_sumi_and_native_and_drop_transitional_variants(
 
     assert "Sumi" in bi_eval.DEFAULT_METHODS
     assert "Native" in bi_eval.DEFAULT_METHODS
+    assert "Sumi-Seq (r=5)" in bi_eval.DEFAULT_METHODS
     assert bi_eval.DEFAULT_OUT.name == "rtc_eval_sumi"

@@ -8,7 +8,7 @@ Evaluates on the canonical 198 blocks (artifacts/rtc_eval_v3_overlap/canonical_1
 Methods:
   - Native                    (Monolithic DCVC-UF LD + Dense-QP 8..63 + leaky-bucket rate control)
   - Sumi                      (Primary Band-Interleaved L8 + unified RD planner + Suffix-as-a-Probe)
-  - PHT_v3_k5_AdaptiveSuffix  (Sequential Sumi-Seq r=5 progressive ablation baseline)
+  - Sumi-Seq (r=5)            (Sequential progressive ablation baseline: mandatory S1-S5 + dynamic S6-S8)
   - H264_WebRTC_GCC           (Traditional WebRTC GCC + low-latency x264 baseline)
   - H264_MAE_Style            (MAE-NSDI-26 style real-time H.264 baseline)
   - GRACE_WebRTC              (GRACE NSDI'24 WebRTC/UDP baseline)
@@ -48,18 +48,18 @@ VIDEOS = ("ReadySteadyGo", "Beauty", "mae_lecture")
 METHODS = (
     "Native",
     "Sumi",
-    "PHT_v3_k5_AdaptiveSuffix",
+    "Sumi-Seq (r=5)",
     "H264_WebRTC_GCC",
     "H264_MAE_Style",
     "GRACE_WebRTC",
 )
 PAIRS = (
     ("Sumi vs Native", "Sumi", "Native"),
-    ("Sumi vs Sumi-Seq(r=5)", "Sumi", "PHT_v3_k5_AdaptiveSuffix"),
+    ("Sumi vs Sumi-Seq (r=5)", "Sumi", "Sumi-Seq (r=5)"),
     ("Sumi vs H264_GCC", "Sumi", "H264_WebRTC_GCC"),
     ("Sumi vs H264_MAE", "Sumi", "H264_MAE_Style"),
     ("Sumi vs GRACE", "Sumi", "GRACE_WebRTC"),
-    ("Sumi-Seq(r=5) vs Native", "PHT_v3_k5_AdaptiveSuffix", "Native"),
+    ("Sumi-Seq (r=5) vs Native", "Sumi-Seq (r=5)", "Native"),
 )
 
 
@@ -581,7 +581,7 @@ def main() -> int:
         print(f"  --- Breakdown by {key_field} ({split}) ---", flush=True)
         for cat, crs in sorted(by_cat.items()):
             q_nat = float(np.mean([r["methods"]["Native"]["qoe"] for r in crs]))
-            q_seq = float(np.mean([r["methods"]["PHT_v3_k5_AdaptiveSuffix"]["qoe"] for r in crs]))
+            q_seq = float(np.mean([r["methods"]["Sumi-Seq (r=5)"]["qoe"] for r in crs]))
             q_sumi = float(np.mean([r["methods"]["Sumi"]["qoe"] for r in crs]))
             ov_sumi = float(np.mean([r["methods"]["Sumi"]["overlap_pct"] for r in crs]))
             cat_out[cat] = {

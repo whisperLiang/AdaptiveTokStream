@@ -2,7 +2,7 @@
 
 Compares strictly matched configurations on live Linux veth + tc/netem UDP:
   1. Native                    (Monolithic DCVC-UF LD + leaky-bucket phase-aware rate control)
-  2. PHT_v3_k5_AdaptiveSuffix  (Sumi-Seq r=5: mandatory S1-S5, Pass-1 overlap, dynamic S6-S8)
+  2. Sumi-Seq (r=5)            (Sequential progressive baseline: mandatory S1-S5, Pass-1 overlap, dynamic S6-S8)
   3. Sumi                      (Primary Band-Interleaved L8 method: leaky-bucket phase-aware rate
                                 control, unified joint (QP, k_ref in {1, 2, 4, 8}) RD planner with
                                 jitter-adjusted enhancement capacity, Pass-1 overlap, FP16 display
@@ -33,13 +33,13 @@ from benchmarks import run_rtc_v3_overlap_eval as v3ov
 DEFAULT_OUT = ROOT / "artifacts/bi_s1s5_experiment/rtc_eval_sumi"
 DEFAULT_METHODS = (
     "Native",
-    "PHT_v3_k5_AdaptiveSuffix",
+    "Sumi-Seq (r=5)",
     "Sumi",
 )
 
 METHOD_REF_STAGE = {
     "Native": 1,
-    "PHT_v3_k5_AdaptiveSuffix": 5,
+    "Sumi-Seq (r=5)": 5,
     "Sumi": 2,
 }
 
@@ -260,8 +260,8 @@ def summarize(title: str, records: list[dict[str, Any]], methods: tuple[str, ...
     pairs: dict[str, Any] = {}
     pair_candidates = [
         ("Sumi - Native", "Sumi", "Native"),
-        ("Sumi - Sumi-Seq(r=5)", "Sumi", "PHT_v3_k5_AdaptiveSuffix"),
-        ("Sumi-Seq(r=5) - Native", "PHT_v3_k5_AdaptiveSuffix", "Native"),
+        ("Sumi - Sumi-Seq (r=5)", "Sumi", "Sumi-Seq (r=5)"),
+        ("Sumi-Seq (r=5) - Native", "Sumi-Seq (r=5)", "Native"),
     ]
     for lbl, m1, m0 in pair_candidates:
         if m1 in methods and m0 in methods:
