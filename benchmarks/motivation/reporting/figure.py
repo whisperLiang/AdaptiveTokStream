@@ -124,30 +124,33 @@ def figure(root, zh):
             "hatch.linewidth": 0.65,
         }
     )
-    fig, (a, b) = plt.subplots(1, 2, figsize=(7, 2.61), dpi=600)
-    fig.subplots_adjust(left=0.085, right=0.987, bottom=0.19, top=0.715, wspace=0.265)
+    fig, (a, b) = plt.subplots(1, 2, figsize=(7, 2.65), dpi=600)
+    fig.subplots_adjust(left=0.085, right=0.987, bottom=0.285, top=0.820, wspace=0.265)
     for ax in (a, b):
         ax.set_axisbelow(True)
         ax.grid(axis="y", lw=0.55, color="#D4DDE2")
         ax.tick_params(pad=2.5)
+    pa, pb = a.get_position(), b.get_position()
     fig.text(
-        0.01,
-        0.933,
-        lang("(a)  Drops with a budget mismatch", "(a)  降速事件中的编码后预算失配"),
-        fontsize=10,
-        weight="bold",
+        pa.x0 + pa.width / 2.0,
+        0.022,
+        lang("(a) Drops with a budget mismatch", "(a) 降速事件中的编码后预算失配"),
+        ha="center",
+        va="bottom",
+        fontsize=9.0,
     )
     fig.text(
-        0.515,
-        0.933,
+        pb.x0 + pb.width / 2.0,
+        0.022,
         lang(
-            "(b)  Encoding throughput vs. quality layers",
-            "(b)  不同画质层数下的编码吞吐量",
+            "(b) Encoding throughput vs. quality layers",
+            "(b) 不同画质层数下的编码吞吐量",
         ),
-        fontsize=10,
-        weight="bold",
+        ha="center",
+        va="bottom",
+        fontsize=9.0,
     )
-    legend(a, [Patch(color=c, label=m) for c, m in zip(COLORS, METHODS)], 1.287)
+    legend(a, [Patch(color=c, label=m) for c, m in zip(COLORS, METHODS)], 1.25)
     legend(
         a,
         [
@@ -158,7 +161,7 @@ def figure(root, zh):
                 label=lang("At least one late", "至少一帧迟到"),
             ),
         ],
-        1.14,
+        1.11,
     )
     upper = max(float(r["hi95_pct"]) for r in left.values())
     a.set_xlim(-0.56, len(DROPS) - 0.44)
@@ -246,8 +249,8 @@ def figure(root, zh):
             zorder=4,
         )
         lines.append(line)
-    legend(b, lines[:2], 1.287)
-    legend(b, [lines[2], limit], 1.14)
+    legend(b, lines[:2], 1.25)
+    legend(b, [lines[2], limit], 1.11)
     b.set_xlabel(lang("Quality layers", "画质层数"))
     b.set_ylabel(lang("Encoding throughput (fps, log scale)", "编码吞吐量 (fps，对数刻度)"))
     lang_id = "zh" if zh else "en"

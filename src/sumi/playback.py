@@ -203,7 +203,7 @@ class Playback:
     def _effective_full_stage(self, d: UnitDescriptor) -> int:
         if d.is_intra or self.max_useful_stage is None:
             return d.full_stage
-        return min(d.full_stage, self.max_useful_stage)
+        return max(d.reference_stage, min(d.full_stage, self.max_useful_stage))
 
     def _lazy_render_wakeup(self, *, now: float | None = None) -> float:
         lead = self.lazy_render_lead_s if self.lazy_render_lead_s is not None else self.partial_prefix_lead_s

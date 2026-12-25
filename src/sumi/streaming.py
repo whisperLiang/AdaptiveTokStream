@@ -375,7 +375,7 @@ class StreamSender:
             self._last_encoded_ref_stage = int(d.reference_stage)
         if not d.is_intra:
             cap_s = (
-                min(unit.descriptor.full_stage, self.config.streaming.max_useful_stage)
+                max(d.reference_stage, min(unit.descriptor.full_stage, self.config.streaming.max_useful_stage))
                 if self.config.streaming.max_useful_stage is not None
                 else unit.descriptor.full_stage
             )
@@ -577,7 +577,9 @@ class StreamSender:
                     if self.config.streaming.cancel_post_encode_opt and not d.is_intra:
                         target_end = d.end_offset(max(1, d.reference_stage))
                     elif self.config.streaming.max_useful_stage is not None and not d.is_intra:
-                        target_end = d.end_offset(min(d.full_stage, self.config.streaming.max_useful_stage))
+                        target_end = d.end_offset(
+                            max(d.reference_stage, min(d.full_stage, self.config.streaming.max_useful_stage))
+                        )
                     elif self.scheduler.policy.value == "stage5_only" and not d.is_intra:
                         target_end = d.end_offset(min(d.full_stage, 5))
                     else:

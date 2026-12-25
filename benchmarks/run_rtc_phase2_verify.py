@@ -112,6 +112,58 @@ METHOD_SPECS = {
         "selective_prefix_split": False,
         "cancel_post_encode_opt": True,
         "adaptive_suffix": True,
+        "leaky_bucket_budget": True,
+        "qp": None,
+    },
+    # Component ablation variants on the identical Band-Interleaved L8 checkpoint:
+    # 1. Sumi-Full: progressive L8 bitstream, always sends all 8 stages, single-pass wait decode.
+    "Sumi-Full": {
+        "runner": "neural",
+        "codec_key": "pht_ld_bi_kref8",
+        "policy": "full_only",
+        "joint_reference": False,
+        "compact_ld": True,
+        "overlap_pre_decode": False,
+        "selective_prefix_split": False,
+        "cancel_post_encode_opt": False,
+        "adaptive_suffix": False,
+        "leaky_bucket_budget": True,
+        "unified_rd_planner": False,
+        "suffix_probe": False,
+        "qp": None,
+    },
+    # 2. Sumi-Wait (C1 only): elastic progressive representation + dynamic r, wait decode, no optional suffix.
+    "Sumi-Wait": {
+        "runner": "neural",
+        "codec_key": "pht_ld_bi_kref8",
+        "policy": "deadline_mpc",
+        "joint_reference": False,
+        "compact_ld": True,
+        "overlap_pre_decode": False,
+        "selective_prefix_split": False,
+        "cancel_post_encode_opt": True,
+        "adaptive_suffix": False,
+        "leaky_bucket_budget": True,
+        "unified_rd_planner": True,
+        "suffix_probe": False,
+        "max_useful_stage": 1,
+        "qp": None,
+    },
+    # 3. Sumi-Early (C1 + C3): adds Pass-1 overlapped incremental decoding, still no optional suffix.
+    "Sumi-Early": {
+        "runner": "neural",
+        "codec_key": "pht_ld_bi_kref8",
+        "policy": "deadline_mpc",
+        "joint_reference": False,
+        "compact_ld": True,
+        "overlap_pre_decode": True,
+        "selective_prefix_split": False,
+        "cancel_post_encode_opt": True,
+        "adaptive_suffix": False,
+        "leaky_bucket_budget": True,
+        "unified_rd_planner": True,
+        "suffix_probe": False,
+        "max_useful_stage": 1,
         "qp": None,
     },
     "H264_WebRTC_GCC": {
@@ -337,6 +389,7 @@ def build_config(job: dict[str, Any]):
             mode="live",
             policy=spec["policy"],
             qp=spec["qp"],
+            gop_frames=int(job.get("gop_frames", spec.get("gop_frames", 129))),
             delay_ms=int(job["delay_ms"]),
             joint_reference=spec["joint_reference"],
             compact_ld=spec["compact_ld"],
@@ -602,6 +655,8 @@ def run_one_session(folder: Path, job: dict[str, Any], scratch: Path) -> None:
             "--video", job["video_path"], "--delay-ms", str(job["delay_ms"]),
             "--initial-mbps", str(job["initial_mbps"]), "--output", str(tx_dir), "--timeout", str(h264_to),
         ]
+        if job.get("gop_frames") is not None:
+            tx_cmd.extend(["--keyint", str(int(job["gop_frames"]))])
         rx_env = env
         tx_env = env
 

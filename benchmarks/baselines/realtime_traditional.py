@@ -633,7 +633,9 @@ class RealtimeX264Encoder:
             self.enc = None
 
 
-def _create_encoder(kind: str, width: int, height: int, fps: int, bitrate_bps: int) -> Any:
+def _create_encoder(
+    kind: str, width: int, height: int, fps: int, bitrate_bps: int, *, keyint: int | None = None
+) -> Any:
     if kind == "h264_mae":
         # Exact official MAE-NSDI-26 x264 settings (h264_encoder_impl.cc L294-346 + run.sh L100-102)
         return RealtimeX264Encoder(
@@ -642,7 +644,7 @@ def _create_encoder(kind: str, width: int, height: int, fps: int, bitrate_bps: i
             fps,
             bitrate_bps,
             preset="superfast",
-            keyint=1500,
+            keyint=1500 if keyint is None else int(keyint),
             vbv_ms=500,
             qp_min=2,
             qp_max=60,
@@ -650,7 +652,14 @@ def _create_encoder(kind: str, width: int, height: int, fps: int, bitrate_bps: i
             sliced_threads=True,
         )
     if kind == "h264_webrtc_gcc":
-        return RealtimeX264Encoder(width, height, fps, bitrate_bps, keyint=129, vbv_ms=250)
+        return RealtimeX264Encoder(
+            width,
+            height,
+            fps,
+            bitrate_bps,
+            keyint=129 if keyint is None else int(keyint),
+            vbv_ms=250,
+        )
     enc = av.CodecContext.create("libx265", "w")
     enc.width = width
     enc.height = height
@@ -1118,6 +1127,7 @@ def run_traditional_sender(
     initial_mbps: float,
     output_dir: Path,
     timeout: float = 180.0,
+    keyint: int | None = None,
 ) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     video = read_prepared(video_path)
@@ -1125,7 +1135,7 @@ def run_traditional_sender(
     n = len(video.pts_us)
     capture_times = [(pts - video.pts_us[0]) / 1e6 for pts in video.pts_us]
     deadlines = [t + delay_ms / 1000.0 for t in capture_times]
-    enc = _create_encoder(kind, video.width, video.height, fps, int(initial_mbps * 1e6))
+    enc = _create_encoder(kind, video.width, video.height, fps, int(initial_mbps * 1e6), keyint=keyint)
     goodput = ThroughputEstimator(initial_mbps * 125_000, alpha=0.3)
 
     try:
@@ -1598,6 +1608,7 @@ def run_h264_udp_sender(
     initial_mbps: float,
     output_dir: Path,
     timeout: float = 180.0,
+    keyint: int | None = None,
 ) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     video = read_prepared(video_path)
@@ -1605,7 +1616,7 @@ def run_h264_udp_sender(
     n = len(video.pts_us)
     capture_times = [(pts - video.pts_us[0]) / 1e6 for pts in video.pts_us]
     deadlines = [t + delay_ms / 1000.0 for t in capture_times]
-    enc = _create_encoder(kind, video.width, video.height, fps, int(initial_mbps * 1e6))
+    enc = _create_encoder(kind, video.width, video.height, fps, int(initial_mbps * 1e6), keyint=keyint)
     cc = UdpCongestionControl(initial_mbps, rtt_ms=35.0)
     sched = UdpSendScheduler(enable_fec=True)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1940,6 +1951,7 @@ def main() -> int:
             sp.add_argument("--ready-file", type=Path, required=True)
         else:
             sp.add_argument("--initial-mbps", type=float, default=3.0)
+            sp.add_argument("--keyint", type=int, default=None)
     args = p.parse_args()
     if args.role == "receiver":
         run_traditional_receiver(
@@ -1959,7 +1971,8 @@ def main() -> int:
     else:
         run_h264_udp_sender(
             kind=args.kind, host=args.host, port=args.port, video_path=args.video,
-            delay_ms=args.delay_ms, initial_mbps=args.initial_mbps, output_dir=args.output, timeout=args.timeout,
+            delay_ms=args.delay_ms, initial_mbps=args.initial_mbps, output_dir=args.output,
+            timeout=args.timeout, keyint=args.keyint,
         )
     return 0
 
