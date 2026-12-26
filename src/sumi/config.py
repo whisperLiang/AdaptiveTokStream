@@ -25,7 +25,6 @@ class NetworkConfig:
     pacing: str = "trace"
     bandwidth_bias: float = 0.0
     transport: str = "tcp"
-    udp_fec: bool = False
 
     def __post_init__(self) -> None:
         _positive(self.bandwidth_mbps, "bandwidth")
@@ -40,8 +39,6 @@ class NetworkConfig:
             raise ValueError("bandwidth_bias must exceed -0.95")
         if self.transport not in ("tcp", "udp"):
             raise ValueError("transport must be tcp or udp")
-        if type(self.udp_fec) is not bool:
-            raise TypeError("udp_fec must be a boolean")
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +68,12 @@ class StreamingConfig:
     adaptive_suffix: bool = False
     leaky_bucket_budget: bool = False
     unified_rd_planner: bool = False
+    risk_aware_qp: bool = False
+    mae_rate_control: bool = False
     suffix_probe: bool = False
+    opportunistic_suffix: bool = False
+    max_reference_stage: int | None = None
+    ref_budget_share: float | None = None
     max_useful_stage: int | None = None
 
     def __post_init__(self) -> None:
@@ -94,8 +96,21 @@ class StreamingConfig:
                 or type(self.adaptive_suffix) is not bool
                 or type(self.leaky_bucket_budget) is not bool
                 or type(self.unified_rd_planner) is not bool
-                or type(self.suffix_probe) is not bool):
+                or type(self.risk_aware_qp) is not bool
+                or type(self.mae_rate_control) is not bool
+                or type(self.suffix_probe) is not bool
+                or type(self.opportunistic_suffix) is not bool):
             raise TypeError("LD optimization switches must be booleans")
+        if self.max_reference_stage is not None and (
+            type(self.max_reference_stage) is not int or not 1 <= self.max_reference_stage <= 32
+        ):
+            raise ValueError("invalid max_reference_stage")
+        if self.ref_budget_share is not None and (
+            type(self.ref_budget_share) not in (int, float)
+            or not math.isfinite(self.ref_budget_share)
+            or not 0.1 <= float(self.ref_budget_share) <= 1.0
+        ):
+            raise ValueError("ref_budget_share must lie in [0.1, 1.0]")
         if self.max_useful_stage is not None and (
             type(self.max_useful_stage) is not int or not 1 <= self.max_useful_stage <= 32
         ):
@@ -177,6 +192,14 @@ class Config:
             not self.streaming.adaptive_suffix or not self.streaming.cancel_post_encode_opt
         ):
             raise ValueError("suffix_probe requires adaptive_suffix and cancel_post_encode_opt")
+        if self.streaming.opportunistic_suffix and (
+            not self.streaming.adaptive_suffix or not self.streaming.cancel_post_encode_opt
+        ):
+            raise ValueError("opportunistic_suffix requires adaptive_suffix and cancel_post_encode_opt")
+        if self.streaming.max_reference_stage is not None and (
+            not 1 <= self.streaming.max_reference_stage <= caps.reference_stage
+        ):
+            raise ValueError("max_reference_stage must be in [1, reference_stage]")
         if self.streaming.unified_rd_planner and (
             self.streaming.mode != "live"
             or self.streaming.policy != "deadline_mpc"
@@ -184,6 +207,19 @@ class Config:
             or caps.reference_stage != 8
         ):
             raise ValueError("unified_rd_planner requires live deadline_mpc PHT-LD with reference_stage=8")
+        if self.streaming.risk_aware_qp and (
+            self.streaming.mode != "live"
+            or self.streaming.policy not in ("qp_only", "full_only")
+        ):
+            raise ValueError("risk_aware_qp requires live qp_only or full_only policy")
+        if self.streaming.mae_rate_control and (
+            self.streaming.mode != "live"
+            or self.streaming.policy not in ("qp_only", "full_only", "deadline_mpc")
+            or self.streaming.risk_aware_qp
+        ):
+            raise ValueError(
+                "mae_rate_control requires live qp_only, full_only, or deadline_mpc without risk_aware_qp"
+            )
         if self.streaming.leaky_bucket_budget and self.streaming.mode != "live":
             raise ValueError("leaky_bucket_budget requires live mode")
         if self.streaming.max_useful_stage is not None and not 1 <= self.streaming.max_useful_stage <= caps.layers:

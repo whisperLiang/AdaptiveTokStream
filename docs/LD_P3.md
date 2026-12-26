@@ -1,6 +1,6 @@
 # LD-P3：底层渐进编码优化（PHT-LD-v2）与无队头阻塞内核 UDP 传输
 
-本轮在 [LD P2](LD_P2.md) 之上并行推进两项底层优化：**教师锚定去耦合 DPB L8 渐进编解码蒸馏（`PHT-LD-v2`）**与**真实 Linux 内核非队头阻塞 UDP 传输层**。默认配置（[default.yaml](../configs/default.yaml)）与 `NetworkConfig`（`transport: "tcp"`、`udp_fec: false`）保持 100% 向后兼容；启用 P3 UDP + `PHT-LD-v2` 的示例配置见 [ld_p3_udp.yaml](../configs/ld_p3_udp.yaml)。
+本轮在 [LD P2](LD_P2.md) 之上并行推进两项底层优化：**教师锚定去耦合 DPB L8 渐进编解码蒸馏（`PHT-LD-v2`）**与**真实 Linux 内核非队头阻塞 UDP 传输层**。默认配置（[default.yaml](../configs/default.yaml)）与 `NetworkConfig`（`transport: "tcp"`）保持 100% 向后兼容；最新主方案 UDP 配置见 [sumi.yaml](../configs/sumi.yaml)。
 
 ## 一、核心实现
 

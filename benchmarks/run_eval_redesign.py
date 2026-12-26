@@ -188,7 +188,7 @@ def stage_jobs(stage: str) -> list[dict[str, Any]]:
         blocks = [
             {**sc, "video": v, "video_path": vmap[v], "group": f"{sc['scenario']}/{v}"}
             for sc in scenarios
-            for v in ("ReadySteadyGo", "Beauty", "mae_lecture")
+            for v in ("Jockey", "Beauty", "mae_lecture")
         ]
         rng.shuffle(blocks)
         jobs: list[dict[str, Any]] = []

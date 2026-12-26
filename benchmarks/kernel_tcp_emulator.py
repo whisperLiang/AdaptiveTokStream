@@ -102,6 +102,7 @@ def run_in_emulated_netns(
     sender_cmd_template: list[str],
     ready_file: Path,
     ledger_out: Path,
+    media_start_file: Path | None = None,
     rx_env: dict[str, str] | None = None,
     tx_env: dict[str, str] | None = None,
     timeout_s: float = 240.0,
@@ -111,6 +112,8 @@ def run_in_emulated_netns(
         raise ValueError("a bidirectional outage requires an outage window")
     ready_file.parent.mkdir(parents=True, exist_ok=True)
     ready_file.unlink(missing_ok=True)
+    if media_start_file is not None:
+        media_start_file.unlink(missing_ok=True)
     ledger_out.parent.mkdir(parents=True, exist_ok=True)
 
     spec = {
@@ -129,6 +132,7 @@ def run_in_emulated_netns(
         "receiver_cmd": receiver_cmd,
         "sender_cmd_template": sender_cmd_template,
         "ready_file": str(ready_file.resolve()),
+        "media_start_file": str(media_start_file.resolve()) if media_start_file is not None else None,
         "ledger_out": str(ledger_out.resolve()),
         "rx_env": rx_env or {},
         "tx_env": tx_env or {},
@@ -265,6 +269,13 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
             ):
                 break
             time.sleep(0.01)
+        media_start_path = Path(spec["media_start_file"]) if spec.get("media_start_file") else None
+        if media_start_path is not None:
+            hello_deadline = time.monotonic() + min(30.0, float(spec["timeout_s"]))
+            while tx_proc.poll() is None and time.monotonic() < hello_deadline:
+                if media_start_path.is_file():
+                    break
+                time.sleep(0.002)
         t_start = time.monotonic()
 
         if comp:
@@ -397,6 +408,7 @@ def _orchestrate(spec_path: Path, rx_pid: int) -> int:
             burst_bytes = 0
 
     ledger = {
+        "net_mono_start": round(t_start, 6),
         "link_changes": changes,
         "tx_rc": tx_rc,
         "rx_rc": rx_rc,

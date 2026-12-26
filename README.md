@@ -90,12 +90,12 @@ Live 动态 QP 与统一联合 `(QP, k_ref)` 规划需要覆盖候选 QP 与 `k_
 ## 实时 TCP 与内核 UDP
 
 预设配置文件：
-- [configs/sumi.yaml](configs/sumi.yaml)：**主方案（`Sumi`）**——Live 内核非队头阻塞 UDP + XOR-FEC/UEP，`PHT-LD-BI`（`layers: 8, reference_stage: 8`），启用 `compact_ld`、`overlap_pre_decode`、`cancel_post_encode_opt`、`adaptive_suffix`、`leaky_bucket_budget`、`unified_rd_planner` 与 `suffix_probe`。
-- [configs/native.yaml](configs/native.yaml)：**匹配单体基线（`Native`）**——Live 内核非队头阻塞 UDP + 对称 XOR-FEC，`native_ld` Dense-QP（`8..63`），启用 `defer_periodic_intra` 与相同的 `leaky_bucket_budget` 漏桶相位码控。
+- [configs/sumi.yaml](configs/sumi.yaml)：**主方案（`Sumi`）**——Live 内核非队头阻塞 UDP（无 XOR-FEC），`PHT-LD-BI`（`layers: 8, reference_stage: 8`），启用 `compact_ld`、`overlap_pre_decode`、`cancel_post_encode_opt`、`adaptive_suffix`、`leaky_bucket_budget`、`unified_rd_planner`、`suffix_probe` 与 `opportunistic_suffix`（无参数 Cantelli + P 帧链式几何 NACK 联合规划）。
+- [configs/native_mae.yaml](configs/native_mae.yaml)：**顶会单体基线（`Native-MAE`）**——Live 内核非队头阻塞 UDP（无 XOR-FEC），`native_ld` Dense-QP（`8..63`），启用 USENIX NSDI '26 MAE 官方码控栈（`mae_rate_control: true`：100 ms 短窗 Trendline、`aggressive_state` 瞬时 VBV 收紧、10–20 包 RobustThroughput、WebRTC AIMD 与线缆/丢包开销预留）。
+- [configs/native_risk_aware.yaml](configs/native_risk_aware.yaml)：**对称风险感知单体消融基线（`Native-RiskAware`）**——Live 内核非队头阻塞 UDP（无 XOR-FEC），`native_ld` Dense-QP（`8..63`），与 `Sumi` 共享完全相同的无参数 Cantelli + P 帧链式几何 NACK 效用函数（`risk_aware_qp: true`）。
 - [configs/default.yaml](configs/default.yaml)：默认 VOD / TCP 基准配置（可选直播开关均关闭）。
 - [configs/ld_p1.yaml](configs/ld_p1.yaml)：Live TCP，启用 `joint_reference` 与 `compact_ld`。
 - [configs/ld_p2.yaml](configs/ld_p2.yaml)：Live TCP，在 P1 基础上启用 `selective_prefix_split` 与 `defer_periodic_intra`。
-- [configs/ld_p3_udp.yaml](configs/ld_p3_udp.yaml)：Live 内核非队头阻塞 UDP + XOR-FEC/UEP（历史 `PHT-LD-v2` 配置）。
 
 `run-receiver`、`run-sender` 与 `socket-demo` 会根据 `network.transport`（`tcp` 或 `udp`）自动路由至持久 TCP 或真实内核 UDP 运行时：
 

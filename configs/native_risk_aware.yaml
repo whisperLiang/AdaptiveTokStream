@@ -1,0 +1,29 @@
+# Native-RiskAware ablation baseline: monolithic DCVC-UF LD over real Linux kernel
+# non-HOL-blocking UDP (selective NACK/PTO, no XOR-FEC), Dense-QP (8..63),
+# congestion-deferred periodic intra refresh, leaky-bucket rate control, and the exact
+# same parameter-free Cantelli + stateful P-frame chain geometric-NACK utility equation
+# used by Sumi (specialized to single-tier monolithic frames).
+codec:
+  backend: native_ld
+  variant: drec
+  device: cuda:0
+network:
+  pacing: kernel
+  transport: udp
+  initial_estimate_mbps: 3.0
+  rtt_ms: 35.0
+  jitter_ms: 5.0
+streaming:
+  mode: live
+  policy: qp_only
+  delay_ms: 150
+  gop_frames: 129
+  feedback_ms: 100
+  max_units: null
+  immediate_retire: true
+  live_catch_up: true
+  defer_periodic_intra: true
+  leaky_bucket_budget: true
+  risk_aware_qp: true
+  mae_rate_control: false
+seed: 272026

@@ -154,11 +154,11 @@ def figure(root, zh):
     legend(
         a,
         [
-            Patch(facecolor="#586775", label=lang("All on time", "失配帧均按时")),
+            Patch(facecolor="#586775", label=lang("All on time", "所有失配帧按时重建")),
             Hatched(
                 facecolor="#586775",
                 linewidth=0,
-                label=lang("At least one late", "至少一帧迟到"),
+                label=lang("At least one late", "至少一个失配帧超时"),
             ),
         ],
         1.11,

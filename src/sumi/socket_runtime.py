@@ -265,7 +265,8 @@ class ReceiverRuntime:
                                         atomic_policy=atomic_policy,
                                         max_useful_stage=self.cfg.streaming.max_useful_stage,
                                         overlap_pre_decode=self.cfg.streaming.overlap_pre_decode,
-                                        adaptive_suffix=self.cfg.streaming.adaptive_suffix)
+                                        adaptive_suffix=self.cfg.streaming.adaptive_suffix,
+                                        opportunistic_suffix=self.cfg.streaming.opportunistic_suffix)
                     self._loop(playback, pool)
                 finally:
                     async_sink.close()

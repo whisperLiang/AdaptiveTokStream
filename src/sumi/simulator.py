@@ -64,7 +64,12 @@ def scheduler_for(cfg: Config, prior_path: Path | None, rd_path: Path | None,
                              adaptive_suffix=cfg.streaming.adaptive_suffix,
                              leaky_bucket_budget=cfg.streaming.leaky_bucket_budget,
                              unified_rd_planner=cfg.streaming.unified_rd_planner,
+                             risk_aware_qp=cfg.streaming.risk_aware_qp,
+                             mae_rate_control=cfg.streaming.mae_rate_control,
                              suffix_probe=cfg.streaming.suffix_probe,
+                             opportunistic_suffix=cfg.streaming.opportunistic_suffix,
+                             max_reference_stage=cfg.streaming.max_reference_stage,
+                             ref_budget_share=cfg.streaming.ref_budget_share,
                              oracle_service=future_service)
 
 
@@ -119,7 +124,8 @@ class Simulation:
                              atomic_policy=atomic_policy, locked_stages=locked,
                              max_useful_stage=cfg.streaming.max_useful_stage,
                              overlap_pre_decode=cfg.streaming.overlap_pre_decode,
-                             adaptive_suffix=cfg.streaming.adaptive_suffix)
+                             adaptive_suffix=cfg.streaming.adaptive_suffix,
+                             opportunistic_suffix=cfg.streaming.opportunistic_suffix)
         self.encoder: ProgressiveEncoder | None = None
         self.assembly: FrameAssembler | None = None
         self.asset = iter(asset) if asset is not None else None

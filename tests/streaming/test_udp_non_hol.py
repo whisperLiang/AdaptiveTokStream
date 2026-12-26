@@ -1,12 +1,10 @@
-"""Unit and real loopback UDP tests for non-HOL progressive transport, XOR-FEC/UEP, and CC."""
+"""Unit and real loopback UDP tests for non-HOL progressive transport, selective NACK/PTO, and CC."""
 
 from __future__ import annotations
 
 import socket
 import threading
 from pathlib import Path
-
-import pytest
 
 from sumi.backends.registry import BackendConfig
 from sumi.buffer import ProgressiveReceiver
@@ -19,84 +17,77 @@ from sumi.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hell
 from sumi.udp_transport import (
     MAX_CHUNK_BYTES,
     PKT_DATA,
-    PKT_FEC,
     TIER_BASE,
     TIER_ENH,
+    UDP_HDR_SIZE,
     FeedbackPayload,
     UdpCongestionControl,
     UdpPacket,
     UdpReceiverReassembler,
     UdpSendScheduler,
     encode_ts_us,
-    encode_xor_parity,
-    recover_xor_parity,
 )
 
 
-def test_xor_fec_recovers_any_single_variable_length_chunk() -> None:
-    for k in (1, 2, 4, 6):
-        chunks = [bytes([(i * 37 + j) % 251 for j in range(1140 if i < k - 1 else 317)]) for i in range(k)]
-        parity = encode_xor_parity(chunks)
-        for drop in range(k):
-            present = [c for i, c in enumerate(chunks) if i != drop]
-            assert recover_xor_parity(present, parity) == chunks[drop]
-
-
-def test_non_hol_stage1_delivers_despite_lost_enhancement_and_uep_recovers_in_zero_rtt() -> None:
-    sched = UdpSendScheduler(enable_fec=True)
+def test_non_hol_stage1_delivers_despite_lost_enhancement_and_nacks_selectively() -> None:
+    sched = UdpSendScheduler()
     reasm = UdpReceiverReassembler()
 
-    # Unit 1: Tier-0 (Stage 1 = 5000 B -> 5 chunks, k=4 -> blocks of 4 and 1) + Tier-1 (Stage 2..5 = 4000 B)
-    s1 = bytes(range(256)) * 20
-    s1 = s1[:5000]
-    s2 = bytes(reversed(range(256))) * 16
-    s2 = s2[:4000]
-    sched.enqueue_data_span(1, 0, s1, tier=TIER_BASE, protect_fec=True, fec_block_k=4)
-    sched.enqueue_data_span(1, 5000, s2, tier=TIER_ENH, protect_fec=False)
+    # Unit 1: Tier-0 (Stage 1 = 5000 B -> 5 chunks) + Tier-1 (Stage 2..5 = 4000 B -> 4 chunks)
+    s1 = (bytes(range(256)) * 20)[:5000]
+    s2 = (bytes(reversed(range(256))) * 16)[:4000]
+    sched.enqueue_data_span(1, 0, s1, tier=TIER_BASE)
+    sched.enqueue_data_span(1, 5000, s2, tier=TIER_ENH)
 
     sent: list[UdpPacket] = []
     while (item := sched.pop_next(0.1)) is not None:
         sent.append(item.pkt)
 
-    # Drop: 1 chunk from Stage-1 group 0 (rel=2), 1 chunk from Stage-1 group 1 (rel=0, single-chunk block!),
-    # AND 1 chunk from Stage 2..5 enhancement!
+    assert UDP_HDR_SIZE == 24
+    assert all(p.kind == PKT_DATA for p in sent)
+    assert len(sent) == 9  # pure data chunks, zero FEC parity overhead
+
+    # Drop 1 Stage-1 chunk (frag 2) AND 1 Tier-1 chunk (frag 0); later chunks still deliver immediately (non-HOL!).
     delivered: dict[int, bytes] = {}
-    dropped_base_seqs: set[int] = set()
-    dropped_enh_seqs: set[int] = set()
+    dropped_seqs: set[int] = set()
     for pkt in sent:
-        if pkt.kind == PKT_DATA and pkt.tier == TIER_BASE and pkt.fec_group_id == 0 and pkt.frag_idx == 2:
-            dropped_base_seqs.add(pkt.seq)
-            continue  # dropped! must recover via XOR parity in 0 RTT
-        if pkt.kind == PKT_DATA and pkt.tier == TIER_BASE and pkt.fec_group_id == 1 and pkt.frag_idx == 0:
-            dropped_base_seqs.add(pkt.seq)
-            continue  # dropped! must recover via single-chunk XOR parity in 0 RTT
-        if pkt.kind == PKT_DATA and pkt.tier == TIER_ENH and pkt.frag_idx == 0:
-            dropped_enh_seqs.add(pkt.seq)
-            continue  # dropped enhancement! must NOT block Stage-1 delivery!
+        if pkt.tier == TIER_BASE and pkt.frag_idx == 2:
+            dropped_seqs.add(pkt.seq)
+            continue
+        if pkt.tier == TIER_ENH and pkt.frag_idx == 0:
+            dropped_seqs.add(pkt.seq)
+            continue
         raw = pkt.pack()
         _, _, ready_data, _ = reasm.observe_packet(UdpPacket.unpack(raw), len(raw), 0.12)
         for uid, off, chunk in ready_data:
             assert uid == 1
             delivered[off] = chunk
 
-    assert reasm.fec_recovered_packets == 2
-    # 0-RTT NACK suppression: FEC-recovered base packets are NOT NACKed, while unprotected enh drop IS NACKed
-    assert not (dropped_base_seqs & set(reasm.missing_seqs))
-    assert dropped_enh_seqs <= set(reasm.missing_seqs)
-    assert reasm.loss_permille() > 0
-    # Entire Stage-1 prefix [0..5000) MUST be intact despite BOTH Stage-1 drops and the Tier-1 drop!
+    assert dropped_seqs <= set(reasm.missing_seqs)
+    assert any(off > 5000 for off in delivered)
+    # After reorder guard matures, selective NACK triggers fast retransmission of ONLY the 2 dropped chunks.
+    fb = reasm.build_feedback(0.15, [])
+    assert dropped_seqs <= set(fb.missing_seqs)
+    assert fb.loss_permille > 0
+    sched.on_feedback(fb, 0.16, 30.0)
+    retx: list[UdpPacket] = []
+    while (item := sched.pop_next(0.16)) is not None:
+        retx.append(item.pkt)
+        raw = item.pkt.pack()
+        _, _, ready_data, _ = reasm.observe_packet(UdpPacket.unpack(raw), len(raw), 0.17)
+        for uid, off, chunk in ready_data:
+            assert uid == 1
+            delivered[off] = chunk
+    assert len(retx) == 2
     rebuilt_s1 = bytearray(5000)
     for off, chunk in delivered.items():
         if off < 5000:
             rebuilt_s1[off : off + len(chunk)] = chunk
     assert bytes(rebuilt_s1) == s1
-    # And later Tier-1 chunks beyond the dropped chunk ALSO arrived immediately (non-HOL!)
-    assert any(off > 5000 for off in delivered)
-    assert any(p.kind == PKT_FEC for p in sent)
 
 
 def test_abandon_unit_purges_unacked_and_prevents_stale_retransmissions() -> None:
-    sched = UdpSendScheduler(enable_fec=False)
+    sched = UdpSendScheduler()
     sched.enqueue_data_span(5, 0, b"A" * 3000, tier=TIER_BASE)
     sched.enqueue_data_span(6, 0, b"B" * 3000, tier=TIER_BASE)
     # Send first two packets of unit 5
@@ -119,17 +110,16 @@ def test_abandon_unit_purges_unacked_and_prevents_stale_retransmissions() -> Non
 
 
 def test_cum_ack_and_sack_never_falsely_acks_dropped_packet_while_clearing_received() -> None:
-    sched = UdpSendScheduler(enable_fec=True)
+    sched = UdpSendScheduler()
     reasm = UdpReceiverReassembler()
-    # Two separate multi-chunk TIER_BASE spans on the SAME unit must never collide on fec_group_id!
-    sched.enqueue_data_span(7, 0, b"A" * 2400, tier=TIER_BASE, protect_fec=True, fec_block_k=4)
-    sched.enqueue_data_span(7, 2400, b"B" * 2000, tier=TIER_BASE, protect_fec=True, fec_block_k=4)
+    sched.enqueue_data_span(7, 0, b"A" * 2400, tier=TIER_BASE)
+    sched.enqueue_data_span(7, 2400, b"B" * 2000, tier=TIER_BASE)
     pkts = []
     while (item := sched.pop_next(0.10)) is not None:
         pkts.append(item)
     data_pkts = [p for p in pkts if p.pkt.kind == PKT_DATA]
     assert len(data_pkts) == 5
-    # Drop seq=1, deliver seq=2 (and no parity) immediately at t=0.12
+    # Drop seq=1, deliver seq=2 immediately at t=0.12
     raw2 = data_pkts[1].pkt.pack()
     reasm.observe_packet(UdpPacket.unpack(raw2), len(raw2), 0.12)
     # Immediate feedback at t=0.12 (before reorder guard expires -> missing_seqs=[]!)
@@ -147,7 +137,7 @@ def test_cum_ack_and_sack_never_falsely_acks_dropped_packet_while_clearing_recei
 
 
 def test_priority_preemption_assigns_monotonic_wire_seqs_with_zero_phantom_gaps() -> None:
-    sched = UdpSendScheduler(enable_fec=False)
+    sched = UdpSendScheduler()
     reasm = UdpReceiverReassembler()
     sched.enqueue_data_span(0, 0, b"X" * 5000, tier=TIER_BASE)
     p1 = sched.pop_next(0.10)
@@ -189,11 +179,10 @@ def test_udp_cc_backs_off_on_queueing_without_collapsing_on_random_wireless_loss
     assert cc.pacing_bps <= 180_000.0
 
 
-@pytest.mark.parametrize("fec", [False, True])
 def test_udp_loopback_live_end_to_end_with_fake_codec(
-    prepared, fake_backend, tmp_path: Path, fec: bool
+    prepared, fake_backend, tmp_path: Path
 ) -> None:
-    out = tmp_path / f"fec_{int(fec)}"
+    out = tmp_path / "udp_loopback"
     backend = fake_backend(1)
     cfg = Config(
         BackendConfig(backend.identity.backend, variant=backend.identity.variant, layers=backend.capabilities.layers),
@@ -203,7 +192,6 @@ def test_udp_loopback_live_end_to_end_with_fake_codec(
             rtt_ms=10.0,
             pacing="kernel",
             transport="udp",
-            udp_fec=fec,
         ),
         StreamingConfig(mode="live", policy="deadline_mpc", delay_ms=200),
         seed=7,
@@ -272,7 +260,6 @@ def test_udp_loopback_recovers_cleanly_under_15pct_loss_proxy(prepared, fake_bac
             rtt_ms=15.0,
             pacing="kernel",
             transport="udp",
-            udp_fec=True,
         ),
         StreamingConfig(mode="live", policy="deadline_mpc", delay_ms=300),
         seed=19,
@@ -350,7 +337,7 @@ def test_udp_loopback_recovers_cleanly_under_15pct_loss_proxy(prepared, fake_bac
         assert len(rx_result["playback"]) == 8
         assert rx_result["frame_drops"] == 0
         assert drops["fwd"] > 0
-        assert tx_rep["udp_retrans_packets"] + rx_result["udp_fec_recovered_packets"] > 0
+        assert tx_rep["udp_retrans_packets"] > 0
     finally:
         stop_proxy.set()
         p_th.join(timeout=2.0)

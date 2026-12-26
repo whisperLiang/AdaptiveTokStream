@@ -1,0 +1,43 @@
+# Sumi-MAE live configuration: Band-Interleaved L8 PHT-LD built on top of the USENIX
+# NSDI '26 MAE rate-control stack (100 ms Trendline aggressive_state, 10-20 pkt
+# RobustThroughput, WebRTC AIMD, adaptive VBV tightening) extended to progressive
+# packet-level 0-RTT TIER_OPT preemption on aggressive_state > 1.5, idle-headroom
+# 0-NACK TIER_OPT scavenging/probing, Cantelli + stateful P-frame chain-NACK joint
+# (QP, k_ref) planning, zero-sync Pass-1 overlap, and FP16 display suffix.
+codec:
+  backend: pht_ld
+  checkpoint: ../artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1
+  variant: drec
+  layers: 8
+  reference_stage: 8
+  device: cuda:0
+network:
+  pacing: kernel
+  transport: udp
+  initial_estimate_mbps: 3.0
+  rtt_ms: 35.0
+  jitter_ms: 5.0
+streaming:
+  mode: live
+  policy: deadline_mpc
+  delay_ms: 150
+  gop_frames: 129
+  feedback_ms: 100
+  max_units: null
+  immediate_retire: true
+  live_catch_up: true
+  joint_reference: false
+  compact_ld: true
+  selective_prefix_split: false
+  defer_periodic_intra: true
+  cancel_post_encode_opt: true
+  overlap_pre_decode: true
+  adaptive_suffix: true
+  leaky_bucket_budget: true
+  unified_rd_planner: true
+  mae_rate_control: true
+  suffix_probe: true
+  opportunistic_suffix: true
+  max_reference_stage: null
+  ref_budget_share: null
+seed: 272026

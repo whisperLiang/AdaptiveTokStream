@@ -262,6 +262,7 @@ class PHTDecoder:
         )
         self._install_fast_display_suffix()
         self.active: UnitDescriptor | None = None
+        self._pending_async_predecode = False
 
     def _install_fast_display_suffix(self) -> None:
         """Use the FP16 TensorCore display-only suffix decoder when rendering k > k_ref.
@@ -293,6 +294,11 @@ class PHTDecoder:
             raise ValueError("PHT-Tok header disagrees with the received unit descriptor")
         self.peer.check_header(header)
 
+    def _flush_async_predecode(self) -> None:
+        if self._pending_async_predecode:
+            self.lane.stream.synchronize()
+            self._pending_async_predecode = False
+
     def decode_fragment(self, descriptor: UnitDescriptor, offset: int, payload: bytes,
                         stage: int, *, render: bool = True,
                         host_output: NDArray | None = None) -> DecodeResult:
@@ -305,16 +311,26 @@ class PHTDecoder:
             if session.decode_new_layers() != stage or session.parser.buffer:
                 raise ValueError("PHT-Tok layer index disagrees with native record boundaries")
             parsed = time.perf_counter()
-            rgb = b.color.ycbcr2rgb(b.torch.cat(session.reconstruct()) + 0.5).float() if render else None
-            self.lane.stream.synchronize()
-            completed = time.perf_counter()
-            rgb = self.lane.output(rgb, host_output)
+            if render or session.reference_committed:
+                rgb = b.color.ycbcr2rgb(b.torch.cat(session.reconstruct()) + 0.5).float() if render else None
+                self.lane.stream.synchronize()
+                self._pending_async_predecode = False
+                completed = time.perf_counter()
+                rgb = self.lane.output(rgb, host_output)
+            else:
+                # Zero-sync Pass-1 pre-decode (stage < k_ref, render=False): keep GPU extract_context
+                # + index_put_ running asynchronously on self.lane.stream while the receiver ingests
+                # S2..S8 packets and runs Pass-2 CPU entropy decode on the disjoint host slice.
+                rgb = None
+                self._pending_async_predecode = True
+                completed = parsed
         cost = DecodeCost((time.perf_counter() - began) * 1000, (parsed - began) * 1000,
                           (completed - parsed) * 1000, native_ms=(completed - began) * 1000)
         return DecodeResult(descriptor.unit_id, stage, rgb, session.reference_committed, cost)
 
     def _append(self, descriptor: UnitDescriptor, offset: int, payload: bytes) -> Any:
         if offset == 0:
+            self._flush_async_predecode()
             self._check_header(descriptor, payload)
             self.peer.begin_chunk()
             self.active = descriptor
@@ -328,11 +344,14 @@ class PHTDecoder:
 
     def retire(self, unit_id: int) -> None:
         if self.active is not None and self.active.unit_id == unit_id:
+            self._flush_async_predecode()
             self.active = self.peer.session = None
 
     def reset(self) -> None:
+        self._flush_async_predecode()
         self.active = self.peer.session = self.peer.key = self.peer.layout = None
 
     def close(self) -> None:
+        self._flush_async_predecode()
         self._layout_cache.clear()
         self.active = self.peer = None

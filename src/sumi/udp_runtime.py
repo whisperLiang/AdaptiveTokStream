@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import math
 import os
 import select
 import socket
@@ -13,6 +14,14 @@ from pathlib import Path
 from .backends.contracts import DecodeResult, EncodedUnit
 from .buffer import DecodeJob, ProgressiveReceiver
 from .config import Config
+from .mae_rc import (
+    BW_NORMAL,
+    BW_OVERUSING,
+    MAE_FB_HDR,
+    MaeAimdRateController,
+    MaeShortWindowBitrateEstimator,
+    MaeTrendlineEstimator,
+)
 from .media import FrameAssembler, VideoWriter, write_json
 from .playback import Playback, default_lazy_render_lead_s, summarize_e2e_latencies
 from .protocol import (
@@ -76,7 +85,7 @@ def wait_udp_hello(sock: socket.socket, timeout: float) -> tuple[bytes, int, tup
                 continue
             hello_body, _, _, _ = reasm.observe_packet(pkt, len(raw), time.monotonic())
             if hello_body is not None:
-                ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, pkt.ts_us, b"").pack()
+                ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, pkt.ts_us, b"").pack()
                 for _ in range(2):
                     try:
                         sock.sendto(ack, peer)
@@ -127,6 +136,8 @@ class UdpReceiverRuntime:
         self._unit_first_recv: dict[int, float] = {}
         self._wake_r: int | None = None
         self._wake_w: int | None = None
+        self._mae_trend = MaeTrendlineEstimator() if cfg.streaming.mae_rate_control else None
+        self._mae_bwe = MaeShortWindowBitrateEstimator() if cfg.streaming.mae_rate_control else None
 
     def now(self) -> float:
         return time.monotonic() - self.start
@@ -179,6 +190,7 @@ class UdpReceiverRuntime:
                         max_useful_stage=self.cfg.streaming.max_useful_stage,
                         overlap_pre_decode=self.cfg.streaming.overlap_pre_decode,
                         adaptive_suffix=self.cfg.streaming.adaptive_suffix,
+                        opportunistic_suffix=self.cfg.streaming.opportunistic_suffix,
                     )
                     self._loop(playback, pool)
                 finally:
@@ -199,9 +211,8 @@ class UdpReceiverRuntime:
             **rep,
             **self.ledger.report(),
             "transport": "udp",
+            "mono_start": self.start,
             "udp_wire_bytes_received": self.reasm.rx_wire_bytes,
-            "udp_fec_parity_received": self.reasm.fec_parity_received,
-            "udp_fec_recovered_packets": self.reasm.fec_recovered_packets,
             "unit_first_recv": {str(k): round(v, 6) for k, v in self._unit_first_recv.items()},
             **summarize_e2e_latencies(rep.get("playback", []), self.hello.pts_us[0]),
             "model_load_ms": self.model_load_ms,
@@ -295,12 +306,16 @@ class UdpReceiverRuntime:
             now = self.now()
             if pkt.kind == PKT_HELLO:
                 # Duplicate HELLO from sender handshake retry — re-ACK immediately
-                ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, pkt.ts_us, b"").pack()
+                ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, pkt.ts_us, b"").pack()
                 try:
                     self.sock.sendto(ack, self.peer)
                 except OSError:
                     pass
                 continue
+            if self._mae_trend is not None and pkt.kind == PKT_DATA:
+                send_ms = self._mae_trend.observe_packet(pkt.ts_us, now)
+                assert self._mae_bwe is not None
+                self._mae_bwe.observe(now, len(raw), send_ms / 1000.0 if send_ms is not None else None)
             _, ready_units, ready_data, eos_now = self.reasm.observe_packet(pkt, len(raw), now)
             if ready_units:
                 self._try_announce_units(playback, now)
@@ -382,9 +397,20 @@ class UdpReceiverRuntime:
     def _send_feedback(self, now: float, rev: list[bytes]) -> None:
         self._last_fb_at = now
         self._fb_seq += 1
-        fb = self.reasm.build_feedback(now, rev)
+        out_rev = list(rev)
+        if self._mae_trend is not None and self._mae_bwe is not None:
+            short_bps = self._mae_bwe.bitrate_bps() or 0.0
+            out_rev.append(
+                MAE_FB_HDR.pack(
+                    b"M",
+                    self._mae_trend.hypothesis,
+                    float(self._mae_trend.hypothesis_aggressive),
+                    float(short_bps),
+                )
+            )
+        fb = self.reasm.build_feedback(now, out_rev)
         raw = UdpPacket(
-            PKT_FEEDBACK, TIER_BASE, self._fb_seq, 0, 0, 1, 0, 0, 0, encode_ts_us(now), fb.pack()
+            PKT_FEEDBACK, TIER_BASE, self._fb_seq, 0, 0, 1, 0, encode_ts_us(now), fb.pack()
         ).pack()
         try:
             self.sock.sendto(raw, self.peer)
@@ -425,7 +451,7 @@ class UdpReceiverRuntime:
 
 
 class UdpSenderRuntime:
-    """Non-HOL UDP sender with paced CC, Stage-1 Tier-0 priority, instant stale purge, and optional UEP/FEC."""
+    """Non-HOL UDP sender with paced CC, Stage-1 Tier-0 priority, instant stale purge, and cancelable TIER_OPT."""
 
     QUEUE_LIMIT_BYTES = 24_576
 
@@ -455,7 +481,6 @@ class UdpSenderRuntime:
             suffix_probe=cfg.streaming.suffix_probe,
         )
         self.udp = UdpSendScheduler(
-            enable_fec=cfg.network.udp_fec,
             unit_ordered_opt=(tx.hello.capabilities.max_active_decode_sessions == 1),
         )
         self.start = time.monotonic()
@@ -472,6 +497,24 @@ class UdpSenderRuntime:
         self._timeseries: list[dict[str, float | int]] = []
         self._unit_timings: dict[int, dict[str, float | int | None]] = {}
         self._inflight_encode_timing: dict[str, float | int] | None = None
+        self._mae_aimd = (
+            MaeAimdRateController(cfg.network.initial_estimate_mbps * 1e6)
+            if cfg.streaming.mae_rate_control
+            else None
+        )
+        self._mae_next_send_at = 0.0
+        self._mae_bw_state = BW_NORMAL
+        self._mae_aggressive_state = 1.0
+        self._mae_max_aggressive = 1.0
+        self._mae_tight_vbv_frames = 0
+        self._mae_enc_frames = 0
+        self._mae_last_probe_recover = -1.0
+        self._mae_last_loss_at = -10.0
+        self._mae_last_overuse_at = -10.0
+        self._mae_loss_slow = 0.0
+        self._mae_last_fb_at = -1.0
+        self._mae_prev_retrans = 0
+        self._mae_probe_recover_events = 0
 
     def _negotiate_hello(self) -> None:
         _configure_udp_socket(self.sock)
@@ -486,7 +529,7 @@ class UdpSenderRuntime:
             if now_m - last_tx >= 0.04:
                 for idx, chunk in enumerate(chunks):
                     pkt = UdpPacket(
-                        PKT_HELLO, TIER_BASE, 0, 0, idx, len(chunks), 0, 0, idx * MAX_CHUNK_BYTES,
+                        PKT_HELLO, TIER_BASE, 0, 0, idx, len(chunks), idx * MAX_CHUNK_BYTES,
                         encode_ts_us(now_m - self.start), chunk,
                     ).pack()
                     try:
@@ -514,6 +557,8 @@ class UdpSenderRuntime:
     def run(self) -> dict:
         self._negotiate_hello()
         self.start = time.monotonic()
+        if isinstance(self.output, Path):
+            write_json(self.output / "media_clock.json", {"mono_start": self.start})
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-tx") as pool:
             self._loop(pool)
         if self.encoder is not None:
@@ -527,12 +572,10 @@ class UdpSenderRuntime:
         report = {
             **self.tx.ledger.report(),
             "transport": "udp",
-            "udp_fec": self.cfg.network.udp_fec,
+            "mono_start": self.start,
             "udp_wire_bytes_sent": self.udp.wire_bytes_sent,
             "udp_retrans_packets": self.cc.retrans_packets,
             "udp_retrans_bytes": self.cc.retrans_bytes,
-            "udp_fec_packets_sent": self.udp.fec_packets_sent,
-            "udp_fec_bytes_sent": self.udp.fec_bytes_sent,
             "udp_abandoned_purged_bytes": self._abandoned_purged_bytes,
             "udp_cancelled_opt_bytes": self.udp.cancelled_opt_bytes,
             "udp_cancelled_opt_packets": self.udp.cancelled_opt_packets,
@@ -543,10 +586,22 @@ class UdpSenderRuntime:
             "max_units": self.tx.max_units,
             "scheduler": self.tx.scheduler_metrics(),
             "elapsed_seconds": time.monotonic() - self.start,
-            "pacing": "kernel-udp-non-hol (delay-loss-cc+selective-nack"
-            + ("+adaptive-uep-fec)" if self.cfg.network.udp_fec else ")"),
+            "pacing": (
+                "kernel-udp-non-hol (mae-nsdi26-aimd+selective-nack)"
+                if self._mae_aimd is not None
+                else "kernel-udp-non-hol (delay-loss-cc+selective-nack)"
+            ),
             "tcp_info_final": final_ti,
         }
+        if self._mae_aimd is not None:
+            report["mae_telemetry"] = {
+                "final_target_mbps": round(self._mae_aimd.target_bps / 1e6, 3),
+                "overuse_events": int(self._mae_aimd.overuse_events),
+                "max_aggressive_state": round(self._mae_max_aggressive, 3),
+                "tight_vbv_frames": int(self._mae_tight_vbv_frames),
+                "encoded_frames": int(self._mae_enc_frames),
+                "probe_recover_events": int(self._mae_probe_recover_events),
+            }
         write_json(self.output / "sender.json", report)
         return report
 
@@ -561,20 +616,33 @@ class UdpSenderRuntime:
                 inflight_bytes=full_inf,
                 now=now,
             )
-            if self.cfg.streaming.suffix_probe:
-                # Decouple cancelable low-priority probe suffixes from mandatory backlog accounting U.
+            ti["total_queued_bytes"] = int(queued)
+            if self.cfg.streaming.suffix_probe or self.cfg.streaming.opportunistic_suffix:
+                # Decouple cancelable low-priority suffixes from mandatory backlog accounting U.
                 ti["inflight_bytes"] = self.udp.mandatory_inflight_bytes()
+            if self.cfg.streaming.suffix_probe:
                 ti["probe_credit_bytes"] = self.cc.probe_credit_bytes(
                     now, queued_bytes=queued, inflight_bytes=full_inf
                 )
+            if self._mae_aimd is not None:
+                loss_active = self.cc.loss_ewma >= 0.025
+                wire_overhead = 1.05 * (1.25 if loss_active else 1.0)
+                mae_target_bps = max(150_000.0, min(20_000_000.0, self._mae_aimd.target_bps / wire_overhead))
+                ti["mae_target_bytes_s"] = mae_target_bps / 8.0
+                ti["mae_aggressive_state"] = self._mae_aggressive_state
             self.tx.observe_kernel_telemetry(ti, now)
             self._last_telemetry_at = now
         if now - self._last_series_at >= 0.025 or self._last_series_at < 0:
             jitter_guard = self.cc._jitter_guard_ms()
             q_ms = max(0.0, self.cc.srtt_ms - (self.cc.min_rtt_ms + 1.8 * jitter_guard))
+            pace_mbps = (
+                self._mae_aimd.target_bps / 1e6
+                if self._mae_aimd is not None
+                else self.cc.pacing_bps * 8.0 / 1e6
+            )
             self._timeseries.append({
                 "t": round(now, 4),
-                "pacing_mbps": round(self.cc.pacing_bps * 8.0 / 1e6, 4),
+                "pacing_mbps": round(pace_mbps, 4),
                 "delivery_mbps": round(self.cc.delivery_bps * 8.0 / 1e6, 4),
                 "srtt_ms": round(self.cc.srtt_ms, 2),
                 "q_ms": round(q_ms, 2),
@@ -586,7 +654,12 @@ class UdpSenderRuntime:
             })
             self._last_series_at = now
         q_est = mand_queued if self.cfg.streaming.cancel_post_encode_opt else queued
-        return now + q_est / max(1e4, self.cc.pacing_bps)
+        pace_Bps = (
+            max(1e4, self._mae_aimd.target_bps / 8.0)
+            if self._mae_aimd is not None
+            else max(1e4, self.cc.pacing_bps)
+        )
+        return now + q_est / pace_Bps
 
     def _prune_expired_opt(self, now: float) -> None:
         if not self.cfg.streaming.cancel_post_encode_opt:
@@ -610,10 +683,31 @@ class UdpSenderRuntime:
             if not p.abandoned
         }
         adaptive_suffix = self.cfg.streaming.adaptive_suffix
+        opportunistic = self.cfg.streaming.opportunistic_suffix
+        jitter_guard = self.cc._jitter_guard_ms()
+        frame_period_s = 1.0 / max(1.0, float(self.tx.hello.fps))
+        q_s = max(0.0, self.cc.srtt_ms - (self.cc.min_rtt_ms + 1.8 * jitter_guard)) / 1000.0
+        rttvar_s = max(0.0, self.cc.rttvar_ms / 1000.0)
+        mand_units_queued = {
+            item.unit_id
+            for _, _, _, _, _, item in self.udp._heap
+            if not item.acked and not item.cancelled and item.priority < self.udp.PRIO_OPT
+        }
+        # Mandatory-first preemption: purge queued TIER_OPT iff >=2 frames have unsent mandatory
+        # cores competing in the sender queue, standing bottleneck queue reaches >= 1/4 frame,
+        # or MAE's 100 ms Trendline detects overuse / rising aggressive_state > 1.5 (0-RTT MAE!).
+        multi_unit_backlog = len(mand_units_queued) >= 2
+        mae_overused = self._mae_aimd is not None and (
+            self._mae_aggressive_state > 1.5 or self._mae_bw_state == BW_OVERUSING
+        )
+        congested_opt = opportunistic and (
+            multi_unit_backlog or q_s >= 0.25 * frame_period_s or mae_overused
+        )
         suffix_dec_margin = (
-            0.001 if self.cfg.streaming.suffix_probe
+            0.001 if (self.cfg.streaming.suffix_probe or opportunistic)
             else (0.005 if adaptive_suffix else 0.0)
         )
+        cancel_next = adaptive_suffix and (not opportunistic or multi_unit_backlog)
         cancelled = self.udp.prune_expired_optional(
             deadlines,
             now,
@@ -621,8 +715,9 @@ class UdpSenderRuntime:
             self.cc.srtt_ms / 2000.0,
             max(self.tx.decoder_ms, 14.0) / 1000.0 + suffix_dec_margin,
             stage_bounds=stage_bounds,
-            cancel_when_next_queued=adaptive_suffix,
-            self_slack_margin_s=0.025 if adaptive_suffix else 0.0,
+            cancel_when_next_queued=cancel_next,
+            self_slack_margin_s=(2.0 * rttvar_s) if opportunistic else (0.025 if adaptive_suffix else 0.0),
+            force_cancel_all=congested_opt,
         )
         for uid, min_off, nbytes in cancelled:
             self.tx.mark_opt_cancelled(uid, min_off)
@@ -687,7 +782,7 @@ class UdpSenderRuntime:
                 pending = self.tx.pending.get(pkt.unit_id)
                 d = pending.unit.descriptor if pending is not None else None
                 self._enqueue_data_packet(
-                    pkt, d, progressive=progressive, cancel_opt=cancel_opt, loss_active=loss_active
+                    pkt, d, progressive=progressive, cancel_opt=cancel_opt
                 )
                 q_est = self.udp.mandatory_queued_bytes() if cancel_opt else self.udp.queued_bytes()
                 avail = now + q_est / max(1e4, self.cc.pacing_bps)
@@ -696,49 +791,36 @@ class UdpSenderRuntime:
                 break
 
     def _enqueue_data_packet(
-        self, pkt: ProgressivePacket, d, *, progressive: bool, cancel_opt: bool, loss_active: bool
+        self, pkt: ProgressivePacket, d, *, progressive: bool, cancel_opt: bool
     ) -> None:
         start = pkt.byte_offset
         end = start + len(pkt.payload)
         if d is not None and not d.is_intra and d.reference_stage < d.full_stage and (cancel_opt or progressive):
             ref_end = d.end_offset(d.reference_stage)
             s1_end = d.end_offset(1)
-            # Keep single-MTU frames (<= 1 chunk) atomic on TIER_BASE to avoid sub-MSS header bloat
-            # and preserve symmetric cross-frame XOR-FEC.
+            # Keep single-MTU frames (<= 1 chunk) atomic on TIER_BASE to avoid sub-MSS header bloat.
             if start == 0 and end <= MAX_CHUNK_BYTES:
-                self.udp.enqueue_data_span(
-                    pkt.unit_id, start, pkt.payload, tier=TIER_BASE,
-                    protect_fec=loss_active,
-                    fec_block_k=4,
-                )
+                self.udp.enqueue_data_span(pkt.unit_id, start, pkt.payload, tier=TIER_BASE)
                 return
             # Split mandatory prefix [0, ref_end) from optional cancelable enhancement [ref_end, full)
             if start >= ref_end:
-                self.udp.enqueue_data_span(
-                    pkt.unit_id, start, pkt.payload, tier=TIER_OPT, protect_fec=False
-                )
+                self.udp.enqueue_data_span(pkt.unit_id, start, pkt.payload, tier=TIER_OPT)
                 return
             if start < ref_end < end:
                 opt_cut = ref_end - start
                 self._enqueue_mandatory_span(
                     pkt.unit_id, start, pkt.payload[:opt_cut], s1_end=s1_end,
-                    ref_stage=d.reference_stage, progressive=progressive, loss_active=loss_active,
+                    ref_stage=d.reference_stage, progressive=progressive,
                 )
-                self.udp.enqueue_data_span(
-                    pkt.unit_id, ref_end, pkt.payload[opt_cut:], tier=TIER_OPT, protect_fec=False
-                )
+                self.udp.enqueue_data_span(pkt.unit_id, ref_end, pkt.payload[opt_cut:], tier=TIER_OPT)
                 return
             self._enqueue_mandatory_span(
                 pkt.unit_id, start, pkt.payload, s1_end=s1_end,
-                ref_stage=d.reference_stage, progressive=progressive, loss_active=loss_active,
+                ref_stage=d.reference_stage, progressive=progressive,
             )
             return
-        # Atomic frame (Native DCVC-LD, Stage-5-Only, or I-frame): symmetric XOR-FEC (intra-unit n>=2 or cross-frame n==1)
-        self.udp.enqueue_data_span(
-            pkt.unit_id, start, pkt.payload, tier=TIER_BASE,
-            protect_fec=loss_active,
-            fec_block_k=4,
-        )
+        # Atomic frame (Native DCVC-LD, Stage-5-Only, or I-frame)
+        self.udp.enqueue_data_span(pkt.unit_id, start, pkt.payload, tier=TIER_BASE)
 
     def _enqueue_mandatory_span(
         self,
@@ -749,50 +831,44 @@ class UdpSenderRuntime:
         s1_end: int,
         ref_stage: int,
         progressive: bool,
-        loss_active: bool,
     ) -> None:
-        # Keep the mandatory reference prefix [0, ref_end) unified on TIER_BASE without sub-MSS splitting
-        # so k_ref=5 frames have identical packetization and FEC blocks to Native+ and k5_Atomic.
+        # Keep the mandatory reference prefix [0, ref_end) unified on TIER_BASE without sub-MSS splitting.
         _ = (s1_end, ref_stage, progressive)
-        self.udp.enqueue_data_span(
-            unit_id,
-            start,
-            payload,
-            tier=TIER_BASE,
-            protect_fec=loss_active,
-            fec_block_k=4,
-        )
+        self.udp.enqueue_data_span(unit_id, start, payload, tier=TIER_BASE)
 
     def _pace_udp(self, now: float) -> None:
         self._prune_expired_opt(now)
         if now - self._last_pto_check >= 0.010:
             self.udp.schedule_timeouts(now, self.cc.srtt_ms, self.cc.rttvar_ms)
             self._last_pto_check = now
-        deadlines = {
-            uid: self.tx.deadline(p.unit.descriptor.frame_ids[-1])
-            for uid, p in self.tx.pending.items()
-            if not p.abandoned
-        }
-        one_way_s = self.cc.srtt_ms / 2000.0
-        decode_s = max(self.tx.decoder_ms, 14.0) / 1000.0
         for _ in range(16):
             if not self.udp._heap:
                 break
             top_item = self.udp._heap[0][-1]
             top_prio = top_item.priority
-            bypass_cc = top_prio == self.udp.PRIO_CTRL
-            bypass_cwnd = top_prio == self.udp.PRIO_RETX
-            if not self.cc.can_send(
-                now, self.udp.inflight_bytes(), bypass_cc=bypass_cc, bypass_cwnd=bypass_cwnd
-            ):
-                break
-            item = self.udp.pop_next(
-                now,
-                unit_deadlines=deadlines,
-                pacing_bps=self.cc.pacing_bps,
-                one_way_s=one_way_s,
-                decode_s=decode_s,
-            )
+            if self._mae_aimd is not None:
+                if top_prio != self.udp.PRIO_CTRL:
+                    if now < self._mae_next_send_at:
+                        break
+                    mae_cwnd = min(
+                        self.cc.max_inflight_bytes(),
+                        max(
+                            14.0 * MAX_CHUNK_BYTES,
+                            1.25
+                            * (self._mae_aimd.target_bps / 8.0)
+                            * (max(0.020, self.cc.min_rtt_ms / 1000.0) + 0.020),
+                        ),
+                    )
+                    if top_prio != self.udp.PRIO_RETX and self.udp.inflight_bytes() > mae_cwnd:
+                        break
+            else:
+                bypass_cc = top_prio == self.udp.PRIO_CTRL
+                bypass_cwnd = top_prio == self.udp.PRIO_RETX
+                if not self.cc.can_send(
+                    now, self.udp.inflight_bytes(), bypass_cc=bypass_cc, bypass_cwnd=bypass_cwnd
+                ):
+                    break
+            item = self.udp.pop_next(now)
             if item is None:
                 break
             try:
@@ -805,6 +881,14 @@ class UdpSenderRuntime:
                     ut["t_first_send"] = round(now, 6)
                 ut["t_last_send"] = round(now, 6)
             self.cc.on_sent(len(item.wire_bytes), now, is_retrans=item.is_retrans)
+            if self._mae_aimd is not None:
+                pace_Bps = max(
+                    180_000.0 / 8.0,
+                    2.5 * max(self._mae_aimd.target_bps / 8.0, self.cc.delivery_bps),
+                )
+                self._mae_next_send_at = (
+                    max(now - 0.002, self._mae_next_send_at) + len(item.wire_bytes) / pace_Bps
+                )
             now = time.monotonic() - self.start
         self.cc.observe_queue_state(
             now, queued_bytes=self.udp.queued_bytes(), inflight_bytes=self.udp.inflight_bytes()
@@ -837,6 +921,81 @@ class UdpSenderRuntime:
             self.udp.on_feedback(fb, now, self.cc.srtt_ms)
             self.tx.ledger.reverse(len(raw))
             for frame in fb.reverse_frames:
+                if (
+                    self._mae_aimd is not None
+                    and len(frame) == MAE_FB_HDR.size
+                    and frame.startswith(b"M")
+                ):
+                    _, bw_st, agg_st, short_bps = MAE_FB_HDR.unpack(frame)
+                    self._mae_bw_state = int(bw_st)
+                    self._mae_aggressive_state = float(agg_st)
+                    self._mae_max_aggressive = max(self._mae_max_aggressive, self._mae_aggressive_state)
+                    fb_loss = fb.loss_permille / 1000.0
+                    inst_loss = max(self.cc.loss_ewma, fb_loss)
+                    rtt_s = max(0.010, self.cc.srtt_ms / 1000.0)
+                    eff_acked = short_bps if short_bps > 0.0 else None
+                    clean_probe_ok = False
+                    deliv_bps = self.cc.delivery_bps * 8.0
+                    if self.cfg.streaming.suffix_probe:
+                        rtx_now = self.cc.retrans_packets
+                        rtx_delta = max(0, rtx_now - self._mae_prev_retrans)
+                        self._mae_prev_retrans = rtx_now
+                        has_loss_event = fb.loss_permille > 0 or bool(fb.missing_seqs) or rtx_delta > 0
+                        if has_loss_event:
+                            self._mae_last_loss_at = now
+                        dt_fb = (
+                            0.02
+                            if self._mae_last_fb_at < 0.0
+                            else max(0.0, min(0.5, now - self._mae_last_fb_at))
+                        )
+                        self._mae_last_fb_at = now
+                        alpha_slow = 1.0 - math.exp(-dt_fb / 2.5)
+                        loss_sample = max(fb_loss, 0.02 if rtx_delta > 0 else 0.0)
+                        self._mae_loss_slow = (
+                            (1.0 - alpha_slow) * self._mae_loss_slow + alpha_slow * loss_sample
+                        )
+                        if bw_st == BW_OVERUSING or self._mae_aggressive_state > 1.5:
+                            self._mae_last_overuse_at = now
+                        jitter_guard = self.cc._jitter_guard_ms()
+                        q_ms = max(0.0, self.cc.srtt_ms - (self.cc.min_rtt_ms + 1.8 * jitter_guard))
+                        clean_probe_ok = (
+                            bw_st == BW_NORMAL
+                            and self._mae_aggressive_state <= 1.2
+                            and q_ms < 2.0
+                            and inst_loss < 0.005
+                            and self._mae_loss_slow < 0.005
+                            and (now - self._mae_last_loss_at) >= max(1.5, 10.0 * rtt_s)
+                            and (now - self._mae_last_overuse_at) >= max(0.35, 4.0 * rtt_s)
+                            and (now - self._mae_aimd.last_loss_cut_t) >= 2.0
+                            and (
+                                self._mae_aimd.overuse_events > 0
+                                or self._mae_aimd.link_cap_kbps is not None
+                            )
+                            and self.udp.queued_bytes() == 0
+                        )
+                        if clean_probe_ok and deliv_bps > 0.0:
+                            eff_acked = max(short_bps, 0.85 * deliv_bps)
+                    self._mae_aimd.update(
+                        now,
+                        bw_st,
+                        eff_acked,
+                        inst_loss,
+                        rtt_s=rtt_s,
+                    )
+                    if clean_probe_ok and deliv_bps > 0.0:
+                        # Suffix-as-a-Probe recovery: break WebRTC/MAE's app-limited death spiral
+                        # after brief periodic I-frame bursts once sustained loss & queue are zero.
+                        cap_bps = min(self._mae_aimd.max_bps, 0.85 * deliv_bps)
+                        if cap_bps > self._mae_aimd.target_bps and (
+                            now - self._mae_last_probe_recover >= rtt_s
+                        ):
+                            self._mae_aimd.target_bps = min(
+                                cap_bps,
+                                0.75 * self._mae_aimd.target_bps + 0.25 * cap_bps,
+                            )
+                            self._mae_last_probe_recover = now
+                            self._mae_probe_recover_events += 1
+                    continue
                 if len(frame) < 5:
                     continue
                 kind, body = frame[4:5], frame[5:]
@@ -902,6 +1061,10 @@ class UdpSenderRuntime:
                 frame, len(frames.frame_ids), intra=intra, now=now,
                 available=available, allow_dynamic_ref=dyn_ref,
             )
+            if self._mae_aimd is not None:
+                self._mae_enc_frames += 1
+                if self._mae_aggressive_state > 2.0:
+                    self._mae_tight_vbv_frames += 1
             self._inflight_encode_timing = {
                 "t_capture": round(self.media_times[frame], 6),
                 "t_encode_start": round(now, 6),

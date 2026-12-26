@@ -69,11 +69,11 @@ def test_udp_cc_iw10_loss_clamp_and_clean_ramp() -> None:
 
 
 def test_udp_scheduler_tier_opt_band_unreliable_and_cancelable() -> None:
-    sched = UdpSendScheduler(enable_fec=True)
+    sched = UdpSendScheduler()
     # Unit 1 has TIER_BASE (1500 B) + TIER_OPT (4000 B); Unit 2 has TIER_BASE (1500 B)
-    sched.enqueue_data_span(1, 0, b"A" * 1500, tier=TIER_BASE, protect_fec=True, fec_block_k=4)
-    sched.enqueue_data_span(1, 1500, b"O" * 4000, tier=TIER_OPT, protect_fec=True, fec_block_k=4)
-    sched.enqueue_data_span(2, 0, b"B" * 1500, tier=TIER_BASE, protect_fec=True, fec_block_k=4)
+    sched.enqueue_data_span(1, 0, b"A" * 1500, tier=TIER_BASE)
+    sched.enqueue_data_span(1, 1500, b"O" * 4000, tier=TIER_OPT)
+    sched.enqueue_data_span(2, 0, b"B" * 1500, tier=TIER_BASE)
 
     # mandatory_queued_bytes() must exclude TIER_OPT
     mand_b = sched.mandatory_queued_bytes()
@@ -82,16 +82,16 @@ def test_udp_scheduler_tier_opt_band_unreliable_and_cancelable() -> None:
 
     # Band 1 (Unit 1 BASE, Unit 2 BASE) must strictly preempt Band 2 (Unit 1 OPT)
     popped: list[UdpPacket] = []
-    for _ in range(7):
+    for _ in range(5):
         item = sched.pop_next(0.05)
         if item is not None:
             popped.append(item.pkt)
     base_pkts = [p for p in popped if p.tier == TIER_BASE]
-    assert len(base_pkts) >= 4
+    assert len(base_pkts) == 4
     # First popped packets must all be TIER_BASE of unit 1 & 2 before ANY TIER_OPT of unit 1!
     first_opt_idx = next((i for i, p in enumerate(popped) if p.tier == TIER_OPT), len(popped))
+    assert first_opt_idx == 4
     assert all(p.tier == TIER_BASE for p in popped[:first_opt_idx])
-    assert all(p.fec_k == 0 for p in popped if p.tier == TIER_OPT)
 
     # NACK and PTO must NEVER retransmit an unreliable TIER_OPT packet
     opt_pkt = next(p for p in popped if p.tier == TIER_OPT)
@@ -112,7 +112,7 @@ def test_udp_scheduler_tier_opt_band_unreliable_and_cancelable() -> None:
 
 
 def test_udp_scheduler_single_session_unit_ordered_opt_and_downstream_cancel() -> None:
-    sched = UdpSendScheduler(enable_fec=False, unit_ordered_opt=True)
+    sched = UdpSendScheduler(unit_ordered_opt=True)
     sched.enqueue_data_span(1, 0, b"A" * 1500, tier=TIER_BASE)
     sched.enqueue_data_span(1, 1500, b"O" * 3500, tier=TIER_OPT)
     sched.enqueue_data_span(2, 0, b"B" * 1500, tier=TIER_BASE)
@@ -132,7 +132,7 @@ def test_udp_scheduler_single_session_unit_ordered_opt_and_downstream_cancel() -
     ]
 
     # When Unit 1 TIER_OPT would push Unit 2 past deadline[2] - 15 ms, prune_expired_optional cancels Unit 1 TIER_OPT
-    sched2 = UdpSendScheduler(enable_fec=False, unit_ordered_opt=True)
+    sched2 = UdpSendScheduler(unit_ordered_opt=True)
     sched2.enqueue_data_span(1, 0, b"A" * 1500, tier=TIER_BASE)
     sched2.enqueue_data_span(1, 1500, b"O" * 3500, tier=TIER_OPT)
     sched2.enqueue_data_span(2, 0, b"B" * 1500, tier=TIER_BASE)
@@ -265,7 +265,6 @@ def test_udp_loopback_kref1_cancel_post_encode_opt(prepared, tmp_path: Path) -> 
             rtt_ms=25.0,
             pacing="kernel",
             transport="udp",
-            udp_fec=True,
         ),
         StreamingConfig(mode="live", policy="deadline_mpc", delay_ms=220, cancel_post_encode_opt=True),
         seed=13,
@@ -387,12 +386,12 @@ def test_udp_reasm_window_aging_and_cc_app_limited_no_collapse() -> None:
     for seq in range(1, 21):
         if seq in (5, 6, 7):
             continue
-        reasm.observe_packet(UdpPacket(0, TIER_BASE, seq, 1, 0, 1, 0, 0, 0, 1000 + seq, b"x"), 1200, 0.02 + seq * 0.001)
+        reasm.observe_packet(UdpPacket(0, TIER_BASE, seq, 1, 0, 1, 0, 1000 + seq, b"x"), 1200, 0.02 + seq * 0.001)
     fb_lost = reasm.build_feedback(0.10, [])
     assert fb_lost.loss_permille > 100
     assert reasm.loss_permille(0.10) > 100
     # After 0.60 s of clean low-rate packets, old cliff losses age out cleanly
-    reasm.observe_packet(UdpPacket(0, TIER_BASE, 21, 1, 0, 1, 0, 0, 0, 2000, b"x"), 1200, 0.70)
+    reasm.observe_packet(UdpPacket(0, TIER_BASE, 21, 1, 0, 1, 0, 2000, b"x"), 1200, 0.70)
     assert reasm.loss_permille(0.70) == 0
 
     # App-limited CC must NOT drag delivery_bps down when inflight < 3 * MAX_CHUNK_BYTES
@@ -450,7 +449,7 @@ def test_progressive_qp_sustained_core_guard_and_opt_unconfirmed_weight() -> Non
 
     cfg = Config(
         BackendConfig("pht_ld", variant="drec", layers=8, reference_stage=1),
-        NetworkConfig(bandwidth_mbps=4.0, transport="udp", udp_fec=True),
+        NetworkConfig(bandwidth_mbps=4.0, transport="udp"),
         StreamingConfig(mode="live", policy="deadline_mpc", delay_ms=200, cancel_post_encode_opt=True),
     ).validate()
     hello = Hello(1, backend.identity, backend.capabilities, 1920, 1080,
@@ -661,7 +660,7 @@ def test_udp_eos_retries_and_post_playback_retire_bypass_queue_limit(tmp_path: P
     from sumi.udp_runtime import UdpSenderRuntime
     from sumi.udp_transport import PKT_DATA, PKT_EOS, TIER_BASE, UdpSendScheduler
 
-    sched = UdpSendScheduler(enable_fec=False, unit_ordered_opt=True)
+    sched = UdpSendScheduler(unit_ordered_opt=True)
     sched.enqueue_unit_control(0, b"u0")
     sched.enqueue_data_span(0, 0, b"A" * 600, tier=TIER_BASE)
     p_u = sched.pop_next(0.0)
@@ -757,7 +756,7 @@ def test_udp_receiver_reannounces_status_post_playback_after_last_status_interva
                     seen_status.append(pf)
                     if pf == len(pts):
                         sock_peer.sendto(
-                            UdpPacket(PKT_EOS, TIER_BASE, 11, 0xFFFFFFFF, 0, 1, 0, 0, 0, 0, b"").pack(),
+                            UdpPacket(PKT_EOS, TIER_BASE, 11, 0xFFFFFFFF, 0, 1, 0, 0, b"").pack(),
                             rx_addr,
                         )
                 elif frame[4:5] == EOS:
@@ -812,10 +811,10 @@ def test_scheduler_max_useful_stage_caps_tail_stages() -> None:
 
 
 def test_udp_prune_expired_optional_stage_atomic_and_low_delivery_rate() -> None:
-    sched = UdpSendScheduler(enable_fec=False, unit_ordered_opt=True)
-    # Enqueue 3 chunks (1140 B each = 3420 B payload, 3498 B wire) representing one Stage-2 enhancement
-    sched.enqueue_data_span(1, 1140, b"X" * 3420, tier=TIER_OPT, protect_fec=False)
-    # Deadline slack = 0.141 - 0.100 - 0.029 = 0.012s; at 250 KB/s link can carry 3000 B (2 pkts) < 3498 B (full stage).
+    sched = UdpSendScheduler(unit_ordered_opt=True)
+    # Enqueue 3 chunks (1140 B each = 3420 B payload, 3492 B wire) representing one Stage-2 enhancement
+    sched.enqueue_data_span(1, 1140, b"X" * 3420, tier=TIER_OPT)
+    # Deadline slack = 0.141 - 0.100 - 0.029 = 0.012s; at 250 KB/s link can carry 3000 B (2 pkts) < 3492 B (full stage).
     # Without stage_bounds, pkts 1 & 2 would transmit and waste bandwidth; with stage_bounds, ALL 3 cancel atomically.
     cancelled = sched.prune_expired_optional(
         {1: 0.141},
@@ -874,30 +873,7 @@ def test_playback_lazy_render_fuses_commit_and_render_for_kref5() -> None:
     assert pb3._should_render(rx3.states[2], 1, now=0.0) is False
 
 
-def test_mandatory_tier_enh_gets_symmetric_fec_while_opt_stays_unprotected() -> None:
-    from sumi.udp_transport import TIER_ENH
-
-    sched = UdpSendScheduler(enable_fec=True)
-    # Simulate _enqueue_mandatory_span split for k_ref=5 with loss_active=True
-    s1_end = 1500
-    payload = b"M" * 4500
-    cut = s1_end
-    sched.enqueue_data_span(1, 0, payload[:cut], tier=TIER_BASE, protect_fec=True, fec_block_k=4)
-    sched.enqueue_data_span(1, s1_end, payload[cut:], tier=TIER_ENH, protect_fec=True, fec_block_k=4)
-    sched.enqueue_data_span(1, 4500, b"O" * 3000, tier=TIER_OPT, protect_fec=False, fec_block_k=4)
-
-    pkts: list[UdpPacket] = []
-    while True:
-        item = sched.pop_next(0.05)
-        if item is None:
-            break
-        pkts.append(item.pkt)
-    assert any(p.tier == TIER_BASE and p.fec_k > 0 for p in pkts)
-    assert any(p.tier == TIER_ENH and p.fec_k > 0 for p in pkts)
-    assert all(p.fec_k == 0 for p in pkts if p.tier == TIER_OPT)
-
-
-def test_cancel_opt_mtu_packing_and_single_mtu_xfec(tmp_path: Path) -> None:
+def test_cancel_opt_mtu_packing_and_single_mtu_base(tmp_path: Path) -> None:
     from fractions import Fraction
 
     from sumi.backends.contracts import (
@@ -909,14 +885,14 @@ def test_cancel_opt_mtu_packing_and_single_mtu_xfec(tmp_path: Path) -> None:
     from sumi.media import PreparedVideo
     from sumi.protocol import ProgressivePacket
     from sumi.scheduler import Decision, SendState
-    from sumi.udp_transport import PKT_FEC
+    from sumi.udp_transport import PKT_DATA
 
     # _packet_end emits [ref_end, stop) as one MTU-packed span (not 7 tiny stage packets),
-    # and keeps single-MTU frames (<= 1140 B) atomic on TIER_BASE with symmetric cross-frame XOR-FEC.
+    # and keeps single-MTU frames (<= 1140 B) atomic on TIER_BASE without FEC overhead.
     backend = _FakeKRef1Backend()
     cfg = Config(
         BackendConfig("pht_ld", variant="drec", layers=8, reference_stage=1),
-        NetworkConfig(bandwidth_mbps=3.0, transport="udp", udp_fec=True),
+        NetworkConfig(bandwidth_mbps=3.0, transport="udp"),
         StreamingConfig(mode="live", policy="deadline_mpc", delay_ms=150, cancel_post_encode_opt=True),
     ).validate()
     pts = (0, 33_333)
@@ -954,121 +930,23 @@ def test_cancel_opt_mtu_packing_and_single_mtu_xfec(tmp_path: Path) -> None:
     rt = UdpSenderRuntime(cfg, object(), tx, video=video, encoder=None, timeout=10.0, output=tmp_path)
     rt._enqueue_data_packet(
         ProgressivePacket(1, 2, 0, b"T" * 1020), d_tiny,
-        progressive=True, cancel_opt=True, loss_active=True,
+        progressive=True, cancel_opt=True,
     )
     rt._enqueue_data_packet(
         ProgressivePacket(1, 1, 0, b"M" * 1500), d_big,
-        progressive=True, cancel_opt=True, loss_active=True,
+        progressive=True, cancel_opt=True,
     )
     rt._enqueue_data_packet(
         ProgressivePacket(1, 1, 1500, b"O" * 1400), d_big,
-        progressive=True, cancel_opt=True, loss_active=True,
+        progressive=True, cancel_opt=True,
     )
     big_pkts = []
     while (item := rt.udp.pop_next(0.2)) is not None:
         big_pkts.append(item.pkt)
-    assert any(p.unit_id == 2 and p.tier == TIER_BASE and p.fec_k == 2 for p in big_pkts)
-    assert any(p.kind == PKT_FEC and p.tier == TIER_BASE for p in big_pkts)
-    assert any(p.tier == TIER_OPT and p.fec_k == 0 for p in big_pkts)
+    assert all(p.kind == PKT_DATA for p in big_pkts)
+    assert len([p for p in big_pkts if p.unit_id == 2 and p.tier == TIER_BASE]) == 1
+    assert len([p for p in big_pkts if p.unit_id == 1 and p.tier == TIER_BASE]) == 2  # 1500 B -> 2 chunks
     assert len([p for p in big_pkts if p.tier == TIER_OPT]) == 2  # 1400 B packed into 2 chunks (1140 + 260)
-
-
-def test_cross_frame_xor_fec_recovers_single_packet_base_frames_symmetrically() -> None:
-    """Single-packet TIER_BASE frames get burst-interleaved cross-frame XOR-FEC (K=2) under loss."""
-    from sumi.udp_transport import (
-        MAX_CHUNK_BYTES,
-        PKT_DATA,
-        PKT_FEC,
-        TIER_BASE,
-        TIER_OPT,
-        FeedbackPayload,
-        UdpPacket,
-        UdpReceiverReassembler,
-        UdpSendScheduler,
-    )
-
-    # 1. Burst-interleaved emission order + max-size MTU safety (< 1200 B) + drop u0 recovery
-    sched = UdpSendScheduler(enable_fec=True, unit_ordered_opt=True)
-    p0 = bytes((i * 17) & 0xFF for i in range(MAX_CHUNK_BYTES))
-    p1 = bytes((i * 31 + 7) & 0xFF for i in range(733))
-    p2 = bytes((i * 13 + 3) & 0xFF for i in range(900))
-    sched.enqueue_data_span(0, 0, p0, tier=TIER_BASE, protect_fec=True)
-    sched.enqueue_data_span(1, 0, p1, tier=TIER_BASE, protect_fec=True)
-    # Before unit 2 arrives, parity for (0, 1) is deferred for burst interleaving
-    emitted_01 = []
-    while (item := sched.pop_next(0.01)) is not None:
-        emitted_01.append(item.pkt)
-    assert [p.kind for p in emitted_01] == [PKT_DATA, PKT_DATA]
-    assert all(p.frag_count == 1 and p.fec_k == 2 for p in emitted_01)
-    # Unit 2 flushes deferred parity AFTER unit 2's own TIER_BASE packet
-    sched.enqueue_data_span(2, 0, p2, tier=TIER_BASE, protect_fec=True)
-    sched.enqueue_data_span(2, 900, b"O" * 500, tier=TIER_OPT, protect_fec=True)  # TIER_OPT never gets FEC
-    emitted_2 = []
-    while (item := sched.pop_next(0.04)) is not None:
-        emitted_2.append(item.pkt)
-    assert [p.kind for p in emitted_2] == [PKT_DATA, PKT_FEC, PKT_DATA]
-    assert emitted_2[0].unit_id == 2 and emitted_2[0].tier == TIER_BASE
-    parity_pkt = emitted_2[1]
-    assert parity_pkt.kind == PKT_FEC and parity_pkt.frag_count == 1 and parity_pkt.fec_k == 2
-    assert len(parity_pkt.pack()) <= 1200  # strictly MTU-safe even at MAX_CHUNK_BYTES (1140 B -> 1192 B)
-    assert emitted_2[2].tier == TIER_OPT and emitted_2[2].fec_k == 0
-
-    # Drop unit 0 completely; receiver must recover p0 byte-for-byte via (u1 + parity)
-    rx = UdpReceiverReassembler()
-    delivered: list[tuple[int, int, bytes]] = []
-    for pkt in (emitted_01[1], emitted_2[0], parity_pkt):
-        wire = pkt.pack()
-        _, _, ready, _ = rx.observe_packet(UdpPacket.unpack(wire), len(wire), 0.05)
-        delivered.extend(ready)
-    assert (0, 0, p0) in delivered
-    assert rx.fec_recovered_packets == 1
-    # Recovered seq is removed from missing_seqs (no redundant NACK) yet recorded in confirmed_lost_seqs
-    assert emitted_01[0].seq not in rx.missing_seqs
-    assert emitted_01[0].seq in rx.confirmed_lost_seqs
-
-    # 2. Drop unit 1 completely (2nd member) + EOS flush when no unit 2 exists
-    sched2 = UdpSendScheduler(enable_fec=True, unit_ordered_opt=True)
-    sched2.enqueue_data_span(10, 0, p0[:512], tier=TIER_BASE, protect_fec=True)
-    sched2.enqueue_data_span(11, 0, p1, tier=TIER_BASE, protect_fec=True)
-    sched2.enqueue_eos()
-    pkts2 = []
-    while (item := sched2.pop_next(0.1)) is not None:
-        pkts2.append(item.pkt)
-    data10 = next(p for p in pkts2 if p.kind == PKT_DATA and p.unit_id == 10)
-    fec1011 = next(p for p in pkts2 if p.kind == PKT_FEC)
-    rx2 = UdpReceiverReassembler()
-    delivered2: list[tuple[int, int, bytes]] = []
-    for pkt in (data10, fec1011):
-        wire = pkt.pack()
-        _, _, ready, _ = rx2.observe_packet(UdpPacket.unpack(wire), len(wire), 0.12)
-        delivered2.extend(ready)
-    assert (11, 0, p1) in delivered2
-    assert rx2.fec_recovered_packets == 1
-
-    # 3. Early-ACK skip: when both members are already ACKed before parity pops, skip parity (0 wasted bytes)
-    sched3 = UdpSendScheduler(enable_fec=True, unit_ordered_opt=True)
-    sched3.enqueue_data_span(0, 0, b"X" * 600, tier=TIER_BASE, protect_fec=True)
-    sched3.enqueue_data_span(1, 0, b"Y" * 600, tier=TIER_BASE, protect_fec=True)
-    s0 = sched3.pop_next(0.01)
-    s1 = sched3.pop_next(0.04)
-    assert s0 is not None and s1 is not None
-    fb = FeedbackPayload(0, s1.seq, s1.seq, 0x3, 1200, 4_000_000, 50, (), ())
-    sched3.on_feedback(fb, 0.06, 30.0)
-    sched3.enqueue_data_span(2, 0, b"Z" * 600, tier=TIER_BASE, protect_fec=True)
-    emitted3 = []
-    while (item := sched3.pop_next(0.07)) is not None:
-        emitted3.append(item.pkt)
-    assert [p.kind for p in emitted3] == [PKT_DATA]  # parity skipped because both u0 and u1 were ACKed!
-
-    # 4. Gap guard: unit_id gap > 2 must not pair stale frame across distant frames
-    sched4 = UdpSendScheduler(enable_fec=True, unit_ordered_opt=True)
-    sched4.enqueue_data_span(0, 0, b"A" * 500, tier=TIER_BASE, protect_fec=True)
-    sched4.enqueue_data_span(5, 0, b"B" * 500, tier=TIER_BASE, protect_fec=True)
-    sched4.enqueue_eos()
-    pkts4 = []
-    while (item := sched4.pop_next(0.2)) is not None:
-        pkts4.append(item.pkt)
-    assert not any(p.kind == PKT_FEC for p in pkts4)
 
 
 def test_udp_cc_app_limited_wireless_loss_preserves_capacity_and_shallow_buffer_backs_off() -> None:
@@ -1114,7 +992,7 @@ def test_udp_cc_app_limited_wireless_loss_preserves_capacity_and_shallow_buffer_
     hello = Hello(1, ident, caps, 1920, 1080, 30.0, tuple(i * 33_333 for i in range(60)), "live", 150)
     cfg = Config(
         BackendConfig("native_ld", variant="drec"),
-        NetworkConfig(bandwidth_mbps=4.0, initial_estimate_mbps=4.0, rtt_ms=30.0, transport="udp", udp_fec=True),
+        NetworkConfig(bandwidth_mbps=4.0, initial_estimate_mbps=4.0, rtt_ms=30.0, transport="udp"),
         StreamingConfig(mode="live", policy="qp_only", delay_ms=150),
     ).validate()
     prior = StagePriorEstimator()
@@ -1176,35 +1054,6 @@ def test_udp_cc_time_bucketed_p10_rtt_invariant_to_packet_rate_and_high_jitter()
     assert abs(cc_1x.min_rtt_ms - cc_4x.min_rtt_ms) <= 4.0
     assert cc_1x.pacing_bps >= 450_000.0
     assert cc_4x.pacing_bps >= 450_000.0
-
-
-def test_fec_and_xfec_skip_expired_parity_past_deadline() -> None:
-    from sumi.udp_transport import PKT_DATA
-
-    # 1. Cross-frame XFEC parity skipped when both member frames are already far past deadline
-    sched = UdpSendScheduler(enable_fec=True, unit_ordered_opt=True)
-    sched.enqueue_data_span(0, 0, b"A" * 600, tier=TIER_BASE, protect_fec=True)
-    sched.enqueue_data_span(1, 0, b"B" * 600, tier=TIER_BASE, protect_fec=True)
-    assert sched.pop_next(0.01) is not None
-    assert sched.pop_next(0.04) is not None
-    sched.enqueue_data_span(2, 0, b"C" * 600, tier=TIER_BASE, protect_fec=True)
-    # At now=0.50, units 0 and 1 had deadlines 0.15 and 0.18 -> parity is uselessly expired
-    emitted = []
-    while (item := sched.pop_next(
-        0.50, unit_deadlines={0: 0.15, 1: 0.18, 2: 0.65}, pacing_bps=100_000.0, one_way_s=0.015, decode_s=0.014
-    )) is not None:
-        emitted.append(item.pkt)
-    assert [p.kind for p in emitted] == [PKT_DATA]  # u2 data sent; expired XFEC parity skipped!
-
-    # 2. Intra-unit FEC parity skipped when unit is already far overdue
-    sched2 = UdpSendScheduler(enable_fec=True, unit_ordered_opt=True)
-    sched2.enqueue_data_span(0, 0, b"D" * 2_400, tier=TIER_BASE, protect_fec=True, fec_block_k=4)
-    emitted2 = []
-    while (item := sched2.pop_next(
-        0.50, unit_deadlines={0: 0.15}, pacing_bps=100_000.0, one_way_s=0.015, decode_s=0.014
-    )) is not None:
-        emitted2.append(item.pkt)
-    assert all(p.kind == PKT_DATA for p in emitted2)  # data sent for DPB continuity, stale parity skipped
 
 
 def test_dense_qp_registry_and_low_complexity_scale_symmetry() -> None:
@@ -1684,7 +1533,7 @@ def test_adaptive_suffix_one_shot_eval_and_playback_freeride_no_pass3() -> None:
     assert pb.decode_ready(0.078) is None
 
     # Transport cancel_when_next_queued immediately cancels u1 TIER_OPT once u2 TIER_BASE is queued
-    sched = UdpSendScheduler(enable_fec=False, unit_ordered_opt=True)
+    sched = UdpSendScheduler(unit_ordered_opt=True)
     sched.enqueue_data_span(1, 0, b"M" * 1500, tier=TIER_BASE)
     sched.enqueue_data_span(1, 1500, b"O" * 1200, tier=TIER_OPT)
     assert sched.prune_expired_optional(

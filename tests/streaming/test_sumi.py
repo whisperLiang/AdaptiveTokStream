@@ -1,7 +1,7 @@
 """Unit tests for the primary Sumi scheme and matched Native baseline.
 
 Covers:
-  - configs/sumi.yaml and configs/native.yaml preset validation & config invariants
+  - configs/sumi.yaml, configs/native_mae.yaml, and configs/native_risk_aware.yaml preset validation & config invariants
   - Scheme 1a: Leaky-bucket amortization + strict congestion revert + phase-aware scaling
   - Scheme 1b: Unified joint (QP, k_ref in {1, 2, 4, 8}) RD planner with suffix energy
     scaling (gamma), jitter-adjusted enhancement capacity, switching hysteresis, and slew cap
@@ -33,9 +33,9 @@ from sumi.protocol import Hello
 from sumi.scheduler import AdaptiveScheduler, Policy, SendState, UnitView
 from sumi.streaming import StreamSender
 from sumi.udp_transport import (
-    FeedbackPayload,
     TIER_BASE,
     TIER_OPT,
+    FeedbackPayload,
     UdpCongestionControl,
     UdpSendScheduler,
 )
@@ -94,7 +94,6 @@ def test_sumi_and_native_config_presets_validate() -> None:
     assert sumi_cfg.codec.layers == 8
     assert sumi_cfg.codec.reference_stage == 8
     assert sumi_cfg.network.transport == "udp"
-    assert sumi_cfg.network.udp_fec is True
     assert sumi_cfg.streaming.mode == "live"
     assert sumi_cfg.streaming.policy == "deadline_mpc"
     assert sumi_cfg.streaming.delay_ms == 150
@@ -105,16 +104,32 @@ def test_sumi_and_native_config_presets_validate() -> None:
     assert sumi_cfg.streaming.leaky_bucket_budget is True
     assert sumi_cfg.streaming.unified_rd_planner is True
     assert sumi_cfg.streaming.suffix_probe is True
+    assert sumi_cfg.streaming.opportunistic_suffix is True
+    assert sumi_cfg.streaming.max_reference_stage is None
+    assert sumi_cfg.streaming.ref_budget_share is None
 
-    native_cfg = load_config(ROOT / "configs/native.yaml")
-    assert native_cfg.codec.backend == "native_ld"
-    assert native_cfg.network.transport == "udp"
-    assert native_cfg.network.udp_fec is True
-    assert native_cfg.streaming.mode == "live"
-    assert native_cfg.streaming.policy == "qp_only"
-    assert native_cfg.streaming.leaky_bucket_budget is True
-    assert native_cfg.streaming.unified_rd_planner is False
-    assert native_cfg.streaming.suffix_probe is False
+    assert not (ROOT / "configs/native.yaml").exists()
+    mae_cfg = load_config(ROOT / "configs/native_mae.yaml")
+    assert mae_cfg.codec.backend == "native_ld"
+    assert mae_cfg.network.transport == "udp"
+    assert mae_cfg.streaming.mode == "live"
+    assert mae_cfg.streaming.policy == "qp_only"
+    assert mae_cfg.streaming.leaky_bucket_budget is True
+    assert mae_cfg.streaming.mae_rate_control is True
+    assert mae_cfg.streaming.risk_aware_qp is False
+    assert mae_cfg.streaming.unified_rd_planner is False
+    assert mae_cfg.streaming.opportunistic_suffix is False
+
+    ra_cfg = load_config(ROOT / "configs/native_risk_aware.yaml")
+    assert ra_cfg.codec.backend == "native_ld"
+    assert ra_cfg.network.transport == "udp"
+    assert ra_cfg.streaming.mode == "live"
+    assert ra_cfg.streaming.policy == "qp_only"
+    assert ra_cfg.streaming.leaky_bucket_budget is True
+    assert ra_cfg.streaming.risk_aware_qp is True
+    assert ra_cfg.streaming.mae_rate_control is False
+    assert ra_cfg.streaming.unified_rd_planner is False
+    assert ra_cfg.streaming.opportunistic_suffix is False
 
     with pytest.raises(ValueError, match="suffix_probe requires adaptive_suffix"):
         Config(
@@ -281,9 +296,9 @@ def test_suffix_probe_credit_delivery_unlock_and_scheduler_options() -> None:
     assert cc.pacing_bps > init_bps
 
     # Mandatory inflight accounting excludes TIER_OPT probe packets.
-    udp = UdpSendScheduler(enable_fec=False, unit_ordered_opt=True)
-    udp.enqueue_data_span(1, 0, b"a" * 2000, tier=TIER_BASE, protect_fec=False)
-    udp.enqueue_data_span(1, 2000, b"b" * 3000, tier=TIER_OPT, protect_fec=False)
+    udp = UdpSendScheduler(unit_ordered_opt=True)
+    udp.enqueue_data_span(1, 0, b"a" * 2000, tier=TIER_BASE)
+    udp.enqueue_data_span(1, 2000, b"b" * 3000, tier=TIER_OPT)
     while udp.pop_next(0.1) is not None:
         pass
     assert udp.inflight_bytes() > udp.mandatory_inflight_bytes() > 0
@@ -320,15 +335,25 @@ def test_suffix_probe_credit_delivery_unlock_and_scheduler_options() -> None:
 def test_benchmark_specs_promote_sumi_and_native_and_drop_transitional_variants() -> None:
     assert "pht_ld_bi_kref8" in p2v.CODEC_WORKERS
     assert "native_ld" in p2v.CODEC_WORKERS
+    assert "pht_ld_v3_kref5" not in p2v.CODEC_WORKERS
     assert "Sumi" in p2v.METHOD_SPECS
-    assert "Native" in p2v.METHOD_SPECS
-    assert "Sumi-Seq (r=5)" in p2v.METHOD_SPECS
+    assert "Native-MAE" in p2v.METHOD_SPECS
+    assert "Native-RiskAware" in p2v.METHOD_SPECS
     assert p2v.METHOD_SPECS["Sumi"]["unified_rd_planner"] is True
     assert p2v.METHOD_SPECS["Sumi"]["leaky_bucket_budget"] is True
     assert p2v.METHOD_SPECS["Sumi"]["suffix_probe"] is True
-    assert p2v.METHOD_SPECS["Native"]["leaky_bucket_budget"] is True
+    assert p2v.METHOD_SPECS["Sumi"]["opportunistic_suffix"] is True
+    assert p2v.METHOD_SPECS["Native-MAE"]["mae_rate_control"] is True
+    assert p2v.METHOD_SPECS["Native-MAE"]["risk_aware_qp"] is False
+    assert p2v.METHOD_SPECS["Native-RiskAware"]["risk_aware_qp"] is True
+    assert p2v.METHOD_SPECS["Native-RiskAware"]["mae_rate_control"] is False
 
     for removed in (
+        "Native",
+        "Sumi-Seq (r=5)",
+        "Sumi-Full",
+        "Sumi-Wait",
+        "Sumi-Early",
         "PHT_bi_dynref",
         "PHT_bi_unified",
         "PHT_v3_k5_AdaptiveSuffix",
@@ -338,12 +363,509 @@ def test_benchmark_specs_promote_sumi_and_native_and_drop_transitional_variants(
         "PHT_v2_FullOnly",
         "SUMI_PHT_v2_kref1",
         "PHT_v3_k5_Overlap",
+        "Sumi-Legacy",
+        "Sumi-a75",
+        "Sumi-a85",
+        "Sumi-a92",
     ):
         assert removed not in p2v.METHOD_SPECS
         assert removed not in bi_eval.DEFAULT_METHODS
         assert removed not in bi_eval.METHOD_REF_STAGE
 
-    assert "Sumi" in bi_eval.DEFAULT_METHODS
-    assert "Native" in bi_eval.DEFAULT_METHODS
-    assert "Sumi-Seq (r=5)" in bi_eval.DEFAULT_METHODS
+    assert set(bi_eval.DEFAULT_METHODS) == {"Sumi", "Native-MAE", "Native-RiskAware"}
     assert bi_eval.DEFAULT_OUT.name == "rtc_eval_sumi"
+
+
+def test_opportunistic_r2_budget_split_and_playback_suffix_coalescing() -> None:
+    """Verify r=2 mandatory budget cap, routine enhancement admission without probe credit,
+    fixed-QP max_reference_stage safety, and slack-bounded receiver suffix coalescing (r3=0).
+    """
+    from fractions import Fraction
+
+    from sumi.backends.contracts import DecodeCost, DecodeResult, UnitDescriptor
+    from sumi.buffer import ProgressiveReceiver
+    from sumi.playback import Playback
+    from sumi.protocol import ProgressivePacket
+
+    prior = _bi_prior()
+    caps = CodecCapabilities(
+        1, 8, reference_stage=8, qp_candidates=(8, 32, 48, 63),
+        incremental_entropy_decode=True, max_active_decode_sessions=1,
+    )
+    sched = AdaptiveScheduler(
+        Policy.MPC, prior, prior, vod=False,
+        adaptive_suffix=True, leaky_bucket_budget=True, unified_rd_planner=True,
+        suffix_probe=True, opportunistic_suffix=True, max_reference_stage=2, ref_budget_share=0.70,
+    )
+    st = SendState(
+        now=0.10, available=0.10, decoder_available=0.10,
+        goodput=330_000.0, harmonic_goodput=330_000.0,  # ~11,000 B/frame sustained
+        one_way=0.012, observed_decode_ms=13.0, frame_period_s=1.0 / 30.0,
+        probe_credit_bytes=0, notsent_bytes=6_600,
+    )
+    # 1) Fixed QP with max_reference_stage=2 must NEVER promote mandatory reference to 8
+    assert sched.choose_encoding_plan(
+        caps, 48, intra=False, count=1, state=st, deadline=0.25, duration=1.0 / 30.0, allow_dynamic_ref=True,
+    ) == (48, 2)
+
+    # 2) Dynamic QP caps mandatory r=2 at 0.70 * 11,000 = 7,700 B -> picks (48, 2) (6,500 B base, 9,500 B S8)
+    #    instead of eating the whole 11,000 B pipe with non-cancelable QP=63 r=2 (10,500 B base)!
+    assert sched.choose_encoding_plan(
+        caps, None, intra=False, count=1, state=st, deadline=0.25, duration=1.0 / 30.0,
+        allow_dynamic_ref=True, compact_ld=True,
+    ) == (48, 2)
+
+    # 3) Routine enhancement admits S8 on TIER_OPT even with probe_credit_bytes == 0 and base in pacer queue
+    codec_id = CodecIdentity("pht_ld", "drec", "a" * 40, ("b" * 64,), "pht2-l8-r8-bi-test")
+    pts = (
+        PrefixPoint(1, 4_200), PrefixPoint(2, 6_500), PrefixPoint(3, 7_400), PrefixPoint(4, 8_200),
+        PrefixPoint(5, 8_600), PrefixPoint(6, 9_000), PrefixPoint(7, 9_300), PrefixPoint(8, 9_500),
+    )
+    batch = FrameBatch(np.zeros((1, 3, 64, 64), dtype=np.uint8), (1,), (33_333,))
+    unit = make_unit(
+        batch, codec_id, b"\x00" * 9_500, pts, qp=48,
+        parent=ReferenceDependency(0, 1), reference_stage=2, reference_version=1,
+    )
+    v_after_base = UnitView(unit.descriptor, 6_500, 0, 0, deadline=0.25, reference_needed=True)
+    # Little's-Law spare capacity: 255_000 / 30 - 6_600 = 1_900 B -> admits S4 (+1,700 B)
+    st_mid = SendState(
+        now=0.10, available=0.10, decoder_available=0.10,
+        goodput=255_000.0, harmonic_goodput=255_000.0,
+        one_way=0.012, observed_decode_ms=13.0, frame_period_s=1.0 / 30.0,
+        probe_credit_bytes=0, notsent_bytes=6_600,
+    )
+    dec_opt = sched.choose((v_after_base,), st_mid)
+    assert dec_opt is not None and dec_opt.stage == 4 and dec_opt.offset == 6_500
+    # With ample empty-queue spare capacity (330_000/30 - 6_600 = 4,400 B), admits full S8 (+3,000 B)
+    st_clean = SendState(
+        now=0.10, available=0.10, decoder_available=0.10,
+        goodput=330_000.0, harmonic_goodput=330_000.0,
+        one_way=0.012, observed_decode_ms=13.0, frame_period_s=1.0 / 30.0,
+        probe_credit_bytes=0, notsent_bytes=6_600,
+    )
+    dec_s8 = sched.choose((v_after_base,), st_clean)
+    assert dec_s8 is not None and dec_s8.stage == 8 and dec_s8.offset == 6_500
+    # Under non-congestive wireless loss (q_ms=0.5, loss=0.05, empty backlog), unreliable TIER_OPT stays active!
+    st_wloss = SendState(
+        now=0.10, available=0.10, decoder_available=0.10,
+        goodput=330_000.0, harmonic_goodput=330_000.0,
+        one_way=0.012, observed_decode_ms=13.0, frame_period_s=1.0 / 30.0,
+        probe_credit_bytes=0, notsent_bytes=6_600, queue_ms=0.5, loss_ewma=0.05, recent_rtx=True,
+    )
+    dec_wloss = sched.choose((v_after_base,), st_wloss)
+    assert dec_wloss is not None and dec_wloss.stage > 2
+    # When pacing probes above measured_delivery_bps, Little's-Law scavenger caps at measured delivery
+    st_deliv = SendState(
+        now=0.10, available=0.10, decoder_available=0.10,
+        goodput=330_000.0, harmonic_goodput=330_000.0,
+        measured_delivery_bps=190_000.0,  # 6,333 B/frame < base_wire
+        one_way=0.012, observed_decode_ms=13.0, frame_period_s=1.0 / 30.0,
+        probe_credit_bytes=0, notsent_bytes=6_600,
+    )
+    assert sched.choose((v_after_base,), st_deliv) is None
+    # Standing bottleneck queue (R * d_q = 4,950 B at 15 ms) leaves zero spare capacity -> halts TIER_OPT
+    st_q = SendState(
+        now=0.10, available=0.10, decoder_available=0.10,
+        goodput=330_000.0, harmonic_goodput=330_000.0,
+        one_way=0.012, observed_decode_ms=13.0, frame_period_s=1.0 / 30.0,
+        probe_credit_bytes=0, notsent_bytes=6_600, queue_ms=15.0,
+    )
+    assert sched.choose((v_after_base,), st_q) is None
+
+    # Parameter-free Cantelli + geometric-NACK planner: high-headroom clean wired promotes r>=4
+    # naturally, whereas jittery or lossy links stay strictly at r=2 without manual regime gates.
+    sched_adapt = AdaptiveScheduler(
+        Policy.MPC, prior, prior, vod=False,
+        adaptive_suffix=True, leaky_bucket_budget=True, unified_rd_planner=True,
+        suffix_probe=True, opportunistic_suffix=True, max_reference_stage=None, ref_budget_share=None,
+    )
+    st_wired = SendState(
+        now=0.10, available=0.10, decoder_available=0.10,
+        goodput=900_000.0, harmonic_goodput=900_000.0,
+        one_way=0.006, observed_decode_ms=13.0, frame_period_s=1.0 / 30.0, rttvar_ms=1.0,
+    )
+    st_jitter = SendState(
+        now=0.10, available=0.10, decoder_available=0.10,
+        goodput=450_000.0, harmonic_goodput=450_000.0,
+        one_way=0.018, observed_decode_ms=13.0, frame_period_s=1.0 / 30.0, rttvar_ms=8.0,
+    )
+    st_lossy = SendState(
+        now=0.10, available=0.10, decoder_available=0.10,
+        goodput=450_000.0, harmonic_goodput=450_000.0,
+        one_way=0.018, observed_decode_ms=13.0, frame_period_s=1.0 / 30.0, rttvar_ms=2.5, loss_ewma=0.03,
+    )
+    assert sched_adapt.choose_encoding_plan(
+        caps, None, intra=False, count=1, state=st_wired, deadline=0.25, duration=1.0 / 30.0,
+        allow_dynamic_ref=True, compact_ld=True,
+    )[1] >= 4
+    assert sched_adapt.choose_encoding_plan(
+        caps, None, intra=False, count=1, state=st_jitter, deadline=0.25, duration=1.0 / 30.0,
+        allow_dynamic_ref=True, compact_ld=True,
+    )[1] == 2
+    assert sched_adapt.choose_encoding_plan(
+        caps, None, intra=False, count=1, state=st_lossy, deadline=0.25, duration=1.0 / 30.0,
+        allow_dynamic_ref=True, compact_ld=True,
+    )[1] == 2
+
+    # 4) Pass-1 overlap on r=2 + self-tuning causal suffix coalescing (uses measured inter-arrival gap,
+    #    0 ms when idle) + online deadline-inequality progressive catch-up & dead-frame guard!
+    class _FakeDec:
+        def __init__(self) -> None:
+            self.calls: list[tuple[int, int, bool]] = []
+            self.renders: list[int] = []
+
+        def decode_fragment(self, d, offset, payload, stage, *, render=True):
+            self.calls.append((d.unit_id, stage, render))
+            if render:
+                self.renders.append(stage)
+            frames = np.zeros((1, 3, 16, 16), dtype=np.float32) if render else None
+            ms = 24.0 if (offset == 0 and stage > d.reference_stage) else (15.0 if offset == 0 else 8.0)
+            return DecodeResult(d.unit_id, stage, frames, 0 < d.reference_stage <= stage, DecodeCost(ms, 2.0, 3.0))
+
+        def retire(self, _uid: int) -> None:
+            pass
+
+        def reset(self) -> None:
+            pass
+
+    fdec = _FakeDec()
+    hello = Hello(1, codec_id, caps, 16, 16, Fraction(30), (0, 33_333, 66_666, 99_999, 133_332, 166_665), "live", 150)
+    rx = ProgressiveReceiver(fdec, codec_id, caps)
+    pb = Playback(
+        hello, rx, lazy_render_lead_s=0.032,
+        overlap_pre_decode=True, adaptive_suffix=True, opportunistic_suffix=True,
+    )
+    intra = UnitDescriptor(0, (0,), (0,), 16, 16, codec_id, (PrefixPoint(1, 100),), 48, 0, 1, True, None)
+    u1 = UnitDescriptor(
+        1, (1,), (33_333,), 16, 16, codec_id, tuple(PrefixPoint(s, s * 100) for s in range(1, 9)),
+        48, 0, 2, False, ReferenceDependency(0, 0),
+    )
+    u2 = UnitDescriptor(
+        2, (2,), (66_666,), 16, 16, codec_id, tuple(PrefixPoint(s, s * 100) for s in range(1, 9)),
+        48, 0, 2, False, ReferenceDependency(1, 0),
+    )
+    u3 = UnitDescriptor(
+        3, (3,), (99_999,), 16, 16, codec_id, tuple(PrefixPoint(s, s * 100) for s in range(1, 9)),
+        48, 0, 2, False, ReferenceDependency(2, 0),
+    )
+    u4 = UnitDescriptor(
+        4, (4,), (133_332,), 16, 16, codec_id, tuple(PrefixPoint(s, s * 100) for s in range(1, 9)),
+        48, 0, 2, False, ReferenceDependency(3, 0),
+    )
+    u5 = UnitDescriptor(
+        5, (5,), (166_665,), 16, 16, codec_id, tuple(PrefixPoint(s, s * 100) for s in range(1, 9)),
+        48, 0, 2, False, ReferenceDependency(4, 0),
+    )
+    pb.begin_unit(intra)
+    pb.receive(ProgressivePacket(1, 0, 0, b"i" * 100), now=0.005)
+    j0 = pb.decode_ready(0.005)
+    assert j0 is not None
+    pb.decoded(j0, j0.run(fdec), now=0.015)
+
+    # r=2 runs Pass-1 overlap on S1 (render=False); before any suffix is seen, S2 decodes immediately (0 ms wait!)
+    pb.begin_unit(u1)
+    pb.receive(ProgressivePacket(1, 1, 0, b"a" * 100), now=0.035)
+    j1_p1 = pb.decode_ready(0.035)
+    assert j1_p1 is not None and (j1_p1.stage, j1_p1.render) == (1, False)
+    pb.receive(ProgressivePacket(1, 1, 100, b"b" * 100), now=0.038)
+    pb.decoded(j1_p1, j1_p1.run(fdec), now=0.042)
+    j1 = pb.decode_ready(0.042)
+    assert j1 is not None and (j1.stage, j1.render) == (2, True)
+    pb.decoded(j1, j1.run(fdec), now=0.050)
+    # Trailing suffix arrives 7 ms after ref_ready (0.038 -> 0.045) -> measures 7 ms arrival gap!
+    pb.receive(ProgressivePacket(1, 1, 200, b"c" * 600), now=0.045)
+
+    # u2 arrives at t=0.070s -> self-tuning hold waits measured 7 ms (0.077s) and fuses trailing TIER_OPT into S8!
+    pb.begin_unit(u2)
+    pb.receive(ProgressivePacket(1, 2, 0, b"d" * 200), now=0.070)
+    assert pb.decode_ready(0.070) is None
+    assert pb.next_wakeup(0.070) == pytest.approx(0.077)
+    pb.receive(ProgressivePacket(1, 2, 200, b"e" * 600), now=0.074)
+    j2 = pb.decode_ready(0.074)
+    assert j2 is not None and (j2.stage, j2.render) == (8, True)
+    pb.decoded(j2, j2.run(fdec), now=0.098)
+
+    # u3 single-pass S2 sample (15 ms) so single-pass tracker has p50=15 ms, p95=24 ms
+    pb.begin_unit(u3)
+    pb.receive(ProgressivePacket(1, 3, 0, b"f" * 200), now=0.110)
+    j3 = pb.decode_ready(0.118)
+    assert j3 is not None and (j3.stage, j3.render) == (2, True)
+    pb.decoded(j3, j3.run(fdec), now=0.133)
+
+    # Tight arrival on u4 (due=0.2833s, arrives at 0.265s -> 18.3 ms slack: > 15 ms p50, < 24 ms p95):
+    # progressive catch-up clamps S8 -> S2 (render=True) to beat the deadline!
+    pb.begin_unit(u4)
+    pb.receive(ProgressivePacket(1, 4, 0, b"g" * 800), now=0.265)
+    j4 = pb.decode_ready(0.265)
+    assert j4 is not None and (j4.stage, j4.render) == (2, True)
+    pb.decoded(j4, j4.run(fdec), now=0.280)
+
+    # Dead-frame arrival on u5 (due=0.3167s, arrives at 0.305s -> 11.7 ms slack < 15 ms p50):
+    # dead-frame guard downgrades to commit_only (render=False) AND clamps target to k_ref=2!
+    pb.begin_unit(u5)
+    pb.receive(ProgressivePacket(1, 5, 0, b"h" * 800), now=0.305)
+    j5 = pb.decode_ready(0.305)
+    assert j5 is not None and (j5.stage, j5.render) == (2, False)
+    assert fdec.renders == [1, 2, 8, 2, 2]
+
+    # 5) Fairness guard: an 80 ms I-frame decode must NEVER pollute P-frame DecodeServiceTracker
+    #    or downgrade on-time monolithic Native P-frames to render=False!
+    native_id = CodecIdentity("native_ld", "drec", "a" * 40, ("b" * 64,), "dcvc-uf-nal-test")
+    native_caps = CodecCapabilities(
+        1, 1, reference_stage=1, qp_candidates=(8, 32, 48, 63),
+        incremental_entropy_decode=False, max_active_decode_sessions=1,
+    )
+
+    class _SlowIntraDec:
+        def decode_fragment(self, d, offset, payload, stage, *, render=True):
+            ms = 80.0 if d.is_intra else 15.0
+            frames = np.zeros((1, 3, 16, 16), dtype=np.float32) if render else None
+            return DecodeResult(d.unit_id, stage, frames, True, DecodeCost(ms, 0.0, ms))
+
+        def retire(self, _uid: int) -> None:
+            pass
+
+        def reset(self) -> None:
+            pass
+
+    ndec = _SlowIntraDec()
+    nhello = Hello(2, native_id, native_caps, 16, 16, Fraction(30), (0, 33_333, 66_666), "live", 150)
+    npb = Playback(nhello, ProgressiveReceiver(ndec, native_id, native_caps))
+    ni = UnitDescriptor(0, (0,), (0,), 16, 16, native_id, (PrefixPoint(1, 100),), 48, 0, 1, True, None)
+    np1 = UnitDescriptor(1, (1,), (33_333,), 16, 16, native_id, (PrefixPoint(1, 100),), 48, 0, 1, False, ReferenceDependency(0, 0))
+    npb.begin_unit(ni)
+    npb.receive(ProgressivePacket(2, 0, 0, b"i" * 100), now=0.050)
+    nj0 = npb.decode_ready(0.050)
+    assert nj0 is not None
+    npb.decoded(nj0, nj0.run(ndec), now=0.130)
+    assert npb.service_tracker.single_pass_render_ms() == 0.0
+    npb.begin_unit(np1)
+    npb.receive(ProgressivePacket(2, 1, 0, b"p" * 100), now=0.150)  # 33 ms before due=0.1833s
+    nj1 = npb.decode_ready(0.150)
+    assert nj1 is not None and nj1.render is True
+
+
+def test_monolithic_risk_aware_qp_matches_cantelli_nack_physics():
+    """Verify Native-RiskAware uses the exact same Cantelli + geometric-NACK utility equation."""
+    rows = [
+        {"intra": True, "qp": 48, "stage": 1, "quality": 38.0, "vmaf": 92.0, "decode_ms": 40.0, "wire_bytes_per_frame": 30000.0},
+        {"intra": False, "qp": 16, "stage": 1, "quality": 30.0, "vmaf": 72.0, "decode_ms": 14.0, "wire_bytes_per_frame": 1600.0},
+        {"intra": False, "qp": 32, "stage": 1, "quality": 34.0, "vmaf": 84.0, "decode_ms": 14.0, "wire_bytes_per_frame": 3400.0},
+        {"intra": False, "qp": 48, "stage": 1, "quality": 37.0, "vmaf": 91.5, "decode_ms": 14.0, "wire_bytes_per_frame": 7200.0},
+        {"intra": False, "qp": 63, "stage": 1, "quality": 38.5, "vmaf": 95.0, "decode_ms": 14.0, "wire_bytes_per_frame": 11800.0},
+    ]
+    prior = StagePriorEstimator(rows)
+    cands = (16, 32, 48, 63)
+
+    # Clean link (0% loss, low jitter, ample slack): picks highest feasible QP (63)
+    qp_clean = prior.choose_risk_aware_qp(
+        count=1,
+        budget_bytes=14000.0,
+        sustained_budget_bytes=14000.0,
+        candidates=cands,
+        reference_stage=1,
+        full=True,
+        rttvar_ms=1.0,
+        queue_ms=0.0,
+        loss_ewma=0.0,
+        one_way_s=0.015,
+        slack_s=0.120,
+        frame_period_s=1.0 / 30.0,
+        effective_bytes_s=500_000.0,
+    )
+    assert qp_clean == 63
+
+    # Lossy high-RTT link (6% loss, 60 ms RTT, tight 60 ms slack): risk-aware planner must back off
+    # from huge multi-packet QP=63 while deterministic choose_qp would still pick QP=63.
+    qp_det = prior.choose_qp(
+        intra=False,
+        count=1,
+        budget_bytes=12500.0,
+        candidates=cands,
+        reference_stage=1,
+        full=True,
+    )
+    qp_lossy = prior.choose_risk_aware_qp(
+        count=1,
+        budget_bytes=12500.0,
+        sustained_budget_bytes=12500.0,
+        candidates=cands,
+        reference_stage=1,
+        full=True,
+        rttvar_ms=6.0,
+        queue_ms=8.0,
+        loss_ewma=0.06,
+        one_way_s=0.030,
+        slack_s=0.060,
+        frame_period_s=1.0 / 30.0,
+        effective_bytes_s=450_000.0,
+    )
+    assert qp_det == 63
+    assert qp_lossy < qp_det
+
+    # Scheduler wiring + config validation guard
+    caps = CodecCapabilities(1, 1, reference_stage=1, qp_candidates=cands)
+    sched = AdaptiveScheduler(
+        Policy.QP_ONLY, prior, prior, vod=False, leaky_bucket_budget=True, risk_aware_qp=True,
+    )
+    st = SendState(
+        now=1.0, available=1.0, decoder_available=1.0, goodput=450_000.0, one_way=0.030,
+        unconfirmed_bytes=0, offered_credit=100_000, observed_decode_ms=15.0,
+        loss_ewma=0.06, queue_ms=8.0, rttvar_ms=6.0,
+    )
+    chosen_qp, chosen_ref = sched.choose_encoding_plan(
+        caps, None, intra=False, count=1, state=st, deadline=1.105, duration=1.0 / 30.0,
+    )
+    assert chosen_qp == qp_lossy and chosen_ref == 1
+
+    with pytest.raises(ValueError, match="risk_aware_qp"):
+        Config(streaming=StreamingConfig(mode="live", policy="deadline_mpc", risk_aware_qp=True)).validate()
+
+
+def test_native_mae_rate_control_components_and_validation():
+    """Verify NSDI'26 MAE Trendline + RobustThroughput + AIMD + config validation."""
+    from sumi.mae_rc import (
+        BW_NORMAL,
+        BW_OVERUSING,
+        MAE_FB_HDR,
+        MaeAimdRateController,
+        MaeShortWindowBitrateEstimator,
+        MaeTrendlineEstimator,
+    )
+
+    trend = MaeTrendlineEstimator()
+    bwe = MaeShortWindowBitrateEstimator()
+    # Feed rising queueing delay deltas -> should detect overuse & lift aggressive_state > 1.0
+    send_us = 1_000_000
+    arr_s = 1.0
+    for i in range(40):
+        send_ms = trend.observe_packet(send_us, arr_s)
+        bwe.observe(arr_s, 1200, send_ms / 1000.0 if send_ms is not None else None)
+        send_us += 10_000  # 10 ms send spacing
+        arr_s += 0.015  # 15 ms arrival spacing (+5 ms queuing per packet!)
+    assert trend.hypothesis == BW_OVERUSING or trend.hypothesis_aggressive > 1.5
+    assert (bwe.bitrate_bps() or 0.0) > 0.0
+
+    aimd = MaeAimdRateController(4_000_000.0)
+    t_after_overuse = aimd.update(1.0, BW_OVERUSING, 1_500_000.0, 0.0, rtt_s=0.05)
+    assert t_after_overuse < 4_000_000.0
+    assert aimd.overuse_events >= 1
+    t_after_loss = aimd.update(2.0, BW_NORMAL, 1_500_000.0, 0.20, rtt_s=0.05)
+    assert t_after_loss < t_after_overuse
+
+    packed = MAE_FB_HDR.pack(b"M", trend.hypothesis, float(trend.hypothesis_aggressive), 1_500_000.0)
+    assert len(packed) == MAE_FB_HDR.size and packed.startswith(b"M")
+
+    # Config validation: allowed on live qp_only & deadline_mpc (Sumi-MAE), rejected with risk_aware_qp
+    cfg_ok = Config(streaming=StreamingConfig(mode="live", policy="qp_only", mae_rate_control=True)).validate()
+    assert cfg_ok.streaming.mae_rate_control is True
+    sumi_mae_cfg = load_config(ROOT / "configs/sumi_mae.yaml")
+    assert sumi_mae_cfg.streaming.mae_rate_control is True
+    assert sumi_mae_cfg.streaming.opportunistic_suffix is True
+    assert sumi_mae_cfg.streaming.unified_rd_planner is True
+    assert "Sumi-MAE" in p2v.METHOD_SPECS
+    with pytest.raises(ValueError, match="mae_rate_control"):
+        Config(
+            streaming=StreamingConfig(mode="live", policy="qp_only", risk_aware_qp=True, mae_rate_control=True)
+        ).validate()
+
+    # Verify MAE aggressive_state > 1.5 immediately blocks new TIER_OPT admission in scheduler,
+    # while clean zero-queue link allows TIER_OPT to scavenge measured_delivery_bps > MAE target.
+    prior = _bi_prior()
+    sched = AdaptiveScheduler(
+        Policy.MPC, prior, prior, vod=False,
+        adaptive_suffix=True, opportunistic_suffix=True, mae_rate_control=True,
+    )
+    codec_id = CodecIdentity("pht_ld", "drec", "a" * 40, ("b" * 64,), "pht2-l8-r8-bi-test")
+    batch = FrameBatch(np.zeros((1, 3, 64, 64), dtype=np.uint8), (1,), (33_333,))
+    pts = tuple(PrefixPoint(s, 1_500 + s * 600) for s in range(1, 9))
+    unit = make_unit(
+        batch, codec_id, b"\x00" * pts[-1].end_offset, pts, qp=48,
+        parent=ReferenceDependency(0, 1), reference_stage=2, reference_version=1,
+    )
+    d = unit.descriptor
+    view = UnitView(d, d.end_offset(2), 0, 0, deadline=0.25, reference_needed=True)
+    st_overuse = SendState(
+        now=0.10, available=0.10, decoder_available=0.10, goodput=100_000.0,
+        harmonic_goodput=100_000.0, one_way=0.020, observed_decode_ms=13.0,
+        measured_delivery_bps=450_000.0, mae_aggressive_state=2.2,
+    )
+    assert sched.choose((view,), st_overuse) is None
+    st_clean = SendState(
+        now=0.10, available=0.10, decoder_available=0.10, goodput=100_000.0,
+        harmonic_goodput=100_000.0, one_way=0.020, observed_decode_ms=13.0,
+        measured_delivery_bps=450_000.0, queue_ms=0.0, mae_aggressive_state=1.0,
+    )
+    dec_clean = sched.choose((view,), st_clean)
+    assert dec_clean is not None and dec_clean.stage > 2
+
+    # Verify passing unbiased delivery capacity clears stale MAE link_cap_kbps after false I-frame overuse
+    aimd_rec = MaeAimdRateController(6_000_000.0)
+    aimd_rec.update(1.0, BW_OVERUSING, 900_000.0, 0.0, rtt_s=0.02)
+    assert aimd_rec.target_bps < 1_000_000.0 and aimd_rec.link_cap_kbps is not None
+    aimd_rec.update(1.05, BW_NORMAL, 5_100_000.0, 0.0, rtt_s=0.02)
+    assert aimd_rec.link_cap_kbps is None
+
+    # Verify UdpSenderRuntime._read_feedback clean-link recovery fires on sustained 0-loss links
+    # and stays strictly suppressed when FeedbackPayload.missing_seqs / loss_permille reports loss.
+    import socket as _sock
+    import tempfile as _tf
+    import time as _time
+    from fractions import Fraction as _Fraction
+
+    from sumi.udp_runtime import UdpSenderRuntime
+    from sumi.udp_transport import PKT_FEEDBACK, TIER_BASE, FeedbackPayload, UdpPacket
+
+    def _make_sender_rt():
+        s_a, s_b = _sock.socketpair(_sock.AF_UNIX, _sock.SOCK_DGRAM)
+        s_a.setblocking(False)
+        s_b.setblocking(False)
+        caps = CodecCapabilities(1, 8, reference_stage=2, qp_candidates=(16, 32, 48))
+        h = Hello(1, codec_id, caps, 64, 64, _Fraction(30), (0, 33_333), "live", 150)
+        sc = Config(
+            streaming=StreamingConfig(
+                mode="live", policy="deadline_mpc", mae_rate_control=True,
+                suffix_probe=True, opportunistic_suffix=True, unified_rd_planner=True,
+            )
+        )
+        tx_s = StreamSender(h, sc, sched)
+        rt = UdpSenderRuntime(
+            sc, s_a, tx_s, video=None, encoder=None, timeout=5.0, output=Path(_tf.mkdtemp()),
+        )
+        rt.cc.delivery_bps = 6_000_000.0 / 8.0
+        rt.cc.srtt_ms = 20.0
+        rt.cc.min_rtt_ms = 20.0
+        return rt, s_a, s_b
+
+    # Case 1: sustained clean link after false I-frame overuse -> recovers target_bps
+    rt_clean, sa1, sb1 = _make_sender_rt()
+    try:
+        assert rt_clean._mae_aimd is not None
+        rt_clean._mae_aimd.update(0.1, BW_OVERUSING, 800_000.0, 0.0, rtt_s=0.02)
+        rt_clean._mae_last_overuse_at = 0.1
+        rt_clean.start = _time.monotonic() - 1.0  # now ~= 1.0s (>= 0.35s after overuse, zero loss)
+        mae_rev = (MAE_FB_HDR.pack(b"M", BW_NORMAL, 1.0, 800_000.0),)
+        fb = FeedbackPayload(0, 10, 10, 0, 12_000, 750_000, 0, (), mae_rev)
+        sb1.send(UdpPacket(PKT_FEEDBACK, TIER_BASE, 1, 0, 0, 1, 0, 0, fb.pack()).pack())
+        rt_clean._read_feedback(1.0)
+        assert rt_clean._mae_probe_recover_events == 1
+        assert rt_clean._mae_aimd.target_bps > 1_000_000.0
+    finally:
+        sa1.close()
+        sb1.close()
+
+    # Case 2: lossy link (missing_seqs / loss_permille > 0) -> never fires clean probe recovery
+    rt_loss, sa2, sb2 = _make_sender_rt()
+    try:
+        assert rt_loss._mae_aimd is not None
+        rt_loss._mae_aimd.update(0.1, BW_OVERUSING, 800_000.0, 0.0, rtt_s=0.02)
+        rt_loss._mae_last_overuse_at = 0.1
+        rt_loss.start = _time.monotonic() - 1.0
+        mae_rev = (MAE_FB_HDR.pack(b"M", BW_NORMAL, 1.0, 800_000.0),)
+        fb_loss = FeedbackPayload(0, 8, 10, 0, 9_600, 750_000, 40, (9,), mae_rev)
+        sb2.send(UdpPacket(PKT_FEEDBACK, TIER_BASE, 1, 0, 0, 1, 0, 0, fb_loss.pack()).pack())
+        rt_loss._read_feedback(1.0)
+        assert rt_loss._mae_probe_recover_events == 0
+    finally:
+        sa2.close()
+        sb2.close()

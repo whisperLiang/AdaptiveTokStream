@@ -19,7 +19,6 @@ def test_p3_balanced_plan_and_matched_treatments():
         cfg = config(j)
         ms = METHOD_SPECS[j["method"]]
         assert cfg.network.transport == ms["transport"]
-        assert cfg.network.udp_fec == ms["udp_fec"]
         assert cfg.streaming.defer_periodic_intra is True
         assert cfg.streaming.selective_prefix_split == ms["selective_prefix_split"]
     assert len(groups) == 6 * len(CONDITIONS)

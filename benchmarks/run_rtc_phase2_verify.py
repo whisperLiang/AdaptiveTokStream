@@ -42,20 +42,22 @@ CODEC_WORKERS = {
         "prior": CAL_ROOT / "native_ld/stage-prior.json",
         "ext_site": EXT_DUAL,
     },
-    "pht_ld_v3_kref5": {
-        "backend": "pht_ld",
-        "layers": 8,
-        "reference_stage": 5,
-        "checkpoint": PHT_V3_WEIGHTS,
-        "prior": CAL_ROOT / "pht_ld_v3_l8/stage-prior.json",
-        "ext_site": EXT_DUAL,
-    },
     "pht_ld_bi_kref8": {
         "backend": "pht_ld",
         "layers": 8,
         "reference_stage": 8,
-        "checkpoint": ROOT / "artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1",
-        "prior": ROOT / "artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_kref8_l8/stage-prior.json",
+        "checkpoint": Path(
+            os.environ.get(
+                "SUMI_BI_WEIGHTS",
+                str(ROOT / "artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1"),
+            )
+        ),
+        "prior": Path(
+            os.environ.get(
+                "SUMI_BI_PRIOR",
+                str(ROOT / "artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_kref8_l8/stage-prior.json"),
+            )
+        ),
         "ext_site": str(ROOT / "artifacts/bi_s1s5_experiment/pht_build/dual/site"),
     },
     "grace_webrtc": {
@@ -69,9 +71,10 @@ CODEC_WORKERS = {
 }
 
 METHOD_SPECS = {
-    # Matched monolithic neural baseline: DCVC-UF LD with Dense-QP (8..63),
-    # congestion-deferred periodic intra, and leaky-bucket phase-aware rate control.
-    "Native": {
+    # Published USENIX NSDI '26 MAE rate-control baseline on monolithic DCVC-UF LD:
+    # 100 ms Trendline (aggressive_state) + 10-20 pkt RobustThroughput + WebRTC AIMD +
+    # loss wire-overhead reserve + adaptive VBV tightening (500 ms -> 40 ms on aggressive_state > 2.0).
+    "Native-MAE": {
         "runner": "neural",
         "codec_key": "native_ld",
         "policy": "qp_only",
@@ -80,12 +83,31 @@ METHOD_SPECS = {
         "selective_prefix_split": False,
         "cancel_post_encode_opt": False,
         "leaky_bucket_budget": True,
+        "risk_aware_qp": False,
+        "mae_rate_control": True,
         "qp": None,
     },
-    # Primary Sumi configuration: Band-Interleaved L8 PHT-LD with leaky-bucket
-    # phase-aware rate control, unified joint (QP, k_ref in {1, 2, 4, 8}) RD planner
-    # with jitter-adjusted enhancement capacity, Pass-1 overlap, FP16 display suffix,
-    # and cancelable Suffix-as-a-Probe.
+    # Strictly symmetric risk-aware monolithic ablation baseline: identical DCVC-UF LD +
+    # leaky-bucket rate control, PLUS the exact same parameter-free Cantelli + stateful
+    # P-frame chain geometric-NACK utility equation used by Sumi (specialized to monolithic frames).
+    "Native-RiskAware": {
+        "runner": "neural",
+        "codec_key": "native_ld",
+        "policy": "qp_only",
+        "joint_reference": False,
+        "compact_ld": False,
+        "selective_prefix_split": False,
+        "cancel_post_encode_opt": False,
+        "leaky_bucket_budget": True,
+        "risk_aware_qp": True,
+        "mae_rate_control": False,
+        "qp": None,
+    },
+    # Primary Sumi configuration: Band-Interleaved L8 PHT-LD over non-HOL UDP (no XOR-FEC)
+    # with leaky-bucket phase-aware rate control, parameter-free Cantelli + stateful P-frame
+    # chain geometric-NACK joint (QP, k_ref) planning, Little's-Law zero-queue unreliable
+    # TIER_OPT scavenger with mandatory-first cancellation, zero-sync Pass-1 overlap,
+    # self-tuning causal suffix coalescing, online deadline-inequality catch-up, and FP16 suffix.
     "Sumi": {
         "runner": "neural",
         "codec_key": "pht_ld_bi_kref8",
@@ -98,13 +120,20 @@ METHOD_SPECS = {
         "adaptive_suffix": True,
         "leaky_bucket_budget": True,
         "unified_rd_planner": True,
+        "mae_rate_control": False,
         "suffix_probe": True,
+        "opportunistic_suffix": True,
+        "max_reference_stage": None,
+        "ref_budget_share": None,
         "qp": None,
     },
-    # Sequential progressive baseline (Sumi-Seq (r=5)): mandatory S1-S5 + Pass-1 overlap + dynamic S6-S8.
-    "Sumi-Seq (r=5)": {
+    # MAE-extended progressive Sumi: uses NSDI '26 MAE 100 ms Trendline + AIMD + VBV tightening
+    # to protect TIER_BASE, extends MAE with 0-RTT post-encode TIER_OPT preemption on
+    # aggressive_state > 1.5, scavenges idle delivery headroom with 0-NACK TIER_OPT, and keeps
+    # Zero-Sync Pass-1 overlapped decode + progressive catch-up.
+    "Sumi-MAE": {
         "runner": "neural",
-        "codec_key": "pht_ld_v3_kref5",
+        "codec_key": "pht_ld_bi_kref8",
         "policy": "deadline_mpc",
         "joint_reference": False,
         "compact_ld": True,
@@ -113,57 +142,12 @@ METHOD_SPECS = {
         "cancel_post_encode_opt": True,
         "adaptive_suffix": True,
         "leaky_bucket_budget": True,
-        "qp": None,
-    },
-    # Component ablation variants on the identical Band-Interleaved L8 checkpoint:
-    # 1. Sumi-Full: progressive L8 bitstream, always sends all 8 stages, single-pass wait decode.
-    "Sumi-Full": {
-        "runner": "neural",
-        "codec_key": "pht_ld_bi_kref8",
-        "policy": "full_only",
-        "joint_reference": False,
-        "compact_ld": True,
-        "overlap_pre_decode": False,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": False,
-        "adaptive_suffix": False,
-        "leaky_bucket_budget": True,
-        "unified_rd_planner": False,
-        "suffix_probe": False,
-        "qp": None,
-    },
-    # 2. Sumi-Wait (C1 only): elastic progressive representation + dynamic r, wait decode, no optional suffix.
-    "Sumi-Wait": {
-        "runner": "neural",
-        "codec_key": "pht_ld_bi_kref8",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "compact_ld": True,
-        "overlap_pre_decode": False,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": True,
-        "adaptive_suffix": False,
-        "leaky_bucket_budget": True,
         "unified_rd_planner": True,
-        "suffix_probe": False,
-        "max_useful_stage": 1,
-        "qp": None,
-    },
-    # 3. Sumi-Early (C1 + C3): adds Pass-1 overlapped incremental decoding, still no optional suffix.
-    "Sumi-Early": {
-        "runner": "neural",
-        "codec_key": "pht_ld_bi_kref8",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "compact_ld": True,
-        "overlap_pre_decode": True,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": True,
-        "adaptive_suffix": False,
-        "leaky_bucket_budget": True,
-        "unified_rd_planner": True,
-        "suffix_probe": False,
-        "max_useful_stage": 1,
+        "mae_rate_control": True,
+        "suffix_probe": True,
+        "opportunistic_suffix": True,
+        "max_reference_stage": None,
+        "ref_budget_share": None,
         "qp": None,
     },
     "H264_WebRTC_GCC": {
@@ -181,13 +165,13 @@ METHOD_SPECS = {
 }
 
 PRIMARY_METHODS = (
-    "Native",
+    "Native-MAE",
+    "Native-RiskAware",
     "Sumi",
-    "Sumi-Seq (r=5)",
     "H264_WebRTC_GCC",
     "H264_MAE_Style",
 )
-CORE_NEURAL_METHODS = ("Native", "Sumi-Seq (r=5)", "Sumi")
+CORE_NEURAL_METHODS = ("Native-MAE", "Native-RiskAware", "Sumi")
 
 
 def _worker_env(ext_site: str | None) -> dict[str, str]:
@@ -383,7 +367,6 @@ def build_config(job: dict[str, Any]):
             jitter_ms=float(job.get("jitter_ms", 5.0)),
             pacing="kernel",
             transport=str(job.get("transport", "udp")),
-            udp_fec=True,
         ),
         StreamingConfig(
             mode="live",
@@ -400,7 +383,12 @@ def build_config(job: dict[str, Any]):
             adaptive_suffix=bool(spec.get("adaptive_suffix", False)),
             leaky_bucket_budget=bool(spec.get("leaky_bucket_budget", False)),
             unified_rd_planner=bool(spec.get("unified_rd_planner", False)),
+            risk_aware_qp=bool(spec.get("risk_aware_qp", False)),
+            mae_rate_control=bool(spec.get("mae_rate_control", False)),
             suffix_probe=bool(spec.get("suffix_probe", False)),
+            opportunistic_suffix=bool(job.get("opportunistic_suffix", spec.get("opportunistic_suffix", False))),
+            max_reference_stage=job.get("max_reference_stage", spec.get("max_reference_stage")),
+            ref_budget_share=job.get("ref_budget_share", spec.get("ref_budget_share")),
             max_useful_stage=spec.get("max_useful_stage"),
             live_catch_up=bool(job.get("live_catch_up", spec.get("live_catch_up", True))),
             immediate_retire=bool(job.get("immediate_retire", spec.get("immediate_retire", True))),
@@ -532,8 +520,7 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
 
     audit = rt.ReceiverReadAudit() if role == "rx" else None
     sample_method = {
-        "native_ld": "Native",
-        "pht_ld_v3_kref5": "Sumi-Seq (r=5)",
+        "native_ld": "Native-MAE",
         "pht_ld_bi_kref8": "Sumi",
     }[codec_key]
     cfg0 = build_config({"method": sample_method, "initial_mbps": 4.0, "delay_ms": 200})
@@ -545,7 +532,7 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
         peer = codec.create_encoder()
         rt._warmup_live_cuda_codec(cfg0, codec, encoder=peer)
         cohort = json.loads(COHORT_MANIFEST.read_bytes())["streaming_test"]
-        videos = {r["name"]: rt.read_prepared(Path(r["path"])) for r in cohort if r["name"] in PHASE2_VIDEOS}
+        videos = {r["name"]: rt.read_prepared(Path(r["path"])) for r in cohort}
     else:
         peer = codec.create_decoder()
         rt._warmup_live_cuda_codec(cfg0, codec, decoder=peer)
@@ -660,6 +647,11 @@ def run_one_session(folder: Path, job: dict[str, Any], scratch: Path) -> None:
         rx_env = env
         tx_env = env
 
+    media_clock_file = (
+        tx_dir / "media_clock.json"
+        if (job["runner"] == "neural" and job["codec_key"] != "grace_webrtc")
+        else None
+    )
     run_in_emulated_netns(
         trace_path=Path(job["trace_path"]) if job["trace_path"] else None,
         constant_mbps=float(job["constant_mbps"]),
@@ -673,6 +665,7 @@ def run_one_session(folder: Path, job: dict[str, Any], scratch: Path) -> None:
         receiver_cmd=rx_cmd,
         sender_cmd_template=tx_cmd,
         ready_file=ready_file,
+        media_start_file=media_clock_file,
         ledger_out=ledger_out,
         rx_env=rx_env,
         tx_env=tx_env,
@@ -722,7 +715,14 @@ def score_session(folder: Path, video: Any, ref_yuv: Path, cal_manifest: dict[st
 
     burst_bytes = int(ledger.get("competing_udp_burst_bytes", 0))
     if job.get("burst_cross_traffic"):
-        assert burst_bytes > 500_000, f"{folder}: UDP burst traffic failed (competing_udp_burst_bytes={burst_bytes})"
+        expected_burst = sum(
+            float(b["duration_s"]) * float(b["rate_mbps"]) * 125_000.0
+            for b in job["burst_cross_traffic"]
+        )
+        min_burst = max(50_000.0, 0.5 * expected_burst)
+        assert burst_bytes >= min_burst, (
+            f"{folder}: UDP burst traffic failed (competing_udp_burst_bytes={burst_bytes} < {min_burst:.0f})"
+        )
 
     sc_name = job["scenario"]
     lo_target = 2.0 if "cliff_10to2" in sc_name else (0.8 if "cliff_5to0p8" in sc_name else None)
@@ -808,8 +808,8 @@ def plot_cliff_5panel(
 
     video = "ReadySteadyGo"
     compare = [
-        ("Native", "#555555", "--"),
-        ("Sumi-Seq (r=5)", "#1f77b4", "-."),
+        ("Native-MAE", "#555555", "--"),
+        ("Native-RiskAware", "#1f77b4", "-."),
         ("Sumi", "#2ca02c", "-"),
         ("H264_WebRTC_GCC", "#8c564b", ":"),
         ("H264_MAE_Style", "#9467bd", ":"),
@@ -942,23 +942,22 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
         }
 
     deltas: dict[str, dict[str, Any]] = {}
-    cands = ("Sumi", "Sumi-Seq (r=5)")
     for sc, m_map in agg_rows.items():
-        nat = m_map.get("Native")
         deltas[sc] = {}
-        for cand in cands:
-            if cand not in m_map:
-                continue
-            c = m_map[cand]
-            d_entry: dict[str, Any] = {}
+        c = m_map.get("Sumi")
+        if c is None:
+            continue
+        d_entry: dict[str, Any] = {}
+        for base_name, key_name in (("Native-MAE", "vs_native_mae"), ("Native-RiskAware", "vs_native_risk_aware")):
+            nat = m_map.get(base_name)
             if nat:
-                d_entry["vs_native"] = {
+                d_entry[key_name] = {
                     "d_vmaf": round((c["mean_vmaf"] or 0) - (nat["mean_vmaf"] or 0), 3),
                     "d_age95_ms": round((c["l_e2e_age_p95_ms"] or 0) - (nat["l_e2e_age_p95_ms"] or 0), 2),
                     "d_dmr": round((c["deadline_miss_rate"] or 0) - (nat["deadline_miss_rate"] or 0), 4),
                     "d_qoe": round((c["qoe"] or 0) - (nat["qoe"] or 0), 4),
                 }
-            deltas[sc][cand] = d_entry
+        deltas[sc]["Sumi"] = d_entry
 
     summary_obj = {
         "total_runs": len(rows),

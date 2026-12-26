@@ -1304,7 +1304,7 @@ def run_h264_udp_receiver(
             if pkt.kind == PKT_HELLO:
                 peer_addr = addr
                 t0 = time.monotonic()
-                ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, pkt.ts_us, b"").pack()
+                ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, pkt.ts_us, b"").pack()
                 sock.sendto(ack, peer_addr)
 
         assert t0 is not None
@@ -1422,7 +1422,7 @@ def run_h264_udp_receiver(
                     break
                 pkt = UdpPacket.unpack(raw)
                 if pkt.kind == PKT_HELLO:
-                    ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, pkt.ts_us, b"").pack()
+                    ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, pkt.ts_us, b"").pack()
                     sock.sendto(ack, addr)
                     continue
                 if mae_trend is not None and pkt.kind == PKT_DATA:
@@ -1530,7 +1530,7 @@ def run_h264_udp_receiver(
                     )
                 fb = reasm.build_feedback(now, rev)
                 fb_pkt = UdpPacket(
-                    PKT_FEEDBACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, encode_ts_us(now), fb.pack()
+                    PKT_FEEDBACK, TIER_BASE, 0, 0, 0, 1, 0, encode_ts_us(now), fb.pack()
                 ).pack()
                 try:
                     sock.sendto(fb_pkt, peer_addr)
@@ -1549,7 +1549,7 @@ def run_h264_udp_receiver(
         if peer_addr is not None:
             fb = reasm.build_feedback(time.monotonic() - t0, [])
             fb_pkt = UdpPacket(
-                PKT_FEEDBACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, encode_ts_us(time.monotonic() - t0), fb.pack()
+                PKT_FEEDBACK, TIER_BASE, 0, 0, 0, 1, 0, encode_ts_us(time.monotonic() - t0), fb.pack()
             ).pack()
             try:
                 sock.sendto(fb_pkt, peer_addr)
@@ -1582,7 +1582,6 @@ def run_h264_udp_receiver(
         "freeze_seconds": freeze_tot,
         "rx_application_bytes": int(reasm.rx_data_bytes),
         "rx_wire_bytes": int(reasm.rx_wire_bytes),
-        "fec_recovered_chunks": int(reasm.fec_recovered_packets),
         "unique_payload_bytes": unique_pay,
         "late_enhancement_bytes": 0,
         "duplicate_payload_bytes": dup_pay,
@@ -1618,7 +1617,7 @@ def run_h264_udp_sender(
     deadlines = [t + delay_ms / 1000.0 for t in capture_times]
     enc = _create_encoder(kind, video.width, video.height, fps, int(initial_mbps * 1e6), keyint=keyint)
     cc = UdpCongestionControl(initial_mbps, rtt_ms=35.0)
-    sched = UdpSendScheduler(enable_fec=True)
+    sched = UdpSendScheduler()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2 * 1024 * 1024)
@@ -1635,7 +1634,7 @@ def run_h264_udp_sender(
             if now_wall > hello_deadline:
                 raise TimeoutError("Timed out waiting for UDP PKT_HELLO_ACK")
             if now_wall - last_hello >= 0.05:
-                hpkt = UdpPacket(PKT_HELLO, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, encode_ts_us(now_wall), b"H264").pack()
+                hpkt = UdpPacket(PKT_HELLO, TIER_BASE, 0, 0, 0, 1, 0, encode_ts_us(now_wall), b"H264").pack()
                 try:
                     sock.send(hpkt)
                 except OSError:
@@ -1734,14 +1733,11 @@ def run_h264_udp_sender(
 
                 # 1b. Harvest finished background H.264 encode without blocking pacing ticks
                 if enc_fut is not None and enc_fut.done():
-                    fid_d, tbps_d, loss_d, t_enc0, t_enc1, payload, is_idr = enc_fut.result()
+                    fid_d, tbps_d, _loss_d, t_enc0, t_enc1, payload, is_idr = enc_fut.result()
                     enc_fut = None
                     blob = _UDP_FRAME_HDR.pack(fid_d, 1 if is_idr else 0, video.pts_us[fid_d], len(payload)) + payload
                     uid = fid_d + 1
-                    sched.enqueue_data_span(
-                        uid, 0, blob, tier=TIER_BASE,
-                        protect_fec=(loss_d and len(blob) > MAX_CHUNK_BYTES), fec_block_k=4,
-                    )
+                    sched.enqueue_data_span(uid, 0, blob, tier=TIER_BASE)
                     unit_timings[uid] = {
                         "fid": fid_d,
                         "pts_us": video.pts_us[fid_d],

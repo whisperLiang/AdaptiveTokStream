@@ -1,12 +1,13 @@
-"""Paired 150 ms Live Kernel-UDP Evaluation of Sumi vs Native & Sumi-Seq (r=5).
+"""Paired 150 ms Live Kernel-UDP Evaluation of Sumi vs Native-MAE & Native-RiskAware.
 
 Compares strictly matched configurations on live Linux veth + tc/netem UDP:
-  1. Native                    (Monolithic DCVC-UF LD + leaky-bucket phase-aware rate control)
-  2. Sumi-Seq (r=5)            (Sequential progressive baseline: mandatory S1-S5, Pass-1 overlap, dynamic S6-S8)
+  1. Native-MAE                (Monolithic DCVC-UF LD + USENIX NSDI '26 MAE rate control)
+  2. Native-RiskAware          (Monolithic DCVC-UF LD + symmetric Cantelli/chain-NACK QP planner)
   3. Sumi                      (Primary Band-Interleaved L8 method: leaky-bucket phase-aware rate
-                                control, unified joint (QP, k_ref in {1, 2, 4, 8}) RD planner with
-                                jitter-adjusted enhancement capacity, Pass-1 overlap, FP16 display
-                                suffix, and cancelable Suffix-as-a-Probe)
+                                control, parameter-free Cantelli + stateful P-frame chain-NACK
+                                joint (QP, k_ref) planner, Little's-Law zero-queue unreliable
+                                TIER_OPT scavenger with mandatory-first cancellation, zero-sync
+                                Pass-1 overlap, self-tuning suffix coalescing, and FP16 display suffix)
 """
 
 from __future__ import annotations
@@ -32,14 +33,14 @@ from benchmarks import run_rtc_v3_overlap_eval as v3ov
 
 DEFAULT_OUT = ROOT / "artifacts/bi_s1s5_experiment/rtc_eval_sumi"
 DEFAULT_METHODS = (
-    "Native",
-    "Sumi-Seq (r=5)",
+    "Native-MAE",
+    "Native-RiskAware",
     "Sumi",
 )
 
 METHOD_REF_STAGE = {
-    "Native": 1,
-    "Sumi-Seq (r=5)": 5,
+    "Native-MAE": 1,
+    "Native-RiskAware": 1,
     "Sumi": 2,
 }
 
@@ -181,7 +182,7 @@ def extract_bi_metrics(folder: Path, method: str) -> dict[str, Any]:
         uid = r.get("unit_id")
         if uid is None or int(uid) == 0 or int(r.get("reference_stage", 0)) <= 0 or r.get("missed"):
             continue
-        if int(r.get("reference_stage", 0)) == 1 and int(r.get("stage", 0)) == 1 and method != "Native":
+        if int(r.get("reference_stage", 0)) == 1 and int(r.get("stage", 0)) == 1 and not method.startswith("Native"):
             continue
         ontime_p += 1
         rx_stage_counts[int(r.get("stage", 0))] += 1
@@ -259,9 +260,9 @@ def summarize(title: str, records: list[dict[str, Any]], methods: tuple[str, ...
 
     pairs: dict[str, Any] = {}
     pair_candidates = [
-        ("Sumi - Native", "Sumi", "Native"),
-        ("Sumi - Sumi-Seq (r=5)", "Sumi", "Sumi-Seq (r=5)"),
-        ("Sumi-Seq (r=5) - Native", "Sumi-Seq (r=5)", "Native"),
+        ("Sumi - Native-MAE", "Sumi", "Native-MAE"),
+        ("Sumi - Native-RiskAware", "Sumi", "Native-RiskAware"),
+        ("Native-RiskAware - Native-MAE", "Native-RiskAware", "Native-MAE"),
     ]
     for lbl, m1, m0 in pair_candidates:
         if m1 in methods and m0 in methods:

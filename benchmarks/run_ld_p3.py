@@ -36,32 +36,32 @@ SMOKE_CASES = ("cliff150", "loss5_150", "loss10_200", "bidir1000")
 METHOD_SPECS = {
     "tcp_p2_v1": {
         "codec_key": "pht_ld_v1", "backend": "pht_ld", "policy": "deadline_mpc",
-        "transport": "tcp", "udp_fec": False,
+        "transport": "tcp",
         "joint_reference": True, "compact_ld": True, "selective_prefix_split": True, "defer_periodic_intra": True,
     },
     "tcp_p2_v2": {
         "codec_key": "pht_ld_v2", "backend": "pht_ld", "policy": "deadline_mpc",
-        "transport": "tcp", "udp_fec": False,
+        "transport": "tcp",
         "joint_reference": True, "compact_ld": True, "selective_prefix_split": True, "defer_periodic_intra": True,
     },
     "tcp_native": {
         "codec_key": "native_ld", "backend": "native_ld", "policy": "qp_only",
-        "transport": "tcp", "udp_fec": False,
+        "transport": "tcp",
         "joint_reference": False, "compact_ld": False, "selective_prefix_split": False, "defer_periodic_intra": True,
     },
     "udp_sumi_v2": {
         "codec_key": "pht_ld_v2", "backend": "pht_ld", "policy": "deadline_mpc",
-        "transport": "udp", "udp_fec": True,
+        "transport": "udp",
         "joint_reference": True, "compact_ld": True, "selective_prefix_split": True, "defer_periodic_intra": True,
     },
     "udp_stage5_v2": {
         "codec_key": "pht_ld_v2", "backend": "pht_ld", "policy": "stage5_only",
-        "transport": "udp", "udp_fec": True,
+        "transport": "udp",
         "joint_reference": False, "compact_ld": True, "selective_prefix_split": False, "defer_periodic_intra": True,
     },
     "udp_native": {
         "codec_key": "native_ld", "backend": "native_ld", "policy": "qp_only",
-        "transport": "udp", "udp_fec": True,
+        "transport": "udp",
         "joint_reference": False, "compact_ld": False, "selective_prefix_split": False, "defer_periodic_intra": True,
     },
 }
@@ -94,7 +94,6 @@ def config(job):
             jitter_ms=job["jitter_ms"],
             pacing="kernel",
             transport=spec["transport"],
-            udp_fec=spec["udp_fec"],
         ),
         StreamingConfig(
             mode="live",
@@ -130,7 +129,6 @@ def plan(traces, repeats, seed, *, conditions=CONDITIONS, methods=tuple(METHOD_S
                 "method": method,
                 "codec_key": ms["codec_key"],
                 "transport": ms["transport"],
-                "udp_fec": ms["udp_fec"],
                 "rep": rep,
                 "group": f"{case}/{video}_{trace}/r{rep:02d}",
                 "trace_path": tr["path"],

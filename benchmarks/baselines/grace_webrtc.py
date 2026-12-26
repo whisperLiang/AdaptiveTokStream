@@ -685,8 +685,8 @@ def run_grace_udp_sender(
 
     # WebRTC GCC standard 10% loss-backoff threshold (2%-10% hold zone) for FEC-less GRACE transport
     cc = UdpCongestionControl(initial_mbps, rtt_ms=35.0, loss_backoff_thresh=0.10)
-    # Zero FEC + zero P-frame retransmissions (TIER_OPT) with unit-ordered delivery
-    sched = UdpSendScheduler(enable_fec=False, unit_ordered_opt=True)
+    # Zero P-frame retransmissions (TIER_OPT) with unit-ordered delivery
+    sched = UdpSendScheduler(unit_ordered_opt=True)
 
     # Pre-initialize & warm up Frame-0 real-time x264 intra anchor BEFORE handshake so startup latency
     # never inflates Frame-0 encoding time; size Frame-0 (~18-24 KB) to arrive cleanly inside 150 ms.
@@ -716,7 +716,7 @@ def run_grace_udp_sender(
         if now_wall > hello_deadline:
             raise TimeoutError("GRACE sender timed out waiting for PKT_HELLO_ACK")
         if now_wall - last_hello >= 0.05:
-            hpkt = UdpPacket(PKT_HELLO, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, encode_ts_us(now_wall), b"GRAC").pack()
+            hpkt = UdpPacket(PKT_HELLO, TIER_BASE, 0, 0, 0, 1, 0, encode_ts_us(now_wall), b"GRAC").pack()
             try:
                 sock.send(hpkt)
             except OSError:
@@ -912,7 +912,7 @@ def run_grace_udp_sender(
                     ) -> None:
                         nonlocal off_cursor, frame_app_bytes
                         pkt_blob = _GRACE_HDR.pack(_fid, _mid, kind_b, sid, tot_s, aux, len(pay)) + pay
-                        sched.enqueue_data_span(_uid, off_cursor, pkt_blob, tier=TIER_OPT, protect_fec=False)
+                        sched.enqueue_data_span(_uid, off_cursor, pkt_blob, tier=TIER_OPT)
                         off_cursor += max(MAX_CHUNK_BYTES, len(pkt_blob))
                         frame_app_bytes += len(pkt_blob)
 
@@ -981,7 +981,7 @@ def run_grace_udp_sender(
                             idx, 0, _GKIND_IFRAME, 0, 1, (len(raw_i) >> 16) & 0xFFFF, len(raw_i) & 0xFFFF
                         )
                         blob_i = hdr_i + raw_i
-                        sched.enqueue_data_span(uid, 0, blob_i, tier=TIER_BASE, protect_fec=False)
+                        sched.enqueue_data_span(uid, 0, blob_i, tier=TIER_BASE)
                         fwd_bytes += len(blob_i)
                         unit_timings[uid] = {
                             "frame": idx, "pts_us": video.pts_us[idx], "t_capture": round(capture_times[idx], 6),
@@ -1152,7 +1152,7 @@ def run_grace_udp_receiver(
         if pkt.kind == PKT_HELLO:
             peer_addr = addr
             t0 = time.monotonic()
-            ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, pkt.ts_us, b"").pack()
+            ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, pkt.ts_us, b"").pack()
             sock.sendto(ack, peer_addr)
 
     assert t0 is not None
@@ -1358,7 +1358,7 @@ def run_grace_udp_receiver(
                 break
             pkt = UdpPacket.unpack(raw)
             if pkt.kind == PKT_HELLO:
-                ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, pkt.ts_us, b"").pack()
+                ack = UdpPacket(PKT_HELLO_ACK, TIER_BASE, 0, 0, 0, 1, 0, pkt.ts_us, b"").pack()
                 sock.sendto(ack, addr)
                 continue
             _, _, ready_data, _ = reasm.observe_packet(pkt, len(raw), now)
@@ -1483,7 +1483,7 @@ def run_grace_udp_receiver(
             rev = pending_reverse[:4]
             del pending_reverse[:4]
             fb = reasm.build_feedback(now, rev)
-            fb_pkt = UdpPacket(PKT_FEEDBACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, encode_ts_us(now), fb.pack()).pack()
+            fb_pkt = UdpPacket(PKT_FEEDBACK, TIER_BASE, 0, 0, 0, 1, 0, encode_ts_us(now), fb.pack()).pack()
             try:
                 sock.sendto(fb_pkt, peer_addr)
             except OSError:
@@ -1497,7 +1497,7 @@ def run_grace_udp_receiver(
         wasted_bytes += int(buf["bytes"])
     if peer_addr is not None:
         fb = reasm.build_feedback(time.monotonic() - t0, [])
-        fb_pkt = UdpPacket(PKT_FEEDBACK, TIER_BASE, 0, 0, 0, 1, 0, 0, 0, encode_ts_us(time.monotonic() - t0), fb.pack()).pack()
+        fb_pkt = UdpPacket(PKT_FEEDBACK, TIER_BASE, 0, 0, 0, 1, 0, encode_ts_us(time.monotonic() - t0), fb.pack()).pack()
         try:
             sock.sendto(fb_pkt, peer_addr)
         except OSError:
@@ -1527,7 +1527,6 @@ def run_grace_udp_receiver(
         "freeze_seconds": freeze_tot,
         "rx_application_bytes": int(reasm.rx_data_bytes),
         "rx_wire_bytes": int(reasm.rx_wire_bytes),
-        "udp_fec_recovered_packets": 0,
         "unique_payload_bytes": unique_pay,
         "late_enhancement_bytes": 0,
         "duplicate_payload_bytes": dup_pay,

@@ -82,9 +82,12 @@ class SendState:
     recent_rtx: bool = False
     frame_period_s: float = 1.0 / 30.0
     notsent_bytes: int = 0
+    total_queued_bytes: int = 0
+    measured_delivery_bps: float = 0.0
     suffix_scale: float = 1.0
     prev_ref_stage: int = 2
     probe_credit_bytes: int = 0
+    mae_aggressive_state: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +126,12 @@ class AdaptiveScheduler:
                  adaptive_suffix: bool = False,
                  leaky_bucket_budget: bool = False,
                  unified_rd_planner: bool = False,
+                 risk_aware_qp: bool = False,
+                 mae_rate_control: bool = False,
                  suffix_probe: bool = False,
+                 opportunistic_suffix: bool = False,
+                 max_reference_stage: int | None = None,
+                 ref_budget_share: float | None = None,
                  oracle_service: Callable[[int, float], float] | None = None):
         if (policy is Policy.ORACLE) != (oracle_service is not None):
             raise ValueError("only the restricted oracle receives a future service function")
@@ -139,7 +147,12 @@ class AdaptiveScheduler:
         self.adaptive_suffix = adaptive_suffix
         self.leaky_bucket_budget = leaky_bucket_budget
         self.unified_rd_planner = unified_rd_planner
+        self.risk_aware_qp = risk_aware_qp
+        self.mae_rate_control = mae_rate_control
         self.suffix_probe = suffix_probe
+        self.opportunistic_suffix = opportunistic_suffix
+        self.max_reference_stage = max_reference_stage
+        self.ref_budget_share = ref_budget_share
         self.oracle_service = oracle_service
         self.locked_stages: dict[int, int] = {}
 
@@ -200,14 +213,19 @@ class AdaptiveScheduler:
         compact_ld: bool = False,
         max_qp_slew: int | None = None,
     ) -> tuple[int | None, int]:
+        default_ref = (
+            min(caps.reference_stage, self.max_reference_stage)
+            if self.max_reference_stage is not None
+            else caps.reference_stage
+        )
         if not caps.supports_qp:
             caps.check_qp(fixed)
-            return None, (1 if intra else caps.reference_stage)
+            return None, (1 if intra else default_ref)
         if fixed is not None:
             caps.check_qp(fixed)
-            return int(fixed), (1 if intra else caps.reference_stage)
+            return int(fixed), (1 if intra else default_ref)
         if self.vod or not self.policy.dynamic_qp:
-            return caps.default_qp, (1 if intra else caps.reference_stage)
+            return caps.default_qp, (1 if intra else default_ref)
         unit_intra = intra or not caps.stateful_reference
         allocation = allocation or self.encoding_budget(
             state, deadline, duration,
@@ -233,11 +251,20 @@ class AdaptiveScheduler:
                 and not state.recent_rtx
                 and allocation.slack_s >= 0.055
             )
-            # Jitter-adjusted sustained capacity for mandatory k_ref > 2: reserve 2*rttvar
-            # within one frame period so committed reference promotion adapts continuously
-            # from wired LAN (~94% of sbud) to jittery mobile links (~25-40% of sbud).
             jitter_s = min(0.036, max(0.0, 2.0 * state.rttvar_ms / 1000.0))
             enh_sustained = max(0.0, allocation.effective_bytes_s * max(0.0, duration - jitter_s))
+            # Under opportunistic_suffix, mandatory budget share and r-promotion emerge directly
+            # from the parameter-free Cantelli + geometric-NACK utility objective unless an explicit
+            # ref_budget_share override is supplied by the caller.
+            eff_share = float(self.ref_budget_share) if self.ref_budget_share is not None else 1.0
+            # Under MAE rate control, mandatory budget_bytes is already bounded by MAE AIMD target;
+            # pass measured physical serialization rate to Cantelli so low AIMD rates do not
+            # double-penalize serialization time inside P_q/P_dl.
+            eff_rate_bps = (
+                max(allocation.effective_bytes_s, state.measured_delivery_bps)
+                if self.mae_rate_control and state.measured_delivery_bps > 0.0
+                else allocation.effective_bytes_s
+            )
             return self.prior.choose_unified_bi_plan(
                 count=count,
                 budget_bytes=allocation.budget_bytes,
@@ -250,7 +277,44 @@ class AdaptiveScheduler:
                 clean_for_enh=clean_for_enh,
                 allow_ref_up=not slew_limited,
                 compact_ld=compact_ld,
+                max_ref_stage=default_ref,
+                ref_budget_share=eff_share,
+                opportunistic_suffix=self.opportunistic_suffix,
+                rttvar_ms=state.rttvar_ms,
+                queue_ms=state.queue_ms,
+                loss_ewma=state.loss_ewma,
+                one_way_s=state.one_way,
+                slack_s=allocation.slack_s,
+                frame_period_s=duration,
+                effective_bytes_s=eff_rate_bps,
             )
+        if (
+            self.risk_aware_qp
+            and not unit_intra
+            and self.policy in (Policy.QP_ONLY, Policy.FULL_ONLY)
+        ):
+            eff_cands = (
+                tuple(q for q in caps.qp_candidates if q <= max_qp_slew)
+                if max_qp_slew is not None else caps.qp_candidates
+            ) or caps.qp_candidates
+            qp = self.prior.choose_risk_aware_qp(
+                count=count,
+                budget_bytes=allocation.budget_bytes,
+                sustained_budget_bytes=allocation.sustained_budget_bytes,
+                candidates=eff_cands,
+                reference_stage=caps.reference_stage,
+                full=True,
+                complexity_scale=state.complexity_scale,
+                compact_ld=compact_ld,
+                rttvar_ms=state.rttvar_ms,
+                queue_ms=state.queue_ms,
+                loss_ewma=state.loss_ewma,
+                one_way_s=state.one_way,
+                slack_s=allocation.slack_s,
+                frame_period_s=duration,
+                effective_bytes_s=allocation.effective_bytes_s,
+            )
+            return qp, default_ref
         if (
             progressive_opt_qp
             and not unit_intra
@@ -395,6 +459,89 @@ class AdaptiveScheduler:
                 best_opt = opt
         return (best_opt,) if best_opt is not None else ()
 
+    def _opportunistic_suffix_options(
+        self,
+        view: UnitView,
+        state: SendState,
+        link: float,
+        gpu: float,
+        floor: int,
+        ceiling: int,
+        existing: int,
+    ) -> tuple[Decision, ...]:
+        """Work-conserving Little's-Law zero-queue scavenger for unreliable TIER_OPT suffixes."""
+        d = view.descriptor
+        if existing < floor:
+            return (self._cost(view, floor, link, gpu, state),)
+        if view.decoded_stage >= floor:
+            return ()
+        if self.mae_rate_control and state.mae_aggressive_state > 1.5:
+            # MAE 100 ms Trendline detects rising queuing gradient: block new TIER_OPT immediately.
+            return ()
+        eff_gp = max(
+            1.0,
+            min(state.goodput, state.harmonic_goodput)
+            if state.harmonic_goodput > 0 else state.goodput,
+        )
+        # Never overdrive measured bottleneck delivery rate with unreliable scavenger suffixes.
+        # Under MAE rate control on a clean zero-queue link, allow unreliable 0-NACK TIER_OPT
+        # to scavenge spare physical delivery headroom above conservative AIMD target_bps so
+        # Sumi-MAE recovers displayed VMAF and feeds clean acknowledged packets to MAE BWE.
+        if (
+            self.mae_rate_control
+            and state.mae_aggressive_state <= 1.2
+            and state.queue_ms <= 0.0
+            and state.measured_delivery_bps > eff_gp
+        ):
+            scavenger_rate = state.measured_delivery_bps
+        else:
+            scavenger_rate = (
+                min(eff_gp, state.measured_delivery_bps)
+                if state.measured_delivery_bps > 0
+                else eff_gp
+            )
+        tau_s = max(1e-4, state.frame_period_s)
+        dq_s = max(0.0, state.queue_ms / 1000.0)
+        loss = min(0.5, max(0.0, state.loss_ewma))
+        base_wire = data_wire_bytes(d.end_offset(floor))
+        total_backlog = max(state.notsent_bytes, state.total_queued_bytes)
+        other_backlog = max(0, total_backlog - base_wire)
+        # Little's-Law zero-queue conservation: spare capacity in one frame period after
+        # draining standing network queue (R * d_q), sender backlog, and current mandatory base.
+        in_net_queue_bytes = scavenger_rate * dq_s
+        routine_enh = max(
+            0.0,
+            scavenger_rate * tau_s * (1.0 - loss) - in_net_queue_bytes - base_wire - other_backlog,
+        )
+        probe_enh = (
+            float(state.probe_credit_bytes)
+            if (self.suffix_probe and dq_s == 0.0 and loss == 0.0 and not state.recent_rtx)
+            else 0.0
+        )
+        allowed_suffix = max(routine_enh, probe_enh)
+        if allowed_suffix < 32.0:
+            return ()
+        jitter_s = max(0.0, 2.0 * state.rttvar_ms / 1000.0)
+        est_floor = self.quality.estimate(d, floor, content=self.policy.content)
+        dec_s = max(est_floor.decode_ms, state.observed_decode_ms) / 1000.0
+        cur_util = self.quality.estimate(d, existing, content=self.policy.content).utility
+        best_opt: Decision | None = None
+        best_util = cur_util
+        for k in range(existing + 1, ceiling + 1):
+            k_wire = data_wire_bytes(d.end_offset(k))
+            suffix_wire = max(0, k_wire - base_wire)
+            if suffix_wire > allowed_suffix:
+                break
+            opt = self._cost(view, k, link, gpu, state)
+            cons_arrival = link + data_wire_bytes(opt.stop - opt.offset) / scavenger_rate + state.one_way + jitter_s
+            cons_finish = max(cons_arrival, gpu) + dec_s
+            if cons_finish > view.deadline:
+                continue
+            if opt.utility > best_util:
+                best_opt = opt
+                best_util = opt.utility
+        return (best_opt,) if best_opt is not None else ()
+
     def _adaptive_suffix_options(
         self,
         view: UnitView,
@@ -406,6 +553,8 @@ class AdaptiveScheduler:
         existing: int,
     ) -> tuple[Decision, ...]:
         """Network-, slack-, and marginal-utility-gated post-reference suffix admission (e.g. S6..S8)."""
+        if self.opportunistic_suffix:
+            return self._opportunistic_suffix_options(view, state, link, gpu, floor, ceiling, existing)
         if self.suffix_probe:
             return self._suffix_probe_options(view, state, link, gpu, floor, ceiling, existing)
         d = view.descriptor

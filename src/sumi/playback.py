@@ -51,20 +51,38 @@ def default_lazy_render_lead_s(caps, mode: str, delay_ms: int) -> float | None:
 
 
 class DecodeServiceTracker:
-    """Online service-time estimator separating commit_only from per-stage display renders."""
+    """Online service-time estimator separating Pass-1, commit_only, single-pass, and Pass-2 renders."""
 
     def __init__(self, window: int = 32):
         self._window = window
+        self._pass1: deque[float] = deque(maxlen=window)
         self._commit: deque[float] = deque(maxlen=window)
         self._render_all: deque[float] = deque(maxlen=window)
+        self._render_single: deque[float] = deque(maxlen=window)
+        self._render_pass2: deque[float] = deque(maxlen=window)
         self._render_by_stage: dict[int, deque[float]] = {}
 
-    def record(self, stage: int, *, render: bool, elapsed_ms: float) -> None:
+    def record(
+        self,
+        stage: int,
+        *,
+        render: bool,
+        elapsed_ms: float,
+        single_pass: bool = True,
+        predecode_only: bool = False,
+    ) -> None:
         val = max(0.0, float(elapsed_ms))
         if not render:
-            self._commit.append(val)
+            if predecode_only:
+                self._pass1.append(val)
+            else:
+                self._commit.append(val)
             return
         self._render_all.append(val)
+        if single_pass:
+            self._render_single.append(val)
+        else:
+            self._render_pass2.append(val)
         bucket = self._render_by_stage.get(stage)
         if bucket is None:
             bucket = deque(maxlen=self._window)
@@ -93,6 +111,32 @@ class DecodeServiceTracker:
                 return self._quantile(bucket, q)
         return self._quantile(self._render_all, q)
 
+    def single_pass_render_ms(self, *, p95: bool = False) -> float:
+        q = 0.95 if p95 else 0.50
+        if len(self._render_all) < 2:
+            # Cold-start catch-up (e.g. f1..f5 after Frame-0 I-frame): commit_only P-frame
+            # samples provide a strict lower bound on single-pass render time (never I-frames).
+            if len(self._commit) >= 2:
+                return self._quantile(self._commit, q)
+            return 0.0
+        if self._render_single:
+            return self._quantile(self._render_single, q)
+        # When normal frames use Pass-1 + Pass-2 overlap, _render_single is empty:
+        # estimate an un-overlapped single-pass decode as Pass-1 + Pass-2 (or commit_only).
+        if self._pass1 and self._render_pass2:
+            return self._quantile(self._pass1, q) + self._quantile(self._render_pass2, q)
+        if self._commit:
+            return self._quantile(self._commit, q)
+        return self._quantile(self._render_all, q)
+
+    def pass2_render_ms(self, *, p95: bool = False) -> float:
+        if len(self._render_all) < 2:
+            return 0.0
+        q = 0.95 if p95 else 0.50
+        if self._render_pass2:
+            return self._quantile(self._render_pass2, q)
+        return self._quantile(self._render_all, q)
+
 
 class Playback:
     def __init__(self, hello: Hello, receiver: ProgressiveReceiver,
@@ -103,7 +147,8 @@ class Playback:
                  locked_stages: dict[int, int] | None = None,
                  max_useful_stage: int | None = None,
                  overlap_pre_decode: bool = False,
-                 adaptive_suffix: bool = False):
+                 adaptive_suffix: bool = False,
+                 opportunistic_suffix: bool = False):
         self.hello = hello
         self.receiver = receiver
         self.sink = sink
@@ -114,9 +159,13 @@ class Playback:
         self.max_useful_stage = max_useful_stage
         self.overlap_pre_decode = overlap_pre_decode
         self.adaptive_suffix = adaptive_suffix
+        self.opportunistic_suffix = opportunistic_suffix
         self.decode_finish: dict[int, float] = {}
         self._overlap_pass1_finish: dict[int, float] = {}
         self._ref_ready_at: dict[int, float] = {}
+        self._last_suffix_recv_at: float | None = None
+        self._suffix_gap_by_unit: dict[int, float] = {}
+        self._suffix_gaps_s: deque[float] = deque(maxlen=16)
         self._effective_render_ms: deque[float] = deque(maxlen=32)
         self.next_frame = 0
         self.stall: float | None = None
@@ -154,9 +203,38 @@ class Playback:
             and self.receiver.capabilities.incremental_entropy_decode
             and self.atomic_policy not in ("qp_only", "full_only", "atomic_stage")
             and not d.is_intra
-            and d.reference_stage > 1
+            and d.reference_stage >= 2
             and state.decoded_stage == 0
         )
+
+    def _suffix_coalesce_active(self, state: UnitState, now: float | None) -> bool:
+        d = state.descriptor
+        if d.reference_stage <= 0 or state.received_offset > d.end_offset(d.reference_stage):
+            return True
+        if self._last_suffix_recv_at is None:
+            return False
+        if now is None:
+            return True
+        return (now - self._last_suffix_recv_at) <= 0.20
+
+    def _measured_suffix_gap_s(self) -> float:
+        frame_period_s = 1.0 / max(1.0, float(self.hello.fps))
+        cap = 0.5 * frame_period_s
+        samples = list(self._suffix_gaps_s) + list(self._suffix_gap_by_unit.values())
+        if not samples:
+            return 0.0
+        ordered = sorted(samples)
+        idx = min(len(ordered) - 1, max(0, round(0.95 * (len(ordered) - 1))))
+        return min(cap, max(0.0, ordered[idx]))
+
+    def _suffix_hold_until(self, state: UnitState, due: float, eff_lead: float) -> float:
+        frame_period_s = 1.0 / max(1.0, float(self.hello.fps))
+        gap_s = self._measured_suffix_gap_s()
+        if gap_s <= 0.0:
+            return 0.0
+        ref_ready = self._ref_ready_at.get(state.descriptor.unit_id, state.prefix_ready_at)
+        dec_guard = max(eff_lead, self._est_render_s(state, p95=True) + frame_period_s)
+        return min(due - dec_guard, ref_ready + gap_s)
 
     def _is_multi_session_progressive(self) -> bool:
         caps = self.receiver.capabilities
@@ -227,7 +305,7 @@ class Playback:
                 and self.hello.mode == "live"
                 and self.receiver.capabilities.incremental_entropy_decode
                 and not state.descriptor.is_intra
-                and state.descriptor.reference_stage > 1
+                and state.descriptor.reference_stage >= 2
                 and target < state.descriptor.reference_stage
             ):
                 continue
@@ -255,7 +333,17 @@ class Playback:
                         else lead
                     )
                 )
-                cand = due - eff_lead
+                if (
+                    self.opportunistic_suffix
+                    and self.hello.mode == "live"
+                    and state.frames is None
+                    and state.descriptor.reference_stage > 0
+                    and state.descriptor.reference_stage <= target < self._effective_full_stage(state.descriptor)
+                    and self._suffix_coalesce_active(state, now)
+                ):
+                    cand = self._suffix_hold_until(state, due, eff_lead)
+                else:
+                    cand = due - eff_lead
                 if now is not None and cand <= now:
                     continue
                 wakeup = min(wakeup, cand)
@@ -297,11 +385,22 @@ class Playback:
         self.duplicate_bytes += arrived.duplicate_bytes
         if unit is not None:
             before = unit.descriptor.stage_for_bytes(previous)
+            ref_s = unit.descriptor.reference_stage
+            if (
+                not unit.descriptor.is_intra
+                and ref_s > 0
+                and packet.byte_offset + len(packet.payload) > unit.descriptor.end_offset(ref_s)
+            ):
+                self._last_suffix_recv_at = now
+                ref_at = self._ref_ready_at.get(packet.unit_id)
+                if ref_at is not None:
+                    self._suffix_gap_by_unit[packet.unit_id] = max(0.0, now - ref_at)
             if arrived.received_stage > before:
                 unit.prefix_ready_at = now
-                ref_s = unit.descriptor.reference_stage
                 if ref_s > 0 and before < ref_s <= arrived.received_stage:
                     self._ref_ready_at[packet.unit_id] = now
+                    if arrived.received_offset > unit.descriptor.end_offset(ref_s):
+                        self._suffix_gap_by_unit[packet.unit_id] = 0.0
             self.container_bytes += (
                 unit.descriptor.container_bytes(arrived.received_stage)
                 - unit.descriptor.container_bytes(before)
@@ -335,6 +434,14 @@ class Playback:
             return self.locked_stages.get(state.descriptor.unit_id, state.descriptor.full_stage)
         return 1
 
+    def _est_render_s(self, state: UnitState, *, p95: bool = False) -> float:
+        ms = (
+            self.service_tracker.single_pass_render_ms(p95=p95)
+            if state.decoded_stage == 0
+            else self.service_tracker.pass2_render_ms(p95=p95)
+        )
+        return ms / 1000.0
+
     def decode_ready(self, now: float) -> DecodeJob | None:
         rx = self.receiver
         if rx.in_flight is not None:
@@ -345,12 +452,42 @@ class Playback:
             else rx.states.items()
         )
         for unit, state in items:
-            target = min(state.received_stage, state.descriptor.reference_stage) if state.display_frozen else state.received_stage
+            d = state.descriptor
+            target = min(state.received_stage, d.reference_stage) if state.display_frozen else state.received_stage
             if target < self._min_decodable_stage(state) or not rx.reference_ready(state):
                 continue
             render = self._should_render(state, target, now)
             if render is None:
                 continue
+            if self.hello.mode == "live" and not d.is_intra and d.reference_stage > 0:
+                last_due = self.nominal(d.frame_ids[-1]) + self.stall_seconds
+                est_p50_s = self._est_render_s(state, p95=False)
+                est_p95_s = self._est_render_s(state, p95=True)
+                # Symmetric live dead-frame guard: if expected render completion exceeds the
+                # display deadline, downgrade to commit_only so the reference chain catches up.
+                if (
+                    render
+                    and state.frames is None
+                    and not state.reference_committed
+                    and target >= d.reference_stage
+                    and est_p50_s > 0.005
+                    and now + est_p50_s > last_due
+                ):
+                    render = False
+                # Clamp to k_ref for commit-only decodes or progressive decode-time catch-up
+                # whenever remaining slack is below max(measured p95 decode, 1 frame period).
+                frame_period_s = 1.0 / max(1.0, float(self.hello.fps))
+                if target > d.reference_stage and (
+                    (not render and not state.reference_committed)
+                    or (
+                        render
+                        and rx.capabilities.incremental_entropy_decode
+                        and state.frames is None
+                        and est_p95_s > 0.005
+                        and now + max(est_p95_s, frame_period_s) > last_due
+                    )
+                ):
+                    target = d.reference_stage
             if target > state.decoded_stage or (render and state.frames is None):
                 job = rx.prepare_decode(unit, target, render=render)
                 eligible_at = self._decode_eligible_at(state, target, job.render, now)
@@ -424,6 +561,20 @@ class Playback:
                 min_rerender_slack = (1.35 * c_p95_s + 0.04) if self.hello.mode == "live" else (c_p95_s + 0.05)
                 if other_pending or (c_p95_s > 0.005 and (due - now) <= min_rerender_slack):
                     return None
+        if (
+            self.opportunistic_suffix
+            and self.hello.mode == "live"
+            and needs_ref
+            and state.frames is None
+            and d.reference_stage <= target < effective_full
+            and not next_unit_started
+            and self._suffix_coalesce_active(state, now)
+        ):
+            # Self-tuning causal suffix coalescing: hold at most the observed p95 TIER_OPT
+            # inter-arrival gap (0 ms when TIER_OPT is idle), bounded by measured p95 decode slack.
+            hold_until = self._suffix_hold_until(state, due, eff_lead)
+            if now + 1e-9 < hold_until:
+                return None
         fuse_commit_render = (
             self.hello.mode == "live"
             and needs_ref
@@ -454,12 +605,11 @@ class Playback:
             and self.hello.mode == "live"
             and self.receiver.capabilities.incremental_entropy_decode
             and not d.is_intra
-            and d.reference_stage > 1
+            and d.reference_stage >= 2
             and 0 < target < d.reference_stage
         ):
             # Single-shot overlapped pre-decode: run hyper + context + S1..target once with
-            # render=False while remaining mandatory stages are still on the wire, then wait
-            # cleanly for reference_stage with zero intermediate micro-pass churning.
+            # render=False (zero-sync async GPU) while remaining stages are still on the wire.
             return False if state.decoded_stage == 0 else None
         if self.adaptive_suffix and state.frames is not None:
             return None
@@ -487,10 +637,16 @@ class Playback:
         unit = self.receiver.states[result.unit_id]
         before = unit.reference_committed
         self.receiver.finish_decode(job, result)
-        self.service_tracker.record(result.stage, render=job.render, elapsed_ms=result.cost.elapsed_ms)
+        # Never pollute P-frame decode service estimates with 75-85 ms I-frame decodes.
+        if not job.descriptor.is_intra:
+            self.service_tracker.record(
+                result.stage, render=job.render, elapsed_ms=result.cost.elapsed_ms,
+                single_pass=(job.offset == 0),
+                predecode_only=(not job.render and not result.reference_committed),
+            )
         self.decode_finish[result.unit_id] = now
         if not job.descriptor.is_intra:
-            if not job.render and not result.reference_committed and job.descriptor.reference_stage > 1:
+            if not job.render and not result.reference_committed and job.descriptor.reference_stage >= 2:
                 self._overlap_pass1_finish[result.unit_id] = now
             elif job.render:
                 pass1_done = self._overlap_pass1_finish.pop(result.unit_id, None)
@@ -619,6 +775,9 @@ class Playback:
             self._ack(state)
             self._overlap_pass1_finish.pop(unit_id, None)
             self._ref_ready_at.pop(unit_id, None)
+            gap = self._suffix_gap_by_unit.pop(unit_id, None)
+            if gap is not None:
+                self._suffix_gaps_s.append(gap)
             rx.retire(unit_id)
 
     def _releasable(self, state: UnitState, now: float) -> bool:

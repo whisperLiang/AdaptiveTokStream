@@ -1,9 +1,11 @@
 # Sumi primary live configuration: Band-Interleaved L8 PHT-LD weights
 # (causal Band-0 spatial prior + FP16 TensorCore display suffix) over real Linux
-# kernel non-HOL-blocking UDP with leaky-bucket phase-aware rate control, unified
-# joint (QP, k_ref in {1, 2, 4, 8}) RD planning with jitter-adjusted enhancement
-# capacity, Pass-1 overlapped pre-decode, cancelable Suffix-as-a-Probe, compact
-# LD wire framing, and conditional XOR-FEC/UEP.
+# kernel non-HOL-blocking UDP (selective NACK/PTO, no XOR-FEC) with leaky-bucket
+# phase-aware rate control, parameter-free Cantelli + stateful P-frame chain
+# geometric-NACK (K_chain = 1 + RTT/tau) joint (QP, k_ref) planning, Little's-Law
+# zero-queue unreliable TIER_OPT scavenger with mandatory-first cancellation,
+# zero-sync Pass-1 overlap, self-tuning causal suffix coalescing, online
+# deadline-inequality progressive catch-up, and compact LD framing.
 codec:
   backend: pht_ld
   checkpoint: ../artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1
@@ -14,7 +16,6 @@ codec:
 network:
   pacing: kernel
   transport: udp
-  udp_fec: true
   initial_estimate_mbps: 3.0
   rtt_ms: 35.0
   jitter_ms: 5.0
@@ -37,4 +38,7 @@ streaming:
   leaky_bucket_budget: true
   unified_rd_planner: true
   suffix_probe: true
+  opportunistic_suffix: true
+  max_reference_stage: null
+  ref_budget_share: null
 seed: 272026

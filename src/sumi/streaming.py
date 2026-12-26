@@ -187,13 +187,28 @@ class StreamSender:
             if state.harmonic_goodput > 0 else state.goodput
         )
         size = float(prior["wire_bytes_per_frame"]) * self.hello.capabilities.intra_frames_per_unit
-        decode_s = max(float(prior["decode_ms"]), state.observed_decode_ms) / 1000.0
+        # Offline isolated intra decode_ms underestimates live concurrent encode+decode GPU
+        # contention (~75-85 ms live vs ~47-52 ms isolated); scale symmetrically when live intra
+        # encode latency is observed so neither codec fires guaranteed-late periodic I-frames.
+        prior_dec_ms = float(prior["decode_ms"]) * (1.35 if self._intra_encode_s > 0.03 else 1.0)
+        decode_s = max(prior_dec_ms, state.observed_decode_ms) / 1000.0
         wire_wait = max(0.0, available - (now + self._intra_encode_s)) + size / max(1.0, rate)
-        finish = max(available, now + self._intra_encode_s) + size / max(1.0, rate) + state.one_way + decode_s
+        p_loss = min(0.5, max(0.0, state.loss_ewma))
+        n_pkts = max(1, math.ceil(size / max(1.0, float(self.kernel_snd_mss))))
+        q1 = 1.0 - ((1.0 - p_loss) ** n_pkts)
+        expected_rtx_s = q1 / max(0.5, 1.0 - p_loss) * (2.0 * state.one_way)
+        finish = (
+            max(available, now + self._intra_encode_s)
+            + size / max(1.0, rate)
+            + expected_rtx_s
+            + state.one_way
+            + decode_s
+        )
         due = self.deadline(first)
+        frame_period_s = 1.0 / max(1.0, float(self.hello.fps))
         network_stressed = (
             self.kernel_congestion_alpha >= 0.5
-            or wire_wait > 0.5 * max(0.0, due - now)
+            or (wire_wait + expected_rtx_s) > frame_period_s
         )
         return (network_stressed and finish > due), finish
 
@@ -350,7 +365,8 @@ class StreamSender:
                     continue
             self.offer(self._pending_vod_units.popleft())
 
-    def offer(self, unit: EncodedUnit, *, now: float | None = None) -> None:
+    def observe_encoded(self, unit: EncodedUnit, *, now: float | None = None) -> EncodedUnit:
+        """Record encode timing and online complexity/suffix statistics at encode completion."""
         d = unit.descriptor
         if d.is_intra and now is not None:
             self._intra_encode_s = max(0.0, now - self._intra_start)
@@ -360,26 +376,20 @@ class StreamSender:
         self.hello.check_unit(d)
         # Keep the complexity estimate in the native calibration domain.
         # All offsets, acknowledgements and capacity checks use transmitted bytes.
-        if self.config.streaming.compact_ld and not d.is_intra:
-            unit = compact_unit(unit)
-        if unit.descriptor.full_size > self.config.streaming.max_bytes:
+        compacted = compact_unit(unit) if (self.config.streaming.compact_ld and not d.is_intra) else unit
+        if compacted.descriptor.full_size > self.config.streaming.max_bytes:
             raise ValueError("one coding unit exceeds the configured receive byte capacity")
-        if self.suspended_until_intra:
-            if not d.is_intra:
-                return
-            self.suspended_until_intra = False
-        self.pending[d.unit_id] = Pending(unit)
         if d.qp is not None:
             self._last_encoded_qp = int(d.qp)
         if not d.is_intra and d.reference_stage > 0:
             self._last_encoded_ref_stage = int(d.reference_stage)
         if not d.is_intra:
             cap_s = (
-                max(d.reference_stage, min(unit.descriptor.full_stage, self.config.streaming.max_useful_stage))
+                max(d.reference_stage, min(compacted.descriptor.full_stage, self.config.streaming.max_useful_stage))
                 if self.config.streaming.max_useful_stage is not None
-                else unit.descriptor.full_stage
+                else compacted.descriptor.full_stage
             )
-            self._last_inter_bytes = float(unit.descriptor.end_offset(cap_s))
+            self._last_inter_bytes = float(compacted.descriptor.end_offset(cap_s))
         if self.config.streaming.content_scaling and d.qp is not None:
             if d.is_intra:
                 if d.unit_id > 0:
@@ -426,6 +436,16 @@ class StreamSender:
                         obs_ratio = (o8 - o2) / float(o2)
                         raw_gamma = min(2.0, max(0.25, obs_ratio / cal_ratio))
                         self.suffix_scale = 0.75 * self.suffix_scale + 0.25 * raw_gamma
+        return compacted
+
+    def offer(self, unit: EncodedUnit, *, now: float | None = None) -> None:
+        unit = self.observe_encoded(unit, now=now)
+        d = unit.descriptor
+        if self.suspended_until_intra:
+            if not d.is_intra:
+                return
+            self.suspended_until_intra = False
+        self.pending[d.unit_id] = Pending(unit)
 
     def observe_kernel_telemetry(self, ti: dict[str, int | float], now: float) -> None:
         self.last_tcp = ti
@@ -488,7 +508,10 @@ class StreamSender:
         if w_q >= 1.0 and self.goodput.recent:
             est_rate = min(est_rate, float(self.goodput.estimate))
         bdp_bytes = max(4.0 * self.kernel_snd_mss, est_rate * max(ref_min, 10.0) / 1000.0)
-        w_b = min(1.0, max(0.0, self.kernel_notsent_bytes / (0.5 * bdp_bytes)))
+        # Never hallucinate queue congestion from a single normal frame smoothly pacing over one
+        # frame interval on low-RTT wired links (where 0.5*BDP < 1 frame).
+        backlog_scale = max(0.5 * bdp_bytes, est_rate / max(1.0, float(self.hello.fps)))
+        w_b = min(1.0, max(0.0, self.kernel_notsent_bytes / backlog_scale))
         w_rtx = math.exp(-max(0.0, now - self._kernel_last_retrans_at) / 0.5) if self._kernel_last_retrans > 0 else 0.0
         self._kernel_wq_wb = max(w_q, w_b)
         if self._kernel_wq_wb >= 1.0:
@@ -553,11 +576,19 @@ class StreamSender:
             c_tcp = self.kernel_delivery_bps
             app_limited = bool(self.last_tcp.get("delivery_rate_app_limited", False))
             if has_live_inf:
-                # Live UDP transport already reports an unbiased, congestion- and loss/FEC-adjusted
-                # capacity rate in c_tcp; never blend it down to wall-clock app bitrate FeedbackState.goodput
-                # when a single frame briefly lifts net_inf above BDP on an uncongested link.
-                raw_est = 0.85 * c_tcp
-                raw_harm = 0.85 * c_tcp
+                if self.config.streaming.mae_rate_control and "mae_target_bytes_s" in self.last_tcp:
+                    # Official MAE-NSDI-26: AimdRateControl target divided by wire/loss overhead drives
+                    # encoder bitrate directly (no risk-aware Cantelli planner).
+                    mae_bps = max(1e3, float(self.last_tcp["mae_target_bytes_s"]))
+                    raw_est = mae_bps
+                    raw_harm = mae_bps
+                    bias = 1.0
+                else:
+                    # Live UDP transport already reports an unbiased, congestion- and loss-adjusted
+                    # capacity rate in c_tcp; never blend it down to wall-clock app bitrate FeedbackState.goodput
+                    # when a single frame briefly lifts net_inf above BDP on an uncongested link.
+                    raw_est = 0.85 * c_tcp
+                    raw_harm = 0.85 * c_tcp
             elif app_limited and alpha_cong < 0.25:
                 # Idle wall-clock FeedbackState.goodput reflects application send rate, not link capacity;
                 # non-congestive wireless retransmissions are already discounted inside transport c_tcp.
@@ -598,6 +629,9 @@ class StreamSender:
         q_ms = max(0.0, rtt_val - (min_rtt_val + 1.8 * j_guard)) if (rtt_val > 0 and min_rtt_val > 0) else 0.0
         recent_rtx = self._kernel_last_retrans > 0 and (now - self._kernel_last_retrans_at) < 1.5
         probe_credit = int(self.last_tcp.get("probe_credit_bytes", 0)) if self.config.streaming.suffix_probe else 0
+        total_queued = int(self.last_tcp.get("total_queued_bytes", self.kernel_notsent_bytes))
+        measured_deliv = float(self.last_tcp.get("measured_delivery_bps", 0.0))
+        mae_agg = float(self.last_tcp.get("mae_aggressive_state", 1.0))
         return SendState(now, available, decoder_available, est_gp, one_way,
                          unconfirmed, self.config.streaming.max_bytes, self.decoder_ms,
                          harmonic_goodput=harmonic, complexity_scale=c_scale,
@@ -605,9 +639,12 @@ class StreamSender:
                          queue_ms=q_ms, rttvar_ms=rttvar_val, recent_rtx=recent_rtx,
                          frame_period_s=1.0 / max(1.0, float(self.hello.fps)),
                          notsent_bytes=self.kernel_notsent_bytes,
+                         total_queued_bytes=total_queued,
+                         measured_delivery_bps=measured_deliv,
                          suffix_scale=self.suffix_scale,
                          prev_ref_stage=self._last_encoded_ref_stage,
-                         probe_credit_bytes=probe_credit)
+                         probe_credit_bytes=probe_credit,
+                         mae_aggressive_state=mae_agg)
 
     def deadline(self, frame: int) -> float:
         return (self.hello.pts_us[frame] - self.hello.pts_us[0]) / 1e6 + (
@@ -636,21 +673,28 @@ class StreamSender:
                     congestion_alpha=state.congestion_alpha, loss_ewma=state.loss_ewma,
                     queue_ms=state.queue_ms, rttvar_ms=state.rttvar_ms, recent_rtx=state.recent_rtx,
                     frame_period_s=state.frame_period_s, notsent_bytes=state.notsent_bytes,
+                    total_queued_bytes=state.total_queued_bytes,
+                    measured_delivery_bps=state.measured_delivery_bps,
                     suffix_scale=state.suffix_scale, prev_ref_stage=state.prev_ref_stage,
                     probe_credit_bytes=state.probe_credit_bytes,
+                    mae_aggressive_state=state.mae_aggressive_state,
                 )
         deadline, duration = self.deadline(first), count / float(self.hello.fps)
+        mae_tight_vbv = bool(
+            self.config.streaming.mae_rate_control
+            and float(self.last_tcp.get("mae_aggressive_state", 1.0)) > 2.0
+        )
         allocation = self.scheduler.encoding_budget(
             state, deadline, duration,
             intra_boost=intra and self.hello.capabilities.stateful_reference,
-            leaky_bucket=self.config.streaming.leaky_bucket_budget,
+            leaky_bucket=self.config.streaming.leaky_bucket_budget and not mae_tight_vbv,
         )
         prediction = None
         full_ref = self.hello.capabilities.reference_stage
         max_qp_slew = (
             self._last_encoded_qp + 6
             if (
-                self.config.streaming.unified_rd_planner
+                (self.config.streaming.unified_rd_planner or self.config.streaming.risk_aware_qp)
                 and not intra
                 and self.config.streaming.qp is None
                 and self._last_encoded_qp is not None
@@ -757,11 +801,16 @@ class StreamSender:
         views = self._views()
         decision = self.scheduler.choose(views, state)
         if self.config.streaming.adaptive_suffix:
+            opportunistic = self.config.streaming.opportunistic_suffix
             for v in views:
                 d = v.descriptor
                 if not d.is_intra and d.reference_stage > 0 and d.stage_for_bytes(v.queued_offset) >= d.reference_stage:
                     p = self.pending.get(d.unit_id)
-                    if p is not None:
+                    if p is not None and (
+                        not opportunistic
+                        or (decision is not None and decision.unit_id == d.unit_id and decision.stage > d.reference_stage)
+                        or p.decoded_stage >= d.reference_stage
+                    ):
                         p.suffix_evaluated = True
         self.prefix_calls += 1
         self.prefix_ns += perf_counter_ns() - began

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict
 from pathlib import Path
 from typing import Protocol
@@ -113,6 +114,74 @@ class StagePriorEstimator:
                 (p["vmaf"] / 2.5) if "vmaf" in p else p["quality"], -p["wire_bytes_per_frame"]
             ))["qp"])
         return int(min(points.values(), key=lambda p: p["wire_bytes_per_frame"])["qp"])
+
+    def choose_risk_aware_qp(
+        self,
+        *,
+        count: int,
+        budget_bytes: float,
+        sustained_budget_bytes: float,
+        candidates: tuple[int, ...],
+        reference_stage: int,
+        full: bool,
+        complexity_scale: float = 1.0,
+        compact_ld: bool = False,
+        rttvar_ms: float = 2.0,
+        queue_ms: float = 0.0,
+        loss_ewma: float = 0.0,
+        one_way_s: float = 0.018,
+        slack_s: float = 0.080,
+        frame_period_s: float = 1.0 / 30.0,
+        effective_bytes_s: float = 0.0,
+        mss_bytes: int = 1140,
+    ) -> int:
+        """Select monolithic QP using the exact Cantelli + geometric-NACK utility objective.
+
+        Specializes ``choose_unified_bi_plan(..., opportunistic_suffix=True)`` to a single-tier
+        monolithic frame (no optional enhancement suffix):
+            E[U(q)] = P_dl(c(q)) * P_q(c(q)) * V(q)
+        subject to ``c(q) <= budget_bytes`` and ``c(q) <= sustained_budget_bytes``.
+        """
+        points = self._rate_points(False, candidates, reference_stage, full)
+        if points.keys() != set(candidates):
+            raise ValueError("dynamic QP requires a complete measured Calibration rate model")
+        scale = max(0.12, float(complexity_scale))
+        tau_s = max(1e-3, float(frame_period_s))
+        rv_s = max(1e-4, float(rttvar_ms) / 1000.0)
+        dq_s = max(0.0, float(queue_ms) / 1000.0)
+        p_loss = min(0.5, max(0.0, float(loss_ewma)))
+        rtt_s = max(0.002, 2.0 * float(one_way_s))
+        rate_bps = max(
+            1.0,
+            float(effective_bytes_s) if effective_bytes_s > 0.0 else sustained_budget_bytes / tau_s,
+        )
+        mss = max(1.0, float(mss_bytes))
+
+        all_costs: dict[int, float] = {}
+        feasible: list[tuple[int, float, float]] = []  # (qp, util, cost)
+        for qp in candidates:
+            row = points[qp]
+            ck = _row_cost(row, count, scale, compact_ld=compact_ld)
+            all_costs[int(qp)] = ck
+            if ck > budget_bytes or ck > sustained_budget_bytes:
+                continue
+            p_dl, p_q = _cantelli_nack_survival(
+                ck,
+                slack_s=slack_s,
+                rate_bps=rate_bps,
+                tau_s=tau_s,
+                rv_s=rv_s,
+                dq_s=dq_s,
+                p_loss=p_loss,
+                rtt_s=rtt_s,
+                mss_bytes=mss,
+            )
+            util = p_dl * p_q * _row_vmaf(row)
+            feasible.append((int(qp), util, ck))
+        if not feasible:
+            return min(all_costs, key=lambda q: all_costs[q])
+        best = max(feasible, key=lambda item: (item[1], -item[2]))
+        return best[0]
 
     def choose_progressive_qp(
         self,
@@ -300,13 +369,26 @@ class StagePriorEstimator:
         clean_for_enh: bool = True,
         allow_ref_up: bool = True,
         compact_ld: bool = False,
+        max_ref_stage: int = 8,
+        ref_budget_share: float = 1.0,
+        opportunistic_suffix: bool = False,
+        rttvar_ms: float = 2.0,
+        queue_ms: float = 0.0,
+        loss_ewma: float = 0.0,
+        one_way_s: float = 0.018,
+        slack_s: float = 0.080,
+        frame_period_s: float = 1.0 / 30.0,
+        effective_bytes_s: float = 0.0,
+        mss_bytes: int = 1140,
     ) -> tuple[int, int]:
-        """Unified joint (QP, k_ref in {1,2,4,8}) RD optimizer with online suffix energy scaling.
+        """Unified joint (QP, k_ref in {1,2,4,8}) RD optimizer.
 
-        Eliminates hardcoded QP==63 gates and ad-hoc utilization ratios by evaluating all
-        feasible (qp, k_ref) pairs under one rate-distortion + smoothness-hysteresis objective:
-            cost(q, k) = scale_phase * (R2(q) + gamma * max(0, Rk(q) - R2(q)))
-            util(q, k) = V2(q) + min(1.0, gamma) * max(0, Vk(q) - V2(q)) - beta_sw * I[k != k_prev]
+        When ``opportunistic_suffix=True``, eliminates all hand-tuned regime gates and piecewise
+        budget shares by maximizing distribution-free Cantelli expected displayed quality:
+            E[U(q, r)] = P_dl(q, r) * P_q(q, r) * (V_ref(q, r) + P_opt * (V_disp(q, r, s*) - V_ref))
+        where P_dl models deadline survival under RTT jitter + geometric NACK retransmission
+        variance, P_q models single-frame queue-stability survival, and P_opt models unreliable
+        scavenger suffix survival.
         """
         scale = max(0.12, float(complexity_scale))
         gamma = min(2.0, max(0.25, float(suffix_scale)))
@@ -333,23 +415,51 @@ class StagePriorEstimator:
         )
         allow_min_r1 = (min_r2_cost is None) or (sustained_budget_bytes < min_r2_cost)
         prev_kr = prev_ref_stage if prev_ref_stage in (2, 4, 8) else 2
+        if prev_kr > max_ref_stage:
+            prev_kr = min(max_ref_stage, 2)
         switch_hysteresis_vmaf = 0.25
+        ref_cap_bytes = (
+            budget_bytes
+            if ref_budget_share >= 1.0
+            else min(
+                budget_bytes,
+                max(
+                    min_r2_cost or 0.0,
+                    float(ref_budget_share) * min(budget_bytes, sustained_budget_bytes),
+                ),
+            )
+        )
+        tau_s = max(1e-3, float(frame_period_s))
+        rv_s = max(1e-4, float(rttvar_ms) / 1000.0)
+        dq_s = max(0.0, float(queue_ms) / 1000.0)
+        p_loss = min(0.5, max(0.0, float(loss_ewma)))
+        rtt_s = max(0.002, 2.0 * float(one_way_s))
+        rate_bps = max(
+            1.0,
+            float(effective_bytes_s) if effective_bytes_s > 0.0 else sustained_budget_bytes / tau_s,
+        )
+        mss = max(1.0, float(mss_bytes))
+        b_tot_opt = min(budget_bytes, sustained_budget_bytes * (1.0 - p_loss))
 
         all_costs: dict[tuple[int, int], float] = {}
         feasible: list[tuple[int, int, float, float]] = []  # (qp, kr, util, cost)
         for qp in candidates:
-            row2 = grouped.get((qp, 2), {}).get(2)
+            stages_r2 = grouped.get((qp, 2), {})
+            row2 = stages_r2.get(2)
             c2 = _row_cost(row2, count, scale, compact_ld=compact_ld) if row2 is not None else None
             v2 = _row_vmaf(row2) if row2 is not None else None
 
             for kr in (1, 2, 4, 8):
+                if kr > max_ref_stage:
+                    continue
                 if kr == 1 and (qp > min_qp or not allow_min_r1):
                     continue
-                if kr > 2 and not clean_for_enh:
+                if not opportunistic_suffix and kr > 2 and not clean_for_enh:
                     continue
                 if kr > max(2, prev_kr) and not allow_ref_up:
                     continue
-                row_k = grouped.get((qp, kr), {}).get(kr)
+                stages_k = grouped.get((qp, kr), {})
+                row_k = stages_k.get(kr)
                 if row_k is None:
                     continue
                 raw_ck = _row_cost(row_k, count, scale, compact_ld=compact_ld)
@@ -358,14 +468,60 @@ class StagePriorEstimator:
                 else:
                     ck = raw_ck
                 all_costs[(qp, kr)] = ck
+                vk = _row_vmaf(row_k)
+
+                if opportunistic_suffix:
+                    if ck > budget_bytes or ck > sustained_budget_bytes:
+                        continue
+                    if ref_budget_share < 1.0 and kr >= 2 and ck > ref_cap_bytes:
+                        continue
+                    p_dl, p_q = _cantelli_nack_survival(
+                        ck,
+                        slack_s=slack_s,
+                        rate_bps=rate_bps,
+                        tau_s=tau_s,
+                        rv_s=rv_s,
+                        dq_s=dq_s,
+                        p_loss=p_loss,
+                        rtt_s=rtt_s,
+                        mss_bytes=mss,
+                    )
+                    v_disp = vk
+                    dn_opt = 0
+                    for stg, r_stg in stages_k.items():
+                        if stg <= kr:
+                            continue
+                        raw_cs = _row_cost(r_stg, count, scale, compact_ld=compact_ld)
+                        cs = (c2 + gamma * max(0.0, raw_cs - c2)) if c2 is not None else raw_cs
+                        if cs <= b_tot_opt:
+                            vs = _row_vmaf(r_stg)
+                            if vs > v_disp:
+                                v_disp = vs
+                                dn_opt = max(0, math.ceil((cs - ck) / mss))
+                    p_opt = ((1.0 - p_loss) ** dn_opt) * (tau_s / (tau_s + dq_s))
+                    vk_eff = (v2 + gain_gamma * max(0.0, vk - v2)) if (kr > 2 and v2 is not None) else vk
+                    v_disp_eff = (
+                        (v2 + gain_gamma * max(0.0, v_disp - v2))
+                        if (v2 is not None and v_disp > v2)
+                        else v_disp
+                    )
+                    v_eff = vk_eff + p_opt * max(0.0, v_disp_eff - vk_eff)
+                    if kr != prev_kr and kr >= 2:
+                        v_eff = max(0.0, v_eff - switch_hysteresis_vmaf)
+                    util = p_dl * p_q * v_eff
+                    feasible.append((qp, kr, util, ck))
+                    continue
+
                 enh_cap = sustained_budget_bytes if enh_budget_bytes is None else enh_budget_bytes
                 if kr > 2:
                     if ck > budget_bytes or ck > enh_cap:
                         continue
+                elif kr == 2:
+                    if ck > ref_cap_bytes:
+                        continue
                 else:
                     if ck > budget_bytes:
                         continue
-                vk = _row_vmaf(row_k)
                 if kr > 2 and v2 is not None:
                     util = v2 + gain_gamma * max(0.0, vk - v2)
                 else:
@@ -436,6 +592,41 @@ class OracleEstimator(OfflineRDEstimator):
 
     def estimate(self, unit: UnitDescriptor, stage: int, *, content: bool = False) -> QualityEstimate:
         return super().estimate(unit, stage, content=True)
+
+
+def _cantelli_nack_survival(
+    cost_bytes: float,
+    *,
+    slack_s: float,
+    rate_bps: float,
+    tau_s: float,
+    rv_s: float,
+    dq_s: float,
+    p_loss: float,
+    rtt_s: float,
+    mss_bytes: float = 1140.0,
+) -> tuple[float, float]:
+    """Return (P_dl, P_q) under Cantelli + stateful P-frame chain geometric-NACK variance.
+
+    In a sequential P-frame chain with frame interval ``tau_s``, a mandatory NACK stall on
+    any of the ``K_chain = 1 + rtt_s / tau_s`` in-flight dependent frames blocks downstream
+    reference decoding. By additivity of expectation and variance across the ``K_chain``
+    dependent frames (and identically zero when ``p_loss == 0``),
+        mu_rtx  = K_chain * q1 / (1 - p) * RTT
+        var_rtx = K_chain * q1 * (1 - q1 + p) / (1 - p)^2 * RTT^2
+    """
+    inv_1mp = 1.0 / max(0.5, 1.0 - p_loss)
+    n_ref = max(1, math.ceil(cost_bytes / max(1.0, mss_bytes)))
+    q1 = 1.0 - ((1.0 - p_loss) ** n_ref)
+    k_chain = 1.0 + rtt_s / max(1e-3, tau_s)
+    mu_rtx = k_chain * q1 * inv_1mp * rtt_s
+    var_rtx = k_chain * q1 * (1.0 - q1 + p_loss) * (inv_1mp * inv_1mp) * (rtt_s * rtt_s)
+    m_dl = max(0.0, float(slack_s) - cost_bytes / max(1.0, rate_bps) - mu_rtx)
+    var_dl = rv_s * rv_s + var_rtx
+    p_dl = (m_dl * m_dl) / (var_dl + m_dl * m_dl) if (var_dl + m_dl * m_dl) > 0.0 else 0.0
+    m_tau = max(0.0, tau_s - dq_s - cost_bytes / max(1.0, rate_bps * (1.0 - p_loss)))
+    p_q = (m_tau * m_tau) / (rv_s * rv_s + m_tau * m_tau)
+    return p_dl, p_q
 
 
 def _row_vmaf(row: dict) -> float:
