@@ -373,6 +373,7 @@ class StagePriorEstimator:
         ref_budget_share: float = 1.0,
         opportunistic_suffix: bool = False,
         opt_window_survival: bool = False,
+        mae_aggressive_state: float = 1.0,
         rttvar_ms: float = 2.0,
         queue_ms: float = 0.0,
         loss_ewma: float = 0.0,
@@ -442,23 +443,23 @@ class StagePriorEstimator:
         mss = max(1.0, float(mss_bytes))
         b_tot_opt = min(budget_bytes, sustained_budget_bytes * (1.0 - p_loss))
 
+        agg_norm = max(1.0, float(mae_aggressive_state))
         all_costs: dict[tuple[int, int], float] = {}
         feasible: list[tuple[int, int, float, float]] = []  # (qp, kr, util, cost)
-        feasible_clean_r4: list[tuple[int, int, float, float]] = []
         for qp in candidates:
             stages_r2 = grouped.get((qp, 2), {})
             row2 = stages_r2.get(2)
             c2 = _row_cost(row2, count, scale, compact_ld=compact_ld) if row2 is not None else None
             v2 = _row_vmaf(row2) if row2 is not None else None
-            row2_full = stages_r2.get(8)
-            row4_full = grouped.get((qp, 4), {}).get(8)
-            r4_closed_loop_wire_dom = bool(
-                opt_window_survival
-                and allow_ref_up
-                and row2_full is not None
-                and row4_full is not None
-                and float(row4_full["wire_bytes_per_frame"]) < 0.96 * float(row2_full["wire_bytes_per_frame"])
-            )
+            c_full_star: float | None = None
+            if opt_window_survival:
+                full_vals = [
+                    float(grouped[(qp, k)][8]["wire_bytes_per_frame"])
+                    for k in (2, 4)
+                    if k <= max_ref_stage and (qp, k) in grouped and 8 in grouped[(qp, k)]
+                ]
+                if full_vals:
+                    c_full_star = min(full_vals)
 
             for kr in (1, 2, 4, 8):
                 if kr > max_ref_stage:
@@ -520,19 +521,23 @@ class StagePriorEstimator:
                         else v_disp
                     )
                     v_eff = vk_eff + p_opt * max(0.0, v_disp_eff - vk_eff)
+                    e_cl = 1.0
                     if opt_window_survival:
-                        # Asymmetric hysteresis: zero inertia to drop mandatory risk (kr < prev_kr);
-                        # gentle inertia on clean links when upgrading to r=4.
-                        if kr > prev_kr and kr >= 2:
-                            hyst = 0.05 if (p_loss < 0.005 and dq_s < 0.002) else switch_hysteresis_vmaf
-                            v_eff = max(0.0, v_eff - hyst)
+                        # Parameter-free closed-loop steady-state rate efficiency E_cl(q, r):
+                        # penalizes weak-reference full-frame wire expansion C_full(q,r) / C_full*(q)
+                        # continuously by enhancement survival p_opt and trendline stability 1/max(1,agg).
+                        row_full = stages_k.get(8)
+                        if (
+                            c_full_star is not None
+                            and row_full is not None
+                            and float(row_full["wire_bytes_per_frame"]) > 0.0
+                        ):
+                            eta_ref = min(1.0, c_full_star / float(row_full["wire_bytes_per_frame"]))
+                            e_cl = 1.0 - (p_opt / agg_norm) * (1.0 - eta_ref)
                     elif kr != prev_kr and kr >= 2:
                         v_eff = max(0.0, v_eff - switch_hysteresis_vmaf)
-                    util = p_dl * p_q * v_eff
-                    item = (qp, kr, util, ck)
-                    feasible.append(item)
-                    if kr == 4 and r4_closed_loop_wire_dom and (clean_for_enh or p_dl >= 0.90):
-                        feasible_clean_r4.append(item)
+                    util = p_dl * p_q * e_cl * v_eff
+                    feasible.append((qp, kr, util, ck))
                     continue
 
                 enh_cap = sustained_budget_bytes if enh_budget_bytes is None else enh_budget_bytes
@@ -557,12 +562,6 @@ class StagePriorEstimator:
             if not all_costs:
                 return min_qp, 2
             return min(all_costs, key=lambda k: (all_costs[k], -k[1]))
-        if feasible_clean_r4:
-            # On clean, zero-loss, stable-trendline links where the codec's own closed-loop prior
-            # shows r=4 saves >=4% total S8 wire bytes over weak-reference r=2 (e.g. BI-Split-L8
-            # at QP>=28, never BI-v1 or low-QP crises), prefer the wire-optimal r=4 tier.
-            best = max(feasible_clean_r4, key=lambda item: (item[2], -item[3]))
-            return best[0], best[1]
         feas_ge2_qps = {q for (q, kr, _, _) in feasible if kr >= 2}
         feasible = [item for item in feasible if item[1] >= 2 or item[0] not in feas_ge2_qps]
         best = max(feasible, key=lambda item: (item[2], int(item[1] >= 2), -item[3]))

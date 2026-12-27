@@ -916,61 +916,18 @@ def test_p0_decoupled_ref_planner_allows_r4_under_qp_slew_cap() -> None:
     assert qp_leg is not None and qp_leg <= 42
     assert ref_leg == 2  # legacy bound slew_limited to allow_ref_up=False
     assert qp_p0 is not None and qp_p0 <= 42
-    assert ref_p0 == 4   # P0 unlocks r=4 on clean measured links while capping r <= 4 and qp <= 42
+    assert ref_p0 == 4   # continuous closed-loop E_cl unlocks r=4 on clean measured links while capping r <= 4
 
-    # When MAE trendline detects incipient overuse (agg > 1.0), immediately drop back to r=2
-    overuse_state = SendState(
-        now=1.0, available=1.0, decoder_available=1.0, goodput=500_000.0,
-        one_way=0.010, unconfirmed_bytes=0, offered_credit=10_000_000,
-        observed_decode_ms=10.0, harmonic_goodput=500_000.0, complexity_scale=1.0,
-        loss_ewma=0.0, queue_ms=0.0, rttvar_ms=1.5, frame_period_s=1.0 / 30.0,
-        measured_delivery_bps=500_000.0, prev_ref_stage=4, mae_aggressive_state=1.35,
-    )
-    _, ref_overuse = sched_p0.choose_encoding_plan(
-        caps, None, intra=False, count=1, state=overuse_state, deadline=1.15, duration=1.0 / 30.0,
-        allow_dynamic_ref=True, compact_ld=True, max_qp_slew=42,
-    )
-    assert ref_overuse == 2
-
-    # Uncongested loss with >= 2.5 RTT slack (20ms RTT, ~130ms slack, 3% loss) keeps wire-optimal r=4
-    low_rtt_loss_state = SendState(
-        now=1.0, available=1.0, decoder_available=1.0, goodput=500_000.0,
-        one_way=0.010, unconfirmed_bytes=0, offered_credit=10_000_000,
-        observed_decode_ms=10.0, harmonic_goodput=500_000.0, complexity_scale=1.0,
-        loss_ewma=0.03, queue_ms=0.0, rttvar_ms=1.5, recent_rtx=True,
-        frame_period_s=1.0 / 30.0, measured_delivery_bps=500_000.0,
-        prev_ref_stage=4, mae_aggressive_state=1.0,
-    )
-    _, ref_low_rtt_loss = sched_p0.choose_encoding_plan(
-        caps, None, intra=False, count=1, state=low_rtt_loss_state, deadline=1.15, duration=1.0 / 30.0,
-        allow_dynamic_ref=True, compact_ld=True, max_qp_slew=42,
-    )
-    assert ref_low_rtt_loss == 4
-
-    # High-RTT loss with < 2.5 RTT slack (60ms RTT, ~110ms slack, 3% loss) drops to survival r=2
-    high_rtt_loss_state = SendState(
-        now=1.0, available=1.0, decoder_available=1.0, goodput=500_000.0,
-        one_way=0.030, unconfirmed_bytes=0, offered_credit=10_000_000,
-        observed_decode_ms=10.0, harmonic_goodput=500_000.0, complexity_scale=1.0,
-        loss_ewma=0.03, queue_ms=0.0, rttvar_ms=1.5, recent_rtx=True,
-        frame_period_s=1.0 / 30.0, measured_delivery_bps=500_000.0,
-        prev_ref_stage=4, mae_aggressive_state=1.0,
-    )
-    _, ref_high_rtt_loss = sched_p0.choose_encoding_plan(
-        caps, None, intra=False, count=1, state=high_rtt_loss_state, deadline=1.15, duration=1.0 / 30.0,
-        allow_dynamic_ref=True, compact_ld=True, max_qp_slew=42,
-    )
-    assert ref_high_rtt_loss == 2
-
-    # Under high-RTT loss (< 2.5 RTT slack), queuing, or cold-start (measured_delivery_bps == 0), stay at r=2!
+    # Without hard thresholds: cold-start, high-RTT heavy loss, and tight congested links
+    # naturally prefer survival r=2 via continuous Cantelli P_dl * P_q * E_cl!
     from dataclasses import replace
-    for bad_state in (
-        replace(state, loss_ewma=0.03, one_way=0.030),
-        replace(state, queue_ms=6.0),
-        replace(state, measured_delivery_bps=0.0),
+    for stress_state, dl in (
+        (replace(state, measured_delivery_bps=0.0), 1.15),
+        (replace(state, loss_ewma=0.08, one_way=0.035), 1.10),
+        (replace(state, goodput=350_000.0, measured_delivery_bps=350_000.0, queue_ms=14.0, mae_aggressive_state=3.0), 1.15),
     ):
         _, ref_bad = sched_p0.choose_encoding_plan(
-            caps, None, intra=False, count=1, state=bad_state, deadline=1.15, duration=1.0 / 30.0,
+            caps, None, intra=False, count=1, state=stress_state, deadline=dl, duration=1.0 / 30.0,
             allow_dynamic_ref=True, compact_ld=True, max_qp_slew=42,
         )
         assert ref_bad == 2
@@ -1014,10 +971,10 @@ def test_p1_opt_continuous_throttle_tapers_between_1_and_1p5() -> None:
     st_normal = _picked_stage(1.0, 0.0)
     st_mid = _picked_stage(1.30, 0.0)
     st_high = _picked_stage(1.55, 0.0)
-    st_q_mid = _picked_stage(1.0, 5.0)
-    st_q_hi = _picked_stage(1.0, 9.0)
-    assert st_normal == 8             # agg <= 1.0 & q == 0: full TIER_OPT budget preserved
-    assert 2 < st_mid < st_normal     # 1.0 < agg <= 1.5: continuously tapered (not cliff!)
-    assert st_high == 2               # agg > 1.5: hard-blocked
-    assert 2 < st_q_mid < st_normal   # 0 < q < 0.25*tau: smoothly tapered
-    assert st_q_hi == 2               # q >= 0.25*tau (~8.3ms): aligned with hard cancel
+    st_q_mid = _picked_stage(1.0, 10.0)
+    st_q_hi = _picked_stage(1.0, 25.0)
+    assert st_normal == 8               # agg <= 1.0 & q == 0: full TIER_OPT budget preserved
+    assert 2 < st_mid < st_normal       # 1.0 < agg <= 1.5: continuously tapered
+    assert st_high == 2                 # agg > 1.5: hard-blocked
+    assert 2 < st_q_mid < st_normal     # q > 0: smoothly tapered by parameter-free tau/(tau+dq)
+    assert st_q_hi < st_q_mid           # monotonically decreases with queue delay

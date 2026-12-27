@@ -270,20 +270,9 @@ class AdaptiveScheduler:
                 else allocation.effective_bytes_s
             )
             eff_max_ref = min(default_ref, 4) if self.decoupled_ref_planner else default_ref
-            uncongested_ref_up = (
-                state.queue_ms < 4.0
-                and state.congestion_alpha < 0.15
-                and allocation.slack_s >= 0.055
-                and state.measured_delivery_bps > 0.0
-                and state.mae_aggressive_state <= 1.0
-            )
-            rtt_s = max(0.002, 2.0 * float(state.one_way))
-            # On uncongested links with >= 2.5 RTT deadline slack (enough for 2 NACK rounds),
-            # do not force r=2 solely due to recent_rtx or non-congestive loss; let Cantelli p_dl decide.
-            clean_ref_up = uncongested_ref_up and (
-                (state.loss_ewma < 0.01 and not state.recent_rtx)
-                or allocation.slack_s >= 2.5 * rtt_s
-            )
+            # Zero-threshold decoupled promotion: allow r <= 4 to compete in the continuous
+            # closed-loop Cantelli utility as soon as the first delivery measurement arrives.
+            measured_ref_up = state.measured_delivery_bps > 0.0
             return self.prior.choose_unified_bi_plan(
                 count=count,
                 budget_bytes=allocation.budget_bytes,
@@ -294,12 +283,13 @@ class AdaptiveScheduler:
                 suffix_scale=state.suffix_scale,
                 prev_ref_stage=state.prev_ref_stage,
                 clean_for_enh=clean_for_enh,
-                allow_ref_up=clean_ref_up if self.decoupled_ref_planner else (not slew_limited),
+                allow_ref_up=measured_ref_up if self.decoupled_ref_planner else (not slew_limited),
                 compact_ld=compact_ld,
                 max_ref_stage=eff_max_ref,
                 ref_budget_share=eff_share,
                 opportunistic_suffix=self.opportunistic_suffix,
                 opt_window_survival=self.decoupled_ref_planner,
+                mae_aggressive_state=state.mae_aggressive_state if self.mae_rate_control else 1.0,
                 rttvar_ms=state.rttvar_ms,
                 queue_ms=state.queue_ms,
                 loss_ewma=state.loss_ewma,
@@ -535,12 +525,11 @@ class AdaptiveScheduler:
             scavenger_rate * tau_s * (1.0 - loss) - in_net_queue_bytes - base_wire - other_backlog,
         )
         if self.opt_continuous_throttle:
-            # Continuous tapering aligned with udp_runtime's existing hard cancel thresholds:
-            # - mae_aggressive_state <= 1.0: full budget; (1.0, 1.5]: linear decay to 0.
-            # - queue_ms == 0: full budget; (0, 0.25 * frame_period]: linear decay to 0.
+            # Parameter-free continuous tapering aligned with MAE's normal baseline (1.0),
+            # udp_runtime's existing hard cancel boundary (1.5), and queue survival tau/(tau+dq).
             agg = float(state.mae_aggressive_state) if self.mae_rate_control else 1.0
             trend_scale = 1.0 if agg <= 1.0 else max(0.0, (1.5 - agg) / 0.5)
-            queue_scale = max(0.0, 1.0 - dq_s / max(1e-4, 0.25 * tau_s))
+            queue_scale = tau_s / (tau_s + dq_s)
             routine_enh *= trend_scale * queue_scale
         probe_enh = (
             float(state.probe_credit_bytes)
