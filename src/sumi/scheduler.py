@@ -270,10 +270,19 @@ class AdaptiveScheduler:
                 else allocation.effective_bytes_s
             )
             eff_max_ref = min(default_ref, 4) if self.decoupled_ref_planner else default_ref
-            clean_ref_up = (
-                clean_for_enh
+            uncongested_ref_up = (
+                state.queue_ms < 4.0
+                and state.congestion_alpha < 0.15
+                and allocation.slack_s >= 0.055
                 and state.measured_delivery_bps > 0.0
                 and state.mae_aggressive_state <= 1.0
+            )
+            rtt_s = max(0.002, 2.0 * float(state.one_way))
+            # On uncongested links with >= 2.5 RTT deadline slack (enough for 2 NACK rounds),
+            # do not force r=2 solely due to recent_rtx or non-congestive loss; let Cantelli p_dl decide.
+            clean_ref_up = uncongested_ref_up and (
+                (state.loss_ewma < 0.01 and not state.recent_rtx)
+                or allocation.slack_s >= 2.5 * rtt_s
             )
             return self.prior.choose_unified_bi_plan(
                 count=count,

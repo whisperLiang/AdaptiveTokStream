@@ -531,7 +531,7 @@ class StagePriorEstimator:
                     util = p_dl * p_q * v_eff
                     item = (qp, kr, util, ck)
                     feasible.append(item)
-                    if kr == 4 and r4_closed_loop_wire_dom:
+                    if kr == 4 and r4_closed_loop_wire_dom and (clean_for_enh or p_dl >= 0.90):
                         feasible_clean_r4.append(item)
                     continue
 

@@ -932,9 +932,43 @@ def test_p0_decoupled_ref_planner_allows_r4_under_qp_slew_cap() -> None:
     )
     assert ref_overuse == 2
 
-    # Under active loss (>= 1%) or cold-start (measured_delivery_bps == 0), P0 must stay at r=2!
+    # Uncongested loss with >= 2.5 RTT slack (20ms RTT, ~130ms slack, 3% loss) keeps wire-optimal r=4
+    low_rtt_loss_state = SendState(
+        now=1.0, available=1.0, decoder_available=1.0, goodput=500_000.0,
+        one_way=0.010, unconfirmed_bytes=0, offered_credit=10_000_000,
+        observed_decode_ms=10.0, harmonic_goodput=500_000.0, complexity_scale=1.0,
+        loss_ewma=0.03, queue_ms=0.0, rttvar_ms=1.5, recent_rtx=True,
+        frame_period_s=1.0 / 30.0, measured_delivery_bps=500_000.0,
+        prev_ref_stage=4, mae_aggressive_state=1.0,
+    )
+    _, ref_low_rtt_loss = sched_p0.choose_encoding_plan(
+        caps, None, intra=False, count=1, state=low_rtt_loss_state, deadline=1.15, duration=1.0 / 30.0,
+        allow_dynamic_ref=True, compact_ld=True, max_qp_slew=42,
+    )
+    assert ref_low_rtt_loss == 4
+
+    # High-RTT loss with < 2.5 RTT slack (60ms RTT, ~110ms slack, 3% loss) drops to survival r=2
+    high_rtt_loss_state = SendState(
+        now=1.0, available=1.0, decoder_available=1.0, goodput=500_000.0,
+        one_way=0.030, unconfirmed_bytes=0, offered_credit=10_000_000,
+        observed_decode_ms=10.0, harmonic_goodput=500_000.0, complexity_scale=1.0,
+        loss_ewma=0.03, queue_ms=0.0, rttvar_ms=1.5, recent_rtx=True,
+        frame_period_s=1.0 / 30.0, measured_delivery_bps=500_000.0,
+        prev_ref_stage=4, mae_aggressive_state=1.0,
+    )
+    _, ref_high_rtt_loss = sched_p0.choose_encoding_plan(
+        caps, None, intra=False, count=1, state=high_rtt_loss_state, deadline=1.15, duration=1.0 / 30.0,
+        allow_dynamic_ref=True, compact_ld=True, max_qp_slew=42,
+    )
+    assert ref_high_rtt_loss == 2
+
+    # Under high-RTT loss (< 2.5 RTT slack), queuing, or cold-start (measured_delivery_bps == 0), stay at r=2!
     from dataclasses import replace
-    for bad_state in (replace(state, loss_ewma=0.03), replace(state, measured_delivery_bps=0.0)):
+    for bad_state in (
+        replace(state, loss_ewma=0.03, one_way=0.030),
+        replace(state, queue_ms=6.0),
+        replace(state, measured_delivery_bps=0.0),
+    ):
         _, ref_bad = sched_p0.choose_encoding_plan(
             caps, None, intra=False, count=1, state=bad_state, deadline=1.15, duration=1.0 / 30.0,
             allow_dynamic_ref=True, compact_ld=True, max_qp_slew=42,
