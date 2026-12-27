@@ -44,6 +44,7 @@ class PHTTokBackend(PredictiveRuntime):
         self.skip = config.SKIP_THRESHOLD
         manifest_path = directory / "manifest.json"
         orig_load_manifest = None
+        local_manifest: dict[str, Any] | None = None
         if manifest_path.is_file():
             local_manifest = json.loads(manifest_path.read_bytes())
             if local_manifest.get("sealed") is False:
@@ -63,24 +64,34 @@ class PHTTokBackend(PredictiveRuntime):
         drec_spec_path = directory / "drec_spec_v1.json"
         drec_spec_mod = None
         orig_load_drec_spec = None
-        self.band_interleaved = False
+        self.band_interleaved: int = 0
         self.coarse_refine_kfine = -1
         if self.precision == "drec" and drec_spec_path.is_file():
             drec_spec_mod = upstream_import("pht_tok.drec.spec")
             orig_load_drec_spec = drec_spec_mod.load_drec_spec
             local_drec_spec = orig_load_drec_spec(drec_spec_path)
-            self.band_interleaved = (
-                self.mode_name == "ld"
-                and any(
-                    m.kind.endswith("ld") and int(m.activation_bits.get("band_interleaved", 0)) != 0
-                    for m in local_drec_spec.models.values()
-                )
-            )
             if self.mode_name == "ld":
-                for m in local_drec_spec.models.values():
-                    if m.kind.endswith("ld") and "coarse_refine_kfine" in m.activation_bits:
+                active_ld_sha = (
+                    local_manifest.get("files", {}).get("ld", {}).get("sha256")
+                    if isinstance(local_manifest, dict)
+                    else None
+                )
+                target_model = (
+                    local_drec_spec.models.get(active_ld_sha)
+                    if isinstance(active_ld_sha, str)
+                    else None
+                )
+                candidates = (
+                    [target_model]
+                    if target_model is not None
+                    else [m for m in local_drec_spec.models.values() if m.kind.endswith("ld")]
+                )
+                for m in candidates:
+                    bi_val = int(m.activation_bits.get("band_interleaved", 0))
+                    if bi_val != 0:
+                        self.band_interleaved = bi_val
+                    if "coarse_refine_kfine" in m.activation_bits:
                         self.coarse_refine_kfine = int(m.activation_bits["coarse_refine_kfine"])
-                        break
             drec_spec_mod.load_drec_spec = (
                 lambda path=None, _s=local_drec_spec, _orig=orig_load_drec_spec: _s if path is None else _orig(path)
             )
@@ -92,8 +103,9 @@ class PHTTokBackend(PredictiveRuntime):
 
                     def _pack_ld_with_bi(sd: Any, spec: Any, skip_th: float, dev: Any) -> Any:
                         tensors, ints = _orig_pack_ld(sd, spec, skip_th, dev)
-                        if int(spec.activation_bits.get("band_interleaved", 0)) != 0:
-                            ints["band_interleaved"] = 1
+                        bi_val = int(spec.activation_bits.get("band_interleaved", 0))
+                        if bi_val != 0:
+                            ints["band_interleaved"] = bi_val
                         if "coarse_refine_kfine" in spec.activation_bits:
                             k_fine = int(spec.activation_bits["coarse_refine_kfine"])
                             if k_fine >= 0:
@@ -149,7 +161,7 @@ def _attach_layout_cache(
     peer: Any,
     cache: dict[tuple[int, int], Any],
     *,
-    band_interleaved: bool = False,
+    band_interleaved: int = 0,
     coarse_refine_kfine: int = -1,
     is_encoder: bool = False,
     torch_mod: Any = None,
@@ -356,16 +368,35 @@ def _attach_layout_cache(
 
     def _patch_bi_layout(layout: Any) -> None:
         assert torch_mod is not None
+        bi_mode = int(band_interleaved)
 
         def _bi_layer_order(layers: int) -> tuple[Any, Any]:
             if layers != 8:
                 raise ValueError("band_interleaved layout requires layers=8")
-            key = ("bi", layers)
+            key = ("bi", bi_mode, layers)
             cached = layout._layer_orders.get(key)
             if cached is not None:
                 return cached
             order_np, bounds_np = layout.plan.flat_order(layers)
-            slices = [order_np[bounds_np[i] : bounds_np[i + 1]] for i in bi_order]
+            grp = [order_np[bounds_np[i] : bounds_np[i + 1]] for i in range(8)]
+            if bi_mode == 2:
+                # BI-Split-L8: S1/S2=M0/M1 [0..7] (r=2), S3/S4=M0/M1 [8..15] (r=4 = exact BI-v1 B0),
+                # S5/S6=M0/M1 [16..31] (B1), S7/S8=M0/M1 [32..63] (B2+B3).
+                g0, g4 = grp[0], grp[4]
+                g0_c = (g0 % layout.channels) % 64
+                g4_c = (g4 % layout.channels) % 64
+                slices = [
+                    g0[g0_c < 8],
+                    g4[g4_c < 8],
+                    g0[(g0_c >= 8) & (g0_c < 16)],
+                    g4[(g4_c >= 8) & (g4_c < 16)],
+                    grp[1],
+                    grp[5],
+                    np.concatenate([grp[2], grp[3]]),
+                    np.concatenate([grp[6], grp[7]]),
+                ]
+            else:
+                slices = [grp[i] for i in bi_order]
             bi_order_np = np.concatenate(slices)
             bi_bounds_np = np.array([0, *np.cumsum([len(s) for s in slices])], dtype=np.int64)
             order_gpu = torch_mod.from_numpy(bi_order_np).to(device=layout.device, dtype=torch_mod.int64)
@@ -377,16 +408,32 @@ def _attach_layout_cache(
         def _bi_spatial_mask(layers: int, k_ref: int) -> Any:
             if layers != 8:
                 raise ValueError("band_interleaved layout requires layers=8")
-            key = ("bi", layers, k_ref)
+            key = ("bi", bi_mode, layers, k_ref)
             cached = layout._spatial_masks.get(key)
             if cached is not None:
                 return cached
             ch_idx = torch_mod.arange(layout.channels, device=layout.device).view(1, layout.channels, 1, 1)
-            band_of_ch = (ch_idx % 64) // 16
+            ch64 = ch_idx % 64
             acc = torch_mod.zeros_like(layout.masks[0], dtype=torch_mod.float16)
-            for st in range(k_ref):
-                m_idx, b_idx = divmod(bi_order[st], 4)
-                acc = acc + (layout.masks[m_idx] & (band_of_ch == b_idx)).to(torch_mod.float16)
+            if bi_mode == 2:
+                stage_specs = (
+                    (0, ch64 < 8),
+                    (1, ch64 < 8),
+                    (0, (ch64 >= 8) & (ch64 < 16)),
+                    (1, (ch64 >= 8) & (ch64 < 16)),
+                    (0, (ch64 >= 16) & (ch64 < 32)),
+                    (1, (ch64 >= 16) & (ch64 < 32)),
+                    (0, ch64 >= 32),
+                    (1, ch64 >= 32),
+                )
+                for st in range(k_ref):
+                    m_idx, ch_m = stage_specs[st]
+                    acc = acc + (layout.masks[m_idx] & ch_m).to(torch_mod.float16)
+            else:
+                band_of_ch = ch64 // 16
+                for st in range(k_ref):
+                    m_idx, b_idx = divmod(bi_order[st], 4)
+                    acc = acc + (layout.masks[m_idx] & (band_of_ch == b_idx)).to(torch_mod.float16)
             cached = acc.contiguous(memory_format=torch_mod.channels_last)
             layout._spatial_masks[key] = cached
             return cached

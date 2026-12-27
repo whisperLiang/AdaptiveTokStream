@@ -270,7 +270,11 @@ class AdaptiveScheduler:
                 else allocation.effective_bytes_s
             )
             eff_max_ref = min(default_ref, 4) if self.decoupled_ref_planner else default_ref
-            clean_ref_up = clean_for_enh and state.measured_delivery_bps > 0.0
+            clean_ref_up = (
+                clean_for_enh
+                and state.measured_delivery_bps > 0.0
+                and state.mae_aggressive_state <= 1.0
+            )
             return self.prior.choose_unified_bi_plan(
                 count=count,
                 budget_bytes=allocation.budget_bytes,

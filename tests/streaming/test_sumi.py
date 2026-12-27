@@ -918,6 +918,20 @@ def test_p0_decoupled_ref_planner_allows_r4_under_qp_slew_cap() -> None:
     assert qp_p0 is not None and qp_p0 <= 42
     assert ref_p0 == 4   # P0 unlocks r=4 on clean measured links while capping r <= 4 and qp <= 42
 
+    # When MAE trendline detects incipient overuse (agg > 1.0), immediately drop back to r=2
+    overuse_state = SendState(
+        now=1.0, available=1.0, decoder_available=1.0, goodput=500_000.0,
+        one_way=0.010, unconfirmed_bytes=0, offered_credit=10_000_000,
+        observed_decode_ms=10.0, harmonic_goodput=500_000.0, complexity_scale=1.0,
+        loss_ewma=0.0, queue_ms=0.0, rttvar_ms=1.5, frame_period_s=1.0 / 30.0,
+        measured_delivery_bps=500_000.0, prev_ref_stage=4, mae_aggressive_state=1.35,
+    )
+    _, ref_overuse = sched_p0.choose_encoding_plan(
+        caps, None, intra=False, count=1, state=overuse_state, deadline=1.15, duration=1.0 / 30.0,
+        allow_dynamic_ref=True, compact_ld=True, max_qp_slew=42,
+    )
+    assert ref_overuse == 2
+
     # Under active loss (>= 1%) or cold-start (measured_delivery_bps == 0), P0 must stay at r=2!
     from dataclasses import replace
     for bad_state in (replace(state, loss_ewma=0.03), replace(state, measured_delivery_bps=0.0)):
