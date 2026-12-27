@@ -46,16 +46,24 @@ CODEC_WORKERS = {
         "backend": "pht_ld",
         "layers": 8,
         "reference_stage": 8,
+        "checkpoint": ROOT / "artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1",
+        "prior": ROOT / "artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_kref8_l8/stage-prior.json",
+        "ext_site": str(ROOT / "artifacts/bi_s1s5_experiment/pht_build/dual/site"),
+    },
+    "pht_ld_bi_split_kref8": {
+        "backend": "pht_ld",
+        "layers": 8,
+        "reference_stage": 8,
         "checkpoint": Path(
             os.environ.get(
                 "SUMI_BI_WEIGHTS",
-                str(ROOT / "artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1"),
+                str(ROOT / "artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_split_v1"),
             )
         ),
         "prior": Path(
             os.environ.get(
                 "SUMI_BI_PRIOR",
-                str(ROOT / "artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_kref8_l8/stage-prior.json"),
+                str(ROOT / "artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_split_v1_kref8_l8/stage-prior.json"),
             )
         ),
         "ext_site": str(ROOT / "artifacts/bi_s1s5_experiment/pht_build/dual/site"),
@@ -127,13 +135,13 @@ METHOD_SPECS = {
         "ref_budget_share": None,
         "qp": None,
     },
-    # MAE-extended progressive Sumi: uses NSDI '26 MAE 100 ms Trendline + AIMD + VBV tightening
-    # to protect TIER_BASE, extends MAE with 0-RTT post-encode TIER_OPT preemption on
-    # aggressive_state > 1.5, scavenges idle delivery headroom with 0-NACK TIER_OPT, and keeps
-    # Zero-Sync Pass-1 overlapped decode + progressive catch-up.
+    # Default Sumi-MAE: BI-Split-L8 dual-regime codec (r=2 top-8ch survival + r=4 top-16ch clean)
+    # on NSDI '26 MAE 100 ms Trendline + AIMD + VBV tightening, zero-threshold continuous closed-loop
+    # E_cl(q,r) Cantelli joint (QP, k_ref) planner, continuous TIER_OPT throttling, 0-RTT TIER_OPT
+    # preemption on aggressive_state > 1.5, Zero-Sync Pass-1 overlapped decode, and FP16 display suffix.
     "Sumi-MAE": {
         "runner": "neural",
-        "codec_key": "pht_ld_bi_kref8",
+        "codec_key": "pht_ld_bi_split_kref8",
         "policy": "deadline_mpc",
         "joint_reference": False,
         "compact_ld": True,
@@ -146,8 +154,8 @@ METHOD_SPECS = {
         "mae_rate_control": True,
         "suffix_probe": True,
         "opportunistic_suffix": True,
-        "decoupled_ref_planner": os.environ.get("SUMI_P0_PLANNER", "0") == "1",
-        "opt_continuous_throttle": os.environ.get("SUMI_P1_THROTTLE", "0") == "1",
+        "decoupled_ref_planner": os.environ.get("SUMI_P0_PLANNER", "1") == "1",
+        "opt_continuous_throttle": os.environ.get("SUMI_P1_THROTTLE", "1") == "1",
         "max_reference_stage": None,
         "ref_budget_share": None,
         "qp": None,
@@ -526,6 +534,7 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
     sample_method = {
         "native_ld": "Native-MAE",
         "pht_ld_bi_kref8": "Sumi",
+        "pht_ld_bi_split_kref8": "Sumi-MAE",
     }[codec_key]
     cfg0 = build_config({"method": sample_method, "initial_mbps": 4.0, "delay_ms": 200})
     _seed(cfg0.seed)

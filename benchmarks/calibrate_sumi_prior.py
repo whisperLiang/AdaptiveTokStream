@@ -26,8 +26,8 @@ from sumi.cli import _seed
 from sumi.estimator import StagePriorEstimator
 from sumi.media import FrameAssembler, PreparedVideo, read_prepared, to_uint8, write_json
 
-DEFAULT_WEIGHTS = ROOT / "artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1"
-DEFAULT_OUT_PRIOR = ROOT / "artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_kref8_l8/stage-prior.json"
+DEFAULT_WEIGHTS = ROOT / "artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_split_v1"
+DEFAULT_OUT_PRIOR = ROOT / "artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_split_v1_kref8_l8/stage-prior.json"
 CALIBRATION_TIERS: tuple[tuple[int, tuple[int, ...]], ...] = (
     (1, (1, 2, 3, 4, 5, 6, 7, 8)),
     (2, (1, 2, 3, 4, 5, 6, 7, 8)),

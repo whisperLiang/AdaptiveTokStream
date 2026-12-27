@@ -763,7 +763,12 @@ def test_native_mae_rate_control_components_and_validation():
     assert sumi_mae_cfg.streaming.mae_rate_control is True
     assert sumi_mae_cfg.streaming.opportunistic_suffix is True
     assert sumi_mae_cfg.streaming.unified_rd_planner is True
+    assert sumi_mae_cfg.streaming.decoupled_ref_planner is True
+    assert sumi_mae_cfg.streaming.opt_continuous_throttle is True
+    assert sumi_mae_cfg.codec.checkpoint.name == "pht_tok_ld_bi_split_v1"
     assert "Sumi-MAE" in p2v.METHOD_SPECS
+    assert p2v.METHOD_SPECS["Sumi-MAE"]["codec_key"] == "pht_ld_bi_split_kref8"
+    assert "pht_ld_bi_split_kref8" in p2v.CODEC_WORKERS
     with pytest.raises(ValueError, match="mae_rate_control"):
         Config(
             streaming=StreamingConfig(mode="live", policy="qp_only", risk_aware_qp=True, mae_rate_control=True)

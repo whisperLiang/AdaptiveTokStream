@@ -9,7 +9,6 @@ from typing import Any
 
 from numpy.typing import NDArray
 
-from .coarse_refine import build_coarse_refine_tables
 from .contracts import (
     CodecCapabilities,
     CodecIdentity,
@@ -65,7 +64,6 @@ class PHTTokBackend(PredictiveRuntime):
         drec_spec_mod = None
         orig_load_drec_spec = None
         self.band_interleaved: int = 0
-        self.coarse_refine_kfine = -1
         if self.precision == "drec" and drec_spec_path.is_file():
             drec_spec_mod = upstream_import("pht_tok.drec.spec")
             orig_load_drec_spec = drec_spec_mod.load_drec_spec
@@ -90,28 +88,19 @@ class PHTTokBackend(PredictiveRuntime):
                     bi_val = int(m.activation_bits.get("band_interleaved", 0))
                     if bi_val != 0:
                         self.band_interleaved = bi_val
-                    if "coarse_refine_kfine" in m.activation_bits:
-                        self.coarse_refine_kfine = int(m.activation_bits["coarse_refine_kfine"])
             drec_spec_mod.load_drec_spec = (
                 lambda path=None, _s=local_drec_spec, _orig=orig_load_drec_spec: _s if path is None else _orig(path)
             )
-            if self.band_interleaved or self.coarse_refine_kfine >= 0:
+            if self.band_interleaved:
                 packer_mod: Any = upstream_import("pht_tok.drec.packer")
                 if not getattr(packer_mod.pack_dmc_ld_drec, "_bi_wrapped", False):
                     _orig_pack_ld = packer_mod.pack_dmc_ld_drec
-                    _torch_mod = self.torch
 
                     def _pack_ld_with_bi(sd: Any, spec: Any, skip_th: float, dev: Any) -> Any:
                         tensors, ints = _orig_pack_ld(sd, spec, skip_th, dev)
                         bi_val = int(spec.activation_bits.get("band_interleaved", 0))
                         if bi_val != 0:
                             ints["band_interleaved"] = bi_val
-                        if "coarse_refine_kfine" in spec.activation_bits:
-                            k_fine = int(spec.activation_bits["coarse_refine_kfine"])
-                            if k_fine >= 0:
-                                ints["coarse_refine_kfine"] = k_fine
-                                cr = build_coarse_refine_tables()
-                                tensors["cr_mmse_lut_fp16"] = _torch_mod.from_numpy(cr.mmse_fp16).to(device=dev)
                         return tensors, ints
 
                     _pack_ld_with_bi._bi_wrapped = True  # type: ignore[attr-defined]
@@ -162,8 +151,6 @@ def _attach_layout_cache(
     cache: dict[tuple[int, int], Any],
     *,
     band_interleaved: int = 0,
-    coarse_refine_kfine: int = -1,
-    is_encoder: bool = False,
     torch_mod: Any = None,
 ) -> None:
     """Reuse stateless resolution-keyed PHT Layout across reset() calls to avoid Frame-0 stalls."""
@@ -173,198 +160,6 @@ def _attach_layout_cache(
     layout_cls = codec_mod.Layout
     ref_key_cls = codec_mod.ReferenceKey
     bi_order = (0, 4, 1, 5, 2, 6, 3, 7)
-    cr_slice_map = (0, 1, 0, 1, 2, 3, 4, 5)
-
-    if coarse_refine_kfine >= 0:
-        cr_tables = build_coarse_refine_tables()
-        peer.entropy.bank.set_coarse_refine_tables(
-            cr_tables.coarse_cdfs, cr_tables.coarse_sizes, cr_tables.bin_freq0, cr_tables.mmse_u16,
-        )
-
-    def _patch_cr_layout(layout: Any) -> None:
-        assert torch_mod is not None
-        pin = layout.device.type == "cuda"
-        order_np, bounds_np = layout.plan.flat_order(8)
-        grp = [order_np[bounds_np[i] : bounds_np[i + 1]] for i in range(8)]
-        slices_6 = [
-            grp[0],
-            grp[4],
-            grp[1],
-            grp[5],
-            np.concatenate([grp[2], grp[3]]),
-            np.concatenate([grp[6], grp[7]]),
-        ]
-        order_6_np = np.concatenate(slices_6)
-        bounds_6_np = np.array([0, *np.cumsum([len(s) for s in slices_6])], dtype=np.int64)
-        ch64 = (order_6_np % layout.channels) % 64
-        is_coarse_np = ((ch64 >= coarse_refine_kfine) & (ch64 < 16)).astype(np.uint8)
-        layout.cr_order_6_gpu = torch_mod.from_numpy(order_6_np).to(device=layout.device, dtype=torch_mod.int64)
-        layout.cr_bounds_6_gpu = torch_mod.from_numpy(bounds_6_np).to(device=layout.device, dtype=torch_mod.int64)
-        layout.cr_is_coarse_order_gpu = torch_mod.from_numpy(is_coarse_np).to(device=layout.device, dtype=torch_mod.uint8)
-        layout.cr_is_coarse_pin = torch_mod.empty(layout.size, dtype=torch_mod.uint8, pin_memory=pin)
-        layout.cr_qc_pin = torch_mod.empty(layout.size, dtype=torch_mod.int8, pin_memory=pin)
-        layout.cr_vals_fp16_pin = torch_mod.empty(layout.size, dtype=torch_mod.float16, pin_memory=pin)
-        layout.cr_vals_fp16_gpu = torch_mod.empty(layout.size, dtype=torch_mod.float16, device=layout.device)
-        layout.cr_offsets_pin = torch_mod.empty(7, dtype=torch_mod.int64, pin_memory=pin)
-        layout.cr_ev_b0_copy = torch_mod.cuda.Event() if pin else None
-
-    def _patch_cr_encoder() -> None:
-        assert torch_mod is not None
-
-        def _cr_mask_payloads(analysis: Any, header: Any, layout: Any, commit: bool) -> tuple[bytes, ...]:
-            layers = header.mode.layers
-            if layers != 8:
-                raise ValueError("coarse_refine layout requires layers=8")
-            order_6 = layout.cr_order_6_gpu
-            bounds_6 = layout.cr_bounds_6_gpu
-            is_cr_order = layout.cr_is_coarse_order_gpu
-            if layout.ev_prior is not None and layout.copy_stream is not None:
-                layout.ev_prior.record()
-                if commit:
-                    residuals = analysis.residuals
-                    if header.k_ref < layers:
-                        residuals = peer.adapter.proxy.pht_coarsen_residuals(residuals, header.k_ref)
-                    peer.adapter.render(header, header.k_ref, residuals, display=False)
-                with torch_mod.cuda.stream(layout.copy_stream):
-                    layout.copy_stream.wait_event(layout.ev_prior)
-                    layout.z_pin.copy_(analysis.hyper.permute(0, 2, 3, 1), non_blocking=True)
-                    active_ord = torch_mod.nonzero(analysis.keep[order_6], as_tuple=False).squeeze(1)
-                    n_active = int(active_ord.numel())
-                    offsets_6 = torch_mod.searchsorted(active_ord, bounds_6)
-                    layout.cr_offsets_pin.copy_(offsets_6, non_blocking=True)
-                    if n_active:
-                        compact_pos = order_6[active_ord]
-                        layout.compact_packed_pin[:n_active].copy_(analysis.packed[compact_pos], non_blocking=True)
-                        layout.cr_is_coarse_pin[:n_active].copy_(is_cr_order[active_ord], non_blocking=True)
-                layout.copy_stream.synchronize()
-            else:
-                if commit:
-                    residuals = analysis.residuals
-                    if header.k_ref < layers:
-                        residuals = peer.adapter.proxy.pht_coarsen_residuals(residuals, header.k_ref)
-                    peer.adapter.render(header, header.k_ref, residuals, display=False)
-                layout.z_pin.copy_(analysis.hyper.permute(0, 2, 3, 1))
-                active_ord = torch_mod.nonzero(analysis.keep[order_6], as_tuple=False).squeeze(1)
-                n_active = int(active_ord.numel())
-                layout.cr_offsets_pin.copy_(torch_mod.searchsorted(active_ord, bounds_6))
-                if n_active:
-                    compact_pos = order_6[active_ord]
-                    layout.compact_packed_pin[:n_active].copy_(analysis.packed[compact_pos])
-                    layout.cr_is_coarse_pin[:n_active].copy_(is_cr_order[active_ord])
-            return peer.entropy.bank.encode_compacted_cr(
-                layout.z_pin_flat_np, header.qp * layout.z_channels, layout.z_channels,
-                layout.compact_packed_pin[:n_active].numpy(),
-                layout.cr_is_coarse_pin[:n_active].numpy(),
-                layout.cr_offsets_pin.numpy(),
-            )
-
-        peer._mask_payloads = _cr_mask_payloads
-
-    def _patch_cr_decoder() -> None:
-        assert torch_mod is not None
-        _orig_begin_chunk = peer.begin_chunk
-
-        def _cr_begin_chunk(*args: Any, **kwargs: Any) -> Any:
-            session = _orig_begin_chunk(*args, **kwargs)
-
-            def _cr_decode_hyper(payload: bytes) -> None:
-                header = session.header
-                layout = peer.layout
-                assert layout is not None
-                if header.mode.layers != 8:
-                    raise ValueError("coarse_refine decoder requires layers=8")
-                peer.adapter.prepare_prior(header.qp)
-                peer.entropy.bank.decode_z_into(
-                    payload, layout.z_pin_flat_np, header.qp * layout.z_channels, layout.z_channels,
-                )
-                indexes, keep = peer.adapter.decode_prior_only(layout.z_pin_nchw, header.qp)
-                layout.dense_gpu.zero_()
-                session._dense = layout.dense_gpu
-                order_6 = layout.cr_order_6_gpu
-                bounds_6 = layout.cr_bounds_6_gpu
-                is_cr_order = layout.cr_is_coarse_order_gpu
-                if layout.ev_prior is not None and layout.copy_stream is not None:
-                    layout.ev_prior.record()
-                    peer.adapter.extract_context()
-                    with torch_mod.cuda.stream(layout.copy_stream):
-                        layout.copy_stream.wait_event(layout.ev_prior)
-                        active_ord = torch_mod.nonzero(keep[order_6], as_tuple=False).squeeze(1)
-                        n_active = int(active_ord.numel())
-                        session._compact_pos = order_6[active_ord]
-                        offsets_6 = torch_mod.searchsorted(active_ord, bounds_6)
-                        layout.cr_offsets_pin.copy_(offsets_6, non_blocking=True)
-                        if n_active:
-                            layout.compact_idx_pin[:n_active].copy_(indexes[session._compact_pos], non_blocking=True)
-                            layout.cr_is_coarse_pin[:n_active].copy_(is_cr_order[active_ord], non_blocking=True)
-                    layout.copy_stream.synchronize()
-                else:
-                    peer.adapter.extract_context()
-                    active_ord = torch_mod.nonzero(keep[order_6], as_tuple=False).squeeze(1)
-                    n_active = int(active_ord.numel())
-                    session._compact_pos = order_6[active_ord]
-                    layout.cr_offsets_pin.copy_(torch_mod.searchsorted(active_ord, bounds_6))
-                    if n_active:
-                        layout.compact_idx_pin[:n_active].copy_(indexes[session._compact_pos])
-                        layout.cr_is_coarse_pin[:n_active].copy_(is_cr_order[active_ord])
-                session._n_active = n_active
-                session._cr_slice_offsets = layout.cr_offsets_pin.numpy()
-                session._compact_idx = layout.compact_idx_pin[:n_active].numpy()
-                session._cr_is_coarse = layout.cr_is_coarse_pin[:n_active].numpy()
-                session._cr_dst_qc = layout.cr_qc_pin[:n_active].numpy()
-                session._cr_dst_u16 = layout.cr_vals_fp16_pin[:n_active].numpy().view(np.uint16)
-                session._cr_b0_copy_pending = False
-
-            def _cr_decode_mask_batch(batch: list[bytes]) -> None:
-                header = session.header
-                layout = peer.layout
-                assert layout is not None
-                start = session.stage
-                end_stage = start + len(batch)
-                # S3/S4 (stage indices 2/3) refine Band-0 slices 0/1 in-place inside cr_vals_fp16_pin;
-                # wait for any prior async H2D copy of Band-0 (takes ~3 us, does NOT wait for decoder)
-                # before the CPU overwrites those pinned host addresses.
-                if (
-                    session._cr_b0_copy_pending
-                    and layout.cr_ev_b0_copy is not None
-                    and any(st in (2, 3) for st in range(start, end_stage))
-                ):
-                    layout.cr_ev_b0_copy.synchronize()
-                    session._cr_b0_copy_pending = False
-                peer.entropy.bank.decode_compacted_cr_batch(
-                    batch, start, session._compact_idx, session._cr_is_coarse,
-                    session._cr_slice_offsets, session._cr_dst_qc, session._cr_dst_u16,
-                )
-                touched = sorted({cr_slice_map[st] for st in range(start, end_stage)})
-                touched_b0 = False
-                for sl in touched:
-                    s_off = int(session._cr_slice_offsets[sl])
-                    e_off = int(session._cr_slice_offsets[sl + 1])
-                    if e_off > s_off:
-                        val_gpu = layout.cr_vals_fp16_gpu[s_off:e_off]
-                        val_gpu.copy_(layout.cr_vals_fp16_pin[s_off:e_off], non_blocking=True)
-                        session._dense.index_put_((session._compact_pos[s_off:e_off],), val_gpu)
-                        if sl in (0, 1):
-                            touched_b0 = True
-                if touched_b0 and layout.cr_ev_b0_copy is not None:
-                    layout.cr_ev_b0_copy.record()
-                    session._cr_b0_copy_pending = True
-                session.entropy_decodes += len(batch)
-                session.stage += len(batch)
-                session._cache = None
-                if session.stage == header.k_ref and session._allow_commit:
-                    session.commit_reference()
-
-            session._decode_hyper = _cr_decode_hyper
-            session._decode_mask_batch = _cr_decode_mask_batch
-            return session
-
-        peer.begin_chunk = _cr_begin_chunk
-
-    if coarse_refine_kfine >= 0:
-        if is_encoder:
-            _patch_cr_encoder()
-        else:
-            _patch_cr_decoder()
 
     def _patch_bi_layout(layout: Any) -> None:
         assert torch_mod is not None
@@ -448,9 +243,7 @@ def _attach_layout_cache(
         layout = cache.get(dims)
         if layout is None:
             layout = layout_cls(peer.adapter)
-            if coarse_refine_kfine >= 0:
-                _patch_cr_layout(layout)
-            elif band_interleaved:
+            if band_interleaved:
                 _patch_bi_layout(layout)
             cache[dims] = layout
         else:
@@ -471,8 +264,6 @@ class PHTEncoder:
         _attach_layout_cache(
             self.peer, self._layout_cache,
             band_interleaved=backend.band_interleaved,
-            coarse_refine_kfine=backend.coarse_refine_kfine,
-            is_encoder=True,
             torch_mod=backend.torch,
         )
         self.timeline = PredictiveTimeline(backend.capabilities, backend.reset_interval)
@@ -519,8 +310,6 @@ class PHTDecoder:
         _attach_layout_cache(
             self.peer, self._layout_cache,
             band_interleaved=backend.band_interleaved,
-            coarse_refine_kfine=backend.coarse_refine_kfine,
-            is_encoder=False,
             torch_mod=backend.torch,
         )
         self._install_fast_display_suffix()

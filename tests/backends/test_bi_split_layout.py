@@ -115,7 +115,7 @@ def test_bi_split_l8_layout_disjoint_8_stage_partition_and_spatial_masks(
     )
 
     peer = SimpleNamespace(adapter=SimpleNamespace(initialize=lambda _r: None), key=None, layout=None)
-    pht_mod._attach_layout_cache(peer, {}, band_interleaved=2, is_encoder=True, torch_mod=_FakeTorch)
+    pht_mod._attach_layout_cache(peer, {}, band_interleaved=2, torch_mod=_FakeTorch)
     hdr = SimpleNamespace(chunk_id=0, reference_version=1, height=64, width=64)
     peer.install(hdr, None)
 
@@ -153,10 +153,10 @@ def test_bi_split_l8_layout_disjoint_8_stage_partition_and_spatial_masks(
 
 
 @pytest.mark.parametrize(
-    ("active_sha", "expected_bi", "expected_cr"),
+    ("active_sha", "expected_bi"),
     [
-        ("09" * 32, 2, -1),  # BI-Split-L8 sorts BEFORE base LD ("26"*32)
-        ("2b" * 32, 1, 6),   # BI-CR-v3 sorts AFTER base LD ("26"*32)
+        ("09" * 32, 2),  # BI-Split-L8 sorts BEFORE base LD ("26"*32)
+        ("2b" * 32, 1),  # BI-v1 custom hash sorting AFTER base LD ("26"*32)
     ],
 )
 def test_pht_tok_drec_spec_selects_active_ld_sha_regardless_of_key_order(
@@ -164,7 +164,6 @@ def test_pht_tok_drec_spec_selects_active_ld_sha_regardless_of_key_order(
     tmp_path: Path,
     active_sha: str,
     expected_bi: int,
-    expected_cr: int,
 ) -> None:
     img_sha = "aa" * 32
     base_ld_sha = "26" * 32
@@ -188,11 +187,7 @@ def test_pht_tok_drec_spec_selects_active_ld_sha_regardless_of_key_order(
         base_ld_sha: SimpleNamespace(kind="dmc_ld", activation_bits={}),
         active_sha: SimpleNamespace(
             kind="dmc_ld",
-            activation_bits=(
-                {"band_interleaved": expected_bi}
-                if expected_cr < 0
-                else {"band_interleaved": expected_bi, "coarse_refine_kfine": expected_cr}
-            ),
+            activation_bits={"band_interleaved": expected_bi},
         ),
     }
     # Sort keys alphabetically just like json.dumps(..., sort_keys=True)
@@ -255,4 +250,3 @@ def test_pht_tok_drec_spec_selects_active_ld_sha_regardless_of_key_order(
         "pht_ld", "drec", CodecCapabilities(1, 8, reference_stage=8), tmp_path, "cuda"
     )
     assert backend.band_interleaved == expected_bi
-    assert backend.coarse_refine_kfine == expected_cr

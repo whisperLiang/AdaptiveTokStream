@@ -81,8 +81,47 @@ from third_party.DCVC.src.utils.transforms import rgb2ycbcr
 
 from benchmarks.scale_train_pht_tok import ScaleCropDataset
 from benchmarks.train_pht_ld_bi import _verify_frozen_core_parity
-from benchmarks.train_pht_ld_bi_v2 import permute_ld_state_dict
 from benchmarks.train_pht_ld_v2 import _y_grad_loss
+
+
+def permute_ld_state_dict(sd: dict[str, Tensor], perm: Tensor) -> dict[str, Tensor]:
+    """Exact channel permutation isomorphism preserving {0..63}->{0..63} and {64..127}->{64..127}.
+
+    New latent channel `i` maps to original latent channel `perm[i]`.
+    """
+    p = perm.long().cpu()
+    if p.shape != (128,):
+        raise ValueError(f"perm must have shape (128,), got {tuple(p.shape)}")
+    if sorted(p[:64].tolist()) != list(range(64)) or sorted(p[64:].tolist()) != list(range(64, 128)):
+        raise ValueError("perm must map {0..63}->{0..63} and {64..127}->{64..127} to preserve 2x checkerboard masks")
+
+    out = {k: v.clone() for k, v in sd.items()}
+    p3 = torch.cat([p, p + 128, p + 256])
+    p4 = torch.cat([p, p + 128, p + 256, p + 384])
+    p_unshuf = torch.stack([4 * p, 4 * p + 1, 4 * p + 2, 4 * p + 3], dim=1).reshape(-1)
+
+    out["encoder.down.weight"] = out["encoder.down.weight"][p]
+    out["encoder.down.bias"] = out["encoder.down.bias"][p]
+
+    out["hyper_encoder.conv.0.dc.0.weight"] = out["hyper_encoder.conv.0.dc.0.weight"][:, p]
+    out["hyper_encoder.conv.0.dc.3.weight"] = out["hyper_encoder.conv.0.dc.3.weight"][p]
+    out["hyper_encoder.conv.0.dc.3.bias"] = out["hyper_encoder.conv.0.dc.3.bias"][p]
+    out["hyper_encoder.conv.0.ffn.0.weight"] = out["hyper_encoder.conv.0.ffn.0.weight"][:, p]
+    out["hyper_encoder.conv.0.ffn.2.weight"] = out["hyper_encoder.conv.0.ffn.2.weight"][p]
+    out["hyper_encoder.conv.0.ffn.2.bias"] = out["hyper_encoder.conv.0.ffn.2.bias"][p]
+    out["hyper_encoder.conv.1.down.weight"] = out["hyper_encoder.conv.1.down.weight"][:, p_unshuf]
+
+    out["y_prior_fusion.conv.3.weight"] = out["y_prior_fusion.conv.3.weight"][p3]
+    out["y_prior_fusion.conv.3.bias"] = out["y_prior_fusion.conv.3.bias"][p3]
+
+    out["y_spatial_prior.conv.0.adaptor.weight"] = out["y_spatial_prior.conv.0.adaptor.weight"][:, p4]
+    out["y_spatial_prior.conv.2.weight"] = out["y_spatial_prior.conv.2.weight"][p]
+    out["y_spatial_prior.conv.2.bias"] = out["y_spatial_prior.conv.2.bias"][p]
+
+    out["decoder.up.conv.0.weight"] = out["decoder.up.conv.0.weight"][:, p]
+    if "pht_prefix_bias" in out:
+        out["pht_prefix_bias"] = out["pht_prefix_bias"][:, :, p]
+    return out
 
 
 @dataclass(frozen=True, slots=True)
