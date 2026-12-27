@@ -72,6 +72,8 @@ class StreamingConfig:
     mae_rate_control: bool = False
     suffix_probe: bool = False
     opportunistic_suffix: bool = False
+    decoupled_ref_planner: bool = False
+    opt_continuous_throttle: bool = False
     max_reference_stage: int | None = None
     ref_budget_share: float | None = None
     max_useful_stage: int | None = None
@@ -99,7 +101,9 @@ class StreamingConfig:
                 or type(self.risk_aware_qp) is not bool
                 or type(self.mae_rate_control) is not bool
                 or type(self.suffix_probe) is not bool
-                or type(self.opportunistic_suffix) is not bool):
+                or type(self.opportunistic_suffix) is not bool
+                or type(self.decoupled_ref_planner) is not bool
+                or type(self.opt_continuous_throttle) is not bool):
             raise TypeError("LD optimization switches must be booleans")
         if self.max_reference_stage is not None and (
             type(self.max_reference_stage) is not int or not 1 <= self.max_reference_stage <= 32

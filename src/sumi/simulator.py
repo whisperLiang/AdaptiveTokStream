@@ -68,6 +68,8 @@ def scheduler_for(cfg: Config, prior_path: Path | None, rd_path: Path | None,
                              mae_rate_control=cfg.streaming.mae_rate_control,
                              suffix_probe=cfg.streaming.suffix_probe,
                              opportunistic_suffix=cfg.streaming.opportunistic_suffix,
+                             decoupled_ref_planner=cfg.streaming.decoupled_ref_planner,
+                             opt_continuous_throttle=cfg.streaming.opt_continuous_throttle,
                              max_reference_stage=cfg.streaming.max_reference_stage,
                              ref_budget_share=cfg.streaming.ref_budget_share,
                              oracle_service=future_service)

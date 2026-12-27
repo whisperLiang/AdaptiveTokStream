@@ -869,3 +869,107 @@ def test_native_mae_rate_control_components_and_validation():
     finally:
         sa2.close()
         sb2.close()
+
+
+def test_p0_decoupled_ref_planner_allows_r4_under_qp_slew_cap() -> None:
+    """P0: decoupled_ref_planner must decouple r=4 promotion from max_qp_slew < 63 and cap r <= 4."""
+    rows: list[dict] = []
+    # Build synthetic BI prior where r=4 has strictly higher VMAF and lower S8 cost than r=2 on clean links
+    for qp in (24, 30, 36, 42, 48, 56, 63):
+        base = 2000.0 + qp * 180.0
+        rows.append({"intra": False, "qp": qp, "reference_stage": 2, "stage": 2, "quality": 30.0 + qp * 0.1, "vmaf": 55.0 + qp * 0.5, "decode_ms": 10.0, "wire_bytes_per_frame": base})
+        rows.append({"intra": False, "qp": qp, "reference_stage": 2, "stage": 8, "quality": 32.0 + qp * 0.1, "vmaf": 62.0 + qp * 0.5, "decode_ms": 12.0, "wire_bytes_per_frame": base * 1.45})
+        rows.append({"intra": False, "qp": qp, "reference_stage": 4, "stage": 4, "quality": 31.8 + qp * 0.1, "vmaf": 61.5 + qp * 0.5, "decode_ms": 10.5, "wire_bytes_per_frame": base * 1.08})
+        rows.append({"intra": False, "qp": qp, "reference_stage": 4, "stage": 8, "quality": 32.5 + qp * 0.1, "vmaf": 63.2 + qp * 0.5, "decode_ms": 12.0, "wire_bytes_per_frame": base * 1.32})
+        rows.append({"intra": False, "qp": qp, "reference_stage": 8, "stage": 8, "quality": 33.0 + qp * 0.1, "vmaf": 64.0 + qp * 0.5, "decode_ms": 12.0, "wire_bytes_per_frame": base * 1.28})
+    prior = StagePriorEstimator([r for r in rows if r["reference_stage"] == 2], ref_tier_rows=rows)
+    caps = CodecCapabilities(
+        frames_per_unit=1, layers=8, reference_stage=8,
+        qp_candidates=(24, 30, 36, 42, 48, 56, 63),
+    )
+    state = SendState(
+        now=1.0, available=1.0, decoder_available=1.0, goodput=500_000.0,
+        one_way=0.010, unconfirmed_bytes=0, offered_credit=10_000_000,
+        observed_decode_ms=10.0, harmonic_goodput=500_000.0, complexity_scale=1.0,
+        loss_ewma=0.0, queue_ms=0.0, rttvar_ms=1.5, frame_period_s=1.0 / 30.0,
+        measured_delivery_bps=500_000.0, prev_ref_stage=2, mae_aggressive_state=1.0,
+    )
+    sched_legacy = AdaptiveScheduler(
+        Policy("deadline_mpc"), prior, prior, vod=False,
+        unified_rd_planner=True, mae_rate_control=True, opportunistic_suffix=True,
+        decoupled_ref_planner=False,
+    )
+    sched_p0 = AdaptiveScheduler(
+        Policy("deadline_mpc"), prior, prior, vod=False,
+        unified_rd_planner=True, mae_rate_control=True, opportunistic_suffix=True,
+        decoupled_ref_planner=True,
+    )
+    # max_qp_slew=42 < max(qp_candidates)=63 previously hard-blocked r=4!
+    qp_leg, ref_leg = sched_legacy.choose_encoding_plan(
+        caps, None, intra=False, count=1, state=state, deadline=1.15, duration=1.0 / 30.0,
+        allow_dynamic_ref=True, compact_ld=True, max_qp_slew=42,
+    )
+    qp_p0, ref_p0 = sched_p0.choose_encoding_plan(
+        caps, None, intra=False, count=1, state=state, deadline=1.15, duration=1.0 / 30.0,
+        allow_dynamic_ref=True, compact_ld=True, max_qp_slew=42,
+    )
+    assert qp_leg is not None and qp_leg <= 42
+    assert ref_leg == 2  # legacy bound slew_limited to allow_ref_up=False
+    assert qp_p0 is not None and qp_p0 <= 42
+    assert ref_p0 == 4   # P0 unlocks r=4 on clean measured links while capping r <= 4 and qp <= 42
+
+    # Under active loss (>= 1%) or cold-start (measured_delivery_bps == 0), P0 must stay at r=2!
+    from dataclasses import replace
+    for bad_state in (replace(state, loss_ewma=0.03), replace(state, measured_delivery_bps=0.0)):
+        _, ref_bad = sched_p0.choose_encoding_plan(
+            caps, None, intra=False, count=1, state=bad_state, deadline=1.15, duration=1.0 / 30.0,
+            allow_dynamic_ref=True, compact_ld=True, max_qp_slew=42,
+        )
+        assert ref_bad == 2
+
+
+def test_p1_opt_continuous_throttle_tapers_between_1_and_1p5() -> None:
+    """P1: <=1.0 preserves full TIER_OPT budget, (1.0, 1.5] tapers smoothly, >1.5 hard-blocks."""
+    from sumi.backends.contracts import UnitDescriptor
+
+    rows = [
+        {"intra": False, "qp": 40, "reference_stage": 2, "stage": st, "quality": 30.0 + st, "vmaf": 70.0 + 3.0 * st, "decode_ms": 10.0, "wire_bytes_per_frame": 4000.0 + 1500.0 * st}
+        for st in range(1, 9)
+    ]
+    prior = StagePriorEstimator(rows, ref_tier_rows=rows)
+    codec = CodecIdentity("pht_ld", "drec", "0" * 40, ("0" * 64,), "cfg")
+    prefixes = tuple(PrefixPoint(st, 4000 + 1500 * st, 60) for st in range(1, 9))
+    desc = UnitDescriptor(
+        unit_id=1, frame_ids=(1,), pts_us=(33333,), codec=codec, qp=40,
+        is_intra=False, dependency=ReferenceDependency(0, 1), reference_stage=2, reference_version=1,
+        width=1920, height=1080, prefixes=prefixes,
+    )
+    view = UnitView(desc, queued_offset=desc.end_offset(2), acked_offset=0, decoded_stage=0, deadline=1.15, reference_needed=True)
+    sched = AdaptiveScheduler(
+        Policy("deadline_mpc"), prior, prior, vod=False,
+        adaptive_suffix=True, unified_rd_planner=True, mae_rate_control=True,
+        opportunistic_suffix=True, opt_continuous_throttle=True,
+    )
+
+    def _picked_stage(agg: float, queue_ms: float) -> int:
+        st = SendState(
+            now=1.0, available=1.0, decoder_available=1.0, goodput=450_000.0,
+            one_way=0.015, unconfirmed_bytes=0, offered_credit=10_000_000,
+            observed_decode_ms=10.0, harmonic_goodput=450_000.0,
+            queue_ms=queue_ms, rttvar_ms=2.0, frame_period_s=1.0 / 30.0,
+            notsent_bytes=0, total_queued_bytes=0, measured_delivery_bps=600_000.0,
+            mae_aggressive_state=agg,
+        )
+        opts = sched._opportunistic_suffix_options(view, st, 1.0, 1.0, 2, 8, 2)
+        return opts[0].stage if opts else 2
+
+    st_normal = _picked_stage(1.0, 0.0)
+    st_mid = _picked_stage(1.30, 0.0)
+    st_high = _picked_stage(1.55, 0.0)
+    st_q_mid = _picked_stage(1.0, 5.0)
+    st_q_hi = _picked_stage(1.0, 9.0)
+    assert st_normal == 8             # agg <= 1.0 & q == 0: full TIER_OPT budget preserved
+    assert 2 < st_mid < st_normal     # 1.0 < agg <= 1.5: continuously tapered (not cliff!)
+    assert st_high == 2               # agg > 1.5: hard-blocked
+    assert 2 < st_q_mid < st_normal   # 0 < q < 0.25*tau: smoothly tapered
+    assert st_q_hi == 2               # q >= 0.25*tau (~8.3ms): aligned with hard cancel

@@ -130,6 +130,8 @@ class AdaptiveScheduler:
                  mae_rate_control: bool = False,
                  suffix_probe: bool = False,
                  opportunistic_suffix: bool = False,
+                 decoupled_ref_planner: bool = False,
+                 opt_continuous_throttle: bool = False,
                  max_reference_stage: int | None = None,
                  ref_budget_share: float | None = None,
                  oracle_service: Callable[[int, float], float] | None = None):
@@ -151,6 +153,8 @@ class AdaptiveScheduler:
         self.mae_rate_control = mae_rate_control
         self.suffix_probe = suffix_probe
         self.opportunistic_suffix = opportunistic_suffix
+        self.decoupled_ref_planner = decoupled_ref_planner
+        self.opt_continuous_throttle = opt_continuous_throttle
         self.max_reference_stage = max_reference_stage
         self.ref_budget_share = ref_budget_share
         self.oracle_service = oracle_service
@@ -265,6 +269,8 @@ class AdaptiveScheduler:
                 if self.mae_rate_control and state.measured_delivery_bps > 0.0
                 else allocation.effective_bytes_s
             )
+            eff_max_ref = min(default_ref, 4) if self.decoupled_ref_planner else default_ref
+            clean_ref_up = clean_for_enh and state.measured_delivery_bps > 0.0
             return self.prior.choose_unified_bi_plan(
                 count=count,
                 budget_bytes=allocation.budget_bytes,
@@ -275,11 +281,12 @@ class AdaptiveScheduler:
                 suffix_scale=state.suffix_scale,
                 prev_ref_stage=state.prev_ref_stage,
                 clean_for_enh=clean_for_enh,
-                allow_ref_up=not slew_limited,
+                allow_ref_up=clean_ref_up if self.decoupled_ref_planner else (not slew_limited),
                 compact_ld=compact_ld,
-                max_ref_stage=default_ref,
+                max_ref_stage=eff_max_ref,
                 ref_budget_share=eff_share,
                 opportunistic_suffix=self.opportunistic_suffix,
+                opt_window_survival=self.decoupled_ref_planner,
                 rttvar_ms=state.rttvar_ms,
                 queue_ms=state.queue_ms,
                 loss_ewma=state.loss_ewma,
@@ -487,9 +494,10 @@ class AdaptiveScheduler:
         # Under MAE rate control on a clean zero-queue link, allow unreliable 0-NACK TIER_OPT
         # to scavenge spare physical delivery headroom above conservative AIMD target_bps so
         # Sumi-MAE recovers displayed VMAF and feeds clean acknowledged packets to MAE BWE.
+        clean_agg_cap = 1.0 if self.opt_continuous_throttle else 1.2
         if (
             self.mae_rate_control
-            and state.mae_aggressive_state <= 1.2
+            and state.mae_aggressive_state <= clean_agg_cap
             and state.queue_ms <= 0.0
             and state.measured_delivery_bps > eff_gp
         ):
@@ -513,6 +521,14 @@ class AdaptiveScheduler:
             0.0,
             scavenger_rate * tau_s * (1.0 - loss) - in_net_queue_bytes - base_wire - other_backlog,
         )
+        if self.opt_continuous_throttle:
+            # Continuous tapering aligned with udp_runtime's existing hard cancel thresholds:
+            # - mae_aggressive_state <= 1.0: full budget; (1.0, 1.5]: linear decay to 0.
+            # - queue_ms == 0: full budget; (0, 0.25 * frame_period]: linear decay to 0.
+            agg = float(state.mae_aggressive_state) if self.mae_rate_control else 1.0
+            trend_scale = 1.0 if agg <= 1.0 else max(0.0, (1.5 - agg) / 0.5)
+            queue_scale = max(0.0, 1.0 - dq_s / max(1e-4, 0.25 * tau_s))
+            routine_enh *= trend_scale * queue_scale
         probe_enh = (
             float(state.probe_credit_bytes)
             if (self.suffix_probe and dq_s == 0.0 and loss == 0.0 and not state.recent_rtx)

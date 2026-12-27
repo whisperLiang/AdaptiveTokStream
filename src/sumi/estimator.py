@@ -372,6 +372,7 @@ class StagePriorEstimator:
         max_ref_stage: int = 8,
         ref_budget_share: float = 1.0,
         opportunistic_suffix: bool = False,
+        opt_window_survival: bool = False,
         rttvar_ms: float = 2.0,
         queue_ms: float = 0.0,
         loss_ewma: float = 0.0,
@@ -456,7 +457,10 @@ class StagePriorEstimator:
                     continue
                 if not opportunistic_suffix and kr > 2 and not clean_for_enh:
                     continue
-                if kr > max(2, prev_kr) and not allow_ref_up:
+                if opt_window_survival:
+                    if kr > 2 and not allow_ref_up:
+                        continue
+                elif kr > max(2, prev_kr) and not allow_ref_up:
                     continue
                 stages_k = grouped.get((qp, kr), {})
                 row_k = stages_k.get(kr)
@@ -506,7 +510,13 @@ class StagePriorEstimator:
                         else v_disp
                     )
                     v_eff = vk_eff + p_opt * max(0.0, v_disp_eff - vk_eff)
-                    if kr != prev_kr and kr >= 2:
+                    if opt_window_survival:
+                        # Asymmetric hysteresis: zero inertia to drop mandatory risk (kr < prev_kr);
+                        # gentle inertia on clean links when upgrading to r=4.
+                        if kr > prev_kr and kr >= 2:
+                            hyst = 0.05 if (p_loss < 0.005 and dq_s < 0.002) else switch_hysteresis_vmaf
+                            v_eff = max(0.0, v_eff - hyst)
+                    elif kr != prev_kr and kr >= 2:
                         v_eff = max(0.0, v_eff - switch_hysteresis_vmaf)
                     util = p_dl * p_q * v_eff
                     feasible.append((qp, kr, util, ck))
