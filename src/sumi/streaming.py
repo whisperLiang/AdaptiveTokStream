@@ -192,25 +192,21 @@ class StreamSender:
         # encode latency is observed so neither codec fires guaranteed-late periodic I-frames.
         prior_dec_ms = float(prior["decode_ms"]) * (1.35 if self._intra_encode_s > 0.03 else 1.0)
         decode_s = max(prior_dec_ms, state.observed_decode_ms) / 1000.0
-        wire_wait = max(0.0, available - (now + self._intra_encode_s)) + size / max(1.0, rate)
         p_loss = min(0.5, max(0.0, state.loss_ewma))
         n_pkts = max(1, math.ceil(size / max(1.0, float(self.kernel_snd_mss))))
         q1 = 1.0 - ((1.0 - p_loss) ** n_pkts)
         expected_rtx_s = q1 / max(0.5, 1.0 - p_loss) * (2.0 * state.one_way)
+        # Sender local clock trails receiver playback clock by ~one_way after HELLO/HELLO_ACK,
+        # so arrival in receiver clock time is tx_finish + 2 * one_way (clock offset + transit).
         finish = (
             max(available, now + self._intra_encode_s)
             + size / max(1.0, rate)
             + expected_rtx_s
-            + state.one_way
+            + 2.0 * state.one_way
             + decode_s
         )
         due = self.deadline(first)
-        frame_period_s = 1.0 / max(1.0, float(self.hello.fps))
-        network_stressed = (
-            self.kernel_congestion_alpha >= 0.5
-            or (wire_wait + expected_rtx_s) > frame_period_s
-        )
-        return (network_stressed and finish > due), finish
+        return (finish > due), finish
 
     def take_live(self, assembly: FrameAssembler, captured: int, now: float, available: float):
         """Decide recovery before normal admission, even with a full ordinary window."""

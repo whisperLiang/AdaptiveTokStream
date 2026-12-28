@@ -983,3 +983,46 @@ def test_p1_opt_continuous_throttle_tapers_between_1_and_1p5() -> None:
     assert st_high == 2                 # agg > 1.5: hard-blocked
     assert 2 < st_q_mid < st_normal     # q > 0: smoothly tapered by parameter-free tau/(tau+dq)
     assert st_q_hi < st_q_mid           # monotonically decreases with queue delay
+
+
+def test_symmetric_periodic_intra_deferral_uses_clock_exact_deadline() -> None:
+    """Stage C: periodic I-frame deferral checks physical finish > due symmetrically without
+    penalizing higher BWE on clean links via the old network_stressed gate."""
+    from fractions import Fraction
+
+    from sumi.protocol import Hello
+    from sumi.streaming import StreamSender
+
+    rows = [
+        {"intra": True, "qp": 8, "stage": 1, "wire_bytes_per_frame": 10_000.0, "vmaf": 72.0, "decode_ms": 55.0},
+        {"intra": False, "qp": 32, "stage": 2, "wire_bytes_per_frame": 4_000.0, "vmaf": 85.0, "decode_ms": 11.0},
+    ]
+    prior = StagePriorEstimator(rows)
+    codec = CodecIdentity("pht_ld", "drec", "0" * 40, ("0" * 64,), "cfg")
+    caps = CodecCapabilities(1, 8, reference_stage=8, qp_candidates=(8, 32), incremental_entropy_decode=True)
+    pts = tuple(round(i * 1_000_000 / 30) for i in range(160))
+    hello = Hello(1, codec, caps, 1920, 1080, Fraction(30), pts, "live", 150)
+    cfg = Config(
+        BackendConfig("pht_ld", layers=8, reference_stage=8),
+        network=NetworkConfig(rtt_ms=26.0, initial_estimate_mbps=8.0),
+        streaming=StreamingConfig(mode="live", policy="deadline_mpc", delay_ms=150, defer_periodic_intra=True),
+    ).validate()
+    tx = StreamSender(hello, cfg, AdaptiveScheduler(Policy.MPC, prior, prior, vod=False))
+    tx._intra_encode_s = 0.055  # observed cold-start I-frame encode time
+    # Clean 8 Mbps link (alpha=0, wire_wait=10ms << 33.3ms), yet 55ms enc + 10ms wire + 26ms RTT + 74ms dec = 165ms > 150ms!
+    t129 = 129.0 / 30.0
+    defer, finish = tx._should_defer_periodic_intra(129, t129, t129)
+    assert defer is True and finish > tx.deadline(129)
+
+    # Under 400ms SLA on the exact same link, periodic I-frame fits comfortably -> does NOT defer.
+    hello_400 = Hello(1, codec, caps, 1920, 1080, Fraction(30), pts, "live", 400)
+    cfg_400 = Config(
+        BackendConfig("pht_ld", layers=8, reference_stage=8),
+        network=NetworkConfig(rtt_ms=26.0, initial_estimate_mbps=8.0),
+        streaming=StreamingConfig(mode="live", policy="deadline_mpc", delay_ms=400, defer_periodic_intra=True),
+    ).validate()
+    tx_400 = StreamSender(hello_400, cfg_400, AdaptiveScheduler(Policy.MPC, prior, prior, vod=False))
+    tx_400._intra_encode_s = 0.055
+    defer_400, _ = tx_400._should_defer_periodic_intra(129, t129, t129)
+    assert defer_400 is False
+
