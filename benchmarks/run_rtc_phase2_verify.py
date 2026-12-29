@@ -42,14 +42,6 @@ CODEC_WORKERS = {
         "prior": CAL_ROOT / "native_ld/stage-prior.json",
         "ext_site": EXT_DUAL,
     },
-    "pht_ld_bi_kref8": {
-        "backend": "pht_ld",
-        "layers": 8,
-        "reference_stage": 8,
-        "checkpoint": ROOT / "artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1",
-        "prior": ROOT / "artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_kref8_l8/stage-prior.json",
-        "ext_site": str(ROOT / "artifacts/bi_s1s5_experiment/pht_build/dual/site"),
-    },
     "pht_ld_bi_split_kref8": {
         "backend": "pht_ld",
         "layers": 8,
@@ -91,55 +83,14 @@ METHOD_SPECS = {
         "selective_prefix_split": False,
         "cancel_post_encode_opt": False,
         "leaky_bucket_budget": True,
-        "risk_aware_qp": False,
         "mae_rate_control": True,
         "qp": None,
     },
-    # Strictly symmetric risk-aware monolithic ablation baseline: identical DCVC-UF LD +
-    # leaky-bucket rate control, PLUS the exact same parameter-free Cantelli + stateful
-    # P-frame chain geometric-NACK utility equation used by Sumi (specialized to monolithic frames).
-    "Native-RiskAware": {
-        "runner": "neural",
-        "codec_key": "native_ld",
-        "policy": "qp_only",
-        "joint_reference": False,
-        "compact_ld": False,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": False,
-        "leaky_bucket_budget": True,
-        "risk_aware_qp": True,
-        "mae_rate_control": False,
-        "qp": None,
-    },
-    # Primary Sumi configuration: Band-Interleaved L8 PHT-LD over non-HOL UDP (no XOR-FEC)
-    # with leaky-bucket phase-aware rate control, parameter-free Cantelli + stateful P-frame
-    # chain geometric-NACK joint (QP, k_ref) planning, Little's-Law zero-queue unreliable
-    # TIER_OPT scavenger with mandatory-first cancellation, zero-sync Pass-1 overlap,
-    # self-tuning causal suffix coalescing, online deadline-inequality catch-up, and FP16 suffix.
-    "Sumi": {
-        "runner": "neural",
-        "codec_key": "pht_ld_bi_kref8",
-        "policy": "deadline_mpc",
-        "joint_reference": False,
-        "compact_ld": True,
-        "overlap_pre_decode": True,
-        "selective_prefix_split": False,
-        "cancel_post_encode_opt": True,
-        "adaptive_suffix": True,
-        "leaky_bucket_budget": True,
-        "unified_rd_planner": True,
-        "mae_rate_control": False,
-        "suffix_probe": True,
-        "opportunistic_suffix": True,
-        "max_reference_stage": None,
-        "ref_budget_share": None,
-        "qp": None,
-    },
-    # Default Sumi-MAE: BI-Split-L8 dual-regime codec (r=2 top-8ch survival + r=4 top-16ch clean)
+    # Default Sumi: BI-Split-L8 dual-regime codec (r=2 top-8ch survival + r=4 top-16ch clean)
     # on NSDI '26 MAE 100 ms Trendline + AIMD + VBV tightening, zero-threshold continuous closed-loop
     # E_cl(q,r) Cantelli joint (QP, k_ref) planner, continuous TIER_OPT throttling, 0-RTT TIER_OPT
     # preemption on aggressive_state > 1.5, Zero-Sync Pass-1 overlapped decode, and FP16 display suffix.
-    "Sumi-MAE": {
+    "Sumi": {
         "runner": "neural",
         "codec_key": "pht_ld_bi_split_kref8",
         "policy": "deadline_mpc",
@@ -174,14 +125,107 @@ METHOD_SPECS = {
     },
 }
 
+# Controlled ablation variants sharing BI-Split-L8 & the NSDI '26 MAE RC stack (used by run_sec63_65_eval.py).
+ABLATION_SPECS = {
+    # 1. Full-8: progressive codec sending and waiting for all 8 stages (no elasticity/overlap).
+    "Sumi-Full": {
+        "runner": "neural",
+        "codec_key": "pht_ld_bi_split_kref8",
+        "policy": "full_only",
+        "joint_reference": False,
+        "compact_ld": True,
+        "overlap_pre_decode": False,
+        "selective_prefix_split": False,
+        "cancel_post_encode_opt": False,
+        "adaptive_suffix": False,
+        "leaky_bucket_budget": True,
+        "unified_rd_planner": False,
+        "mae_rate_control": True,
+        "suffix_probe": False,
+        "opportunistic_suffix": False,
+        "decoupled_ref_planner": False,
+        "opt_continuous_throttle": False,
+        "max_reference_stage": None,
+        "ref_budget_share": None,
+        "qp": None,
+    },
+    # 2. Sumi-Wait (+C1): dynamic compact reference prefix r in {2,4}, no optional suffix, wait decode.
+    "Sumi-Wait": {
+        "runner": "neural",
+        "codec_key": "pht_ld_bi_split_kref8",
+        "policy": "deadline_mpc",
+        "joint_reference": False,
+        "compact_ld": True,
+        "overlap_pre_decode": False,
+        "selective_prefix_split": False,
+        "cancel_post_encode_opt": True,
+        "adaptive_suffix": False,
+        "leaky_bucket_budget": True,
+        "unified_rd_planner": True,
+        "mae_rate_control": True,
+        "suffix_probe": False,
+        "opportunistic_suffix": False,
+        "decoupled_ref_planner": True,
+        "opt_continuous_throttle": False,
+        "max_reference_stage": None,
+        "ref_budget_share": None,
+        "max_useful_stage": 1,
+        "qp": None,
+    },
+    # 3. Sumi-Early (+C1+C3): adds Zero-Sync Pass-1 overlapped pre-decode, still no optional suffix.
+    "Sumi-Early": {
+        "runner": "neural",
+        "codec_key": "pht_ld_bi_split_kref8",
+        "policy": "deadline_mpc",
+        "joint_reference": False,
+        "compact_ld": True,
+        "overlap_pre_decode": True,
+        "selective_prefix_split": False,
+        "cancel_post_encode_opt": True,
+        "adaptive_suffix": False,
+        "leaky_bucket_budget": True,
+        "unified_rd_planner": True,
+        "mae_rate_control": True,
+        "suffix_probe": False,
+        "opportunistic_suffix": False,
+        "decoupled_ref_planner": True,
+        "opt_continuous_throttle": False,
+        "max_reference_stage": None,
+        "ref_budget_share": None,
+        "max_useful_stage": 1,
+        "qp": None,
+    },
+    # 4. Sumi-NoOverlap (+C1+C2): full Sumi planner + TIER_OPT suffix/cancel/probe, wait decode.
+    "Sumi-NoOverlap": {
+        "runner": "neural",
+        "codec_key": "pht_ld_bi_split_kref8",
+        "policy": "deadline_mpc",
+        "joint_reference": False,
+        "compact_ld": True,
+        "overlap_pre_decode": False,
+        "selective_prefix_split": False,
+        "cancel_post_encode_opt": True,
+        "adaptive_suffix": True,
+        "leaky_bucket_budget": True,
+        "unified_rd_planner": True,
+        "mae_rate_control": True,
+        "suffix_probe": True,
+        "opportunistic_suffix": True,
+        "decoupled_ref_planner": os.environ.get("SUMI_P0_PLANNER", "1") == "1",
+        "opt_continuous_throttle": os.environ.get("SUMI_P1_THROTTLE", "1") == "1",
+        "max_reference_stage": None,
+        "ref_budget_share": None,
+        "qp": None,
+    },
+}
+
 PRIMARY_METHODS = (
     "Native-MAE",
-    "Native-RiskAware",
     "Sumi",
     "H264_WebRTC_GCC",
     "H264_MAE_Style",
 )
-CORE_NEURAL_METHODS = ("Native-MAE", "Native-RiskAware", "Sumi")
+CORE_NEURAL_METHODS = ("Native-MAE", "Sumi")
 
 
 def _worker_env(ext_site: str | None) -> dict[str, str]:
@@ -358,7 +402,7 @@ def build_config(job: dict[str, Any]):
     from sumi.backends.registry import BackendConfig
     from sumi.config import Config, NetworkConfig, StreamingConfig
 
-    spec = METHOD_SPECS[job["method"]]
+    spec = METHOD_SPECS.get(job["method"]) or ABLATION_SPECS[job["method"]]
     cinfo = CODEC_WORKERS[spec["codec_key"]]
     backend = cinfo["backend"]
     return Config(
@@ -393,7 +437,6 @@ def build_config(job: dict[str, Any]):
             adaptive_suffix=bool(spec.get("adaptive_suffix", False)),
             leaky_bucket_budget=bool(spec.get("leaky_bucket_budget", False)),
             unified_rd_planner=bool(spec.get("unified_rd_planner", False)),
-            risk_aware_qp=bool(spec.get("risk_aware_qp", False)),
             mae_rate_control=bool(spec.get("mae_rate_control", False)),
             suffix_probe=bool(spec.get("suffix_probe", False)),
             opportunistic_suffix=bool(job.get("opportunistic_suffix", spec.get("opportunistic_suffix", False))),
@@ -533,8 +576,7 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
     audit = rt.ReceiverReadAudit() if role == "rx" else None
     sample_method = {
         "native_ld": "Native-MAE",
-        "pht_ld_bi_kref8": "Sumi",
-        "pht_ld_bi_split_kref8": "Sumi-MAE",
+        "pht_ld_bi_split_kref8": "Sumi",
     }[codec_key]
     cfg0 = build_config({"method": sample_method, "initial_mbps": 4.0, "delay_ms": 200})
     _seed(cfg0.seed)
@@ -822,7 +864,6 @@ def plot_cliff_5panel(
     video = "ReadySteadyGo"
     compare = [
         ("Native-MAE", "#555555", "--"),
-        ("Native-RiskAware", "#1f77b4", "-."),
         ("Sumi", "#2ca02c", "-"),
         ("H264_WebRTC_GCC", "#8c564b", ":"),
         ("H264_MAE_Style", "#9467bd", ":"),
@@ -961,7 +1002,7 @@ def aggregate_and_report(out_dir: Path, jobs: list[dict[str, Any]], *, profile: 
         if c is None:
             continue
         d_entry: dict[str, Any] = {}
-        for base_name, key_name in (("Native-MAE", "vs_native_mae"), ("Native-RiskAware", "vs_native_risk_aware")):
+        for base_name, key_name in (("Native-MAE", "vs_native_mae"),):
             nat = m_map.get(base_name)
             if nat:
                 d_entry[key_name] = {

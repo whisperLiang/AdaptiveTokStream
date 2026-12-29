@@ -41,8 +41,8 @@ from benchmarks import run_rtc_v3_overlap_eval as v3ov
 
 DEFAULT_OUT = ROOT / "artifacts/sumi_real_traces"
 ALL_SPLITS = ("main24", "holdout24", "blind24", "exp5", "high_headroom_8mbps")
-VALID_CANDIDATES = ("Sumi-MAE", "Sumi")
-VALID_BASELINES = ("Native-MAE", "Native-RiskAware", "Sumi")
+VALID_CANDIDATES = ("Sumi",)
+VALID_BASELINES = ("Native-MAE",)
 
 FAMILY_LABELS = {
     "N1": "N1_有线办公 (Wired Office)",
@@ -205,7 +205,7 @@ def analyze(
     out_root: Path,
     splits: tuple[str, ...],
     *,
-    candidate: str = "Sumi-MAE",
+    candidate: str = "Sumi",
     baseline: str = "Native-MAE",
 ) -> dict[str, Any]:
     block_rows: list[dict[str, Any]] = []
@@ -559,13 +559,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--splits", nargs="+", default=list(ALL_SPLITS), choices=list(ALL_SPLITS))
-    parser.add_argument("--candidate", default="Sumi-MAE", choices=list(VALID_CANDIDATES))
+    parser.add_argument("--candidate", default="Sumi", choices=list(VALID_CANDIDATES))
     parser.add_argument("--baseline", default="Native-MAE", choices=list(VALID_BASELINES))
     parser.add_argument(
         "--extra-methods",
         nargs="*",
         default=[],
-        choices=["Sumi-MAE", "Sumi", "Native-MAE", "Native-RiskAware"],
+        choices=["Sumi", "Native-MAE"],
         help="Additional methods to execute in the same randomized GPU batch.",
     )
     parser.add_argument("--max-clean-enc-ms", type=float, default=30.0)

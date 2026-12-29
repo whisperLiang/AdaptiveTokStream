@@ -68,7 +68,6 @@ class StreamingConfig:
     adaptive_suffix: bool = False
     leaky_bucket_budget: bool = False
     unified_rd_planner: bool = False
-    risk_aware_qp: bool = False
     mae_rate_control: bool = False
     suffix_probe: bool = False
     opportunistic_suffix: bool = False
@@ -98,7 +97,6 @@ class StreamingConfig:
                 or type(self.adaptive_suffix) is not bool
                 or type(self.leaky_bucket_budget) is not bool
                 or type(self.unified_rd_planner) is not bool
-                or type(self.risk_aware_qp) is not bool
                 or type(self.mae_rate_control) is not bool
                 or type(self.suffix_probe) is not bool
                 or type(self.opportunistic_suffix) is not bool
@@ -211,18 +209,12 @@ class Config:
             or caps.reference_stage != 8
         ):
             raise ValueError("unified_rd_planner requires live deadline_mpc PHT-LD with reference_stage=8")
-        if self.streaming.risk_aware_qp and (
-            self.streaming.mode != "live"
-            or self.streaming.policy not in ("qp_only", "full_only")
-        ):
-            raise ValueError("risk_aware_qp requires live qp_only or full_only policy")
         if self.streaming.mae_rate_control and (
             self.streaming.mode != "live"
             or self.streaming.policy not in ("qp_only", "full_only", "deadline_mpc")
-            or self.streaming.risk_aware_qp
         ):
             raise ValueError(
-                "mae_rate_control requires live qp_only, full_only, or deadline_mpc without risk_aware_qp"
+                "mae_rate_control requires live qp_only, full_only, or deadline_mpc"
             )
         if self.streaming.leaky_bucket_budget and self.streaming.mode != "live":
             raise ValueError("leaky_bucket_budget requires live mode")

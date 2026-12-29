@@ -6,8 +6,8 @@ Sumi 是原生 1080p 渐进式神经视频流传输框架。编码器为每单�
 
 ## 核心能力与架构
 
-- **主方案 `Sumi`（`PHT-LD-BI` + 统一联合 RD 规划 + 可取消后缀探测）**：
-  - **频带交错渐进编码（`PHT-LD-BI`）**：按 `BI_ORDER = (0, 4, 1, 5, 2, 6, 3, 7)` 交错组织双棋盘格频带并训练因果 Band-0 空间先验（`artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1`，`drec_spec_v1.json` 标记 `band_interleaved = 1`，INT16 DREC 零参考漂移），使前两档 `BI-S1+S2` 即可紧凑覆盖完整空间主频带。
+- **主方案 `Sumi`（`BI-Split-L8` + MAE 码控底座 + 无阈值连续闭环 RD 规划 + 0-RTT 后缀撤回与探测）**：
+  - **双档频带交错渐进编码（`BI-Split-L8`）**：基于双棋盘格频带交错与双档分离参考设计（`artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_split_v1`，`drec_spec_v1.json` 标记 `band_interleaved = 2`，INT16 DREC 零参考漂移），单条 8 层码流内同时支持 `r=2` 抗压生存核与 `r=4` 高画质参考核及可选增强后缀。
   - **漏桶均摊与奇偶相位感知码控（`leaky_bucket_budget`）**：在干净低排队链路上按截止期约束窗口 `W = min(2.5τ, 0.5·slack)` 平滑均摊瞬时线缆余量，并针对 DCVC-UF 奇偶帧比特波动维护独立相位复杂度缩放，消除无拥塞时的 `QP=8` 误塌缩；一旦出现排队或丢包立即回退严格单帧排空。该机制同样公平应用于匹配单体基线 `Native`。
   - **统一 `(QP, k_ref)` 码率-失真联合规划（`unified_rd_planner`）**：在线跟踪逐帧相对后缀能量 `γ_t`，将强参考增强容量约束为抖动自适应持续预算 `g · max(0, τ - 2·rttvar)`，在同一 RD + 档位切换滞回目标下联合求解 `(QP, k_ref ∈ {1, 2, 4, 8})`，消除硬编码 `QP==63` 门槛与人工带宽比例阈值。
   - **可取消后缀探测（`suffix_probe`）**：当发送端处于干净、零排队的应用受限状态时，由拥塞控制授予 `probe_credit_bytes`，调度器以可随时取消的 `TIER_OPT` 显示后缀填充探测额度，且在必传在途字节账本中与 `TIER_BASE` 解耦，将探测字节直接转化为接收端画质增益并解锁上行速率爬坡。
@@ -52,7 +52,7 @@ uv pip install --python .venv/bin/python -e '.[dev]'
 ## 编码、仿真与离线评测
 
 ```bash
-export SUMI_PHT_TOK_WEIGHTS="$PWD/artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_v1"
+export SUMI_PHT_TOK_WEIGHTS="$PWD/artifacts/bi_s1s5_experiment/weights/pht_tok_ld_bi_split_v1"
 python -m sumi prepare-video --input video.mp4 --output artifacts/video
 python -m sumi encode-video --prepared artifacts/video --output artifacts/adaptok_b4 \
   --backend adaptok_budget --variant s128 --checkpoint "$ADAPTOK_WEIGHTS" --qp 4
@@ -75,7 +75,7 @@ python -m sumi simulate --asset artifacts/ld --rd artifacts/rd/rd.json \
   --checkpoint "$SUMI_PHT_TOK_WEIGHTS" --mode vod --policy joint \
   --trace configs/traces/drop_recovery.txt --save-video --output artifacts/vod
 python -m sumi simulate --config configs/sumi.yaml --prepared artifacts/video \
-  --prior artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_kref8_l8/stage-prior.json \
+  --prior artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_split_v1_kref8_l8/stage-prior.json \
   --save-video --output artifacts/live
 python -m sumi benchmark --prepared artifacts/video --backend pht_ld \
   --variant drec --layers 8 --reference-stage 8 \
@@ -90,9 +90,8 @@ Live 动态 QP 与统一联合 `(QP, k_ref)` 规划需要覆盖候选 QP 与 `k_
 ## 实时 TCP 与内核 UDP
 
 预设配置文件：
-- [configs/sumi.yaml](configs/sumi.yaml)：**主方案（`Sumi`）**——Live 内核非队头阻塞 UDP（无 XOR-FEC），`PHT-LD-BI`（`layers: 8, reference_stage: 8`），启用 `compact_ld`、`overlap_pre_decode`、`cancel_post_encode_opt`、`adaptive_suffix`、`leaky_bucket_budget`、`unified_rd_planner`、`suffix_probe` 与 `opportunistic_suffix`（无参数 Cantelli + P 帧链式几何 NACK 联合规划）。
+- [configs/sumi.yaml](configs/sumi.yaml)：**主方案（`Sumi`）**——Live 内核非队头阻塞 UDP（无 XOR-FEC），`BI-Split-L8`（`layers: 8, reference_stage: 8`），集成 NSDI '26 MAE 码控栈（`mae_rate_control: true`）、无阈值连续闭环 `E_cl(q,r)` Cantelli 联合规划（`unified_rd_planner` + `decoupled_ref_planner`）、`TIER_OPT` 连续节流（`opt_continuous_throttle`）、`0-RTT` 编后抢占撤回（`cancel_post_encode_opt`）、`suffix_probe`、`opportunistic_suffix` 与 `overlap_pre_decode`。
 - [configs/native_mae.yaml](configs/native_mae.yaml)：**顶会单体基线（`Native-MAE`）**——Live 内核非队头阻塞 UDP（无 XOR-FEC），`native_ld` Dense-QP（`8..63`），启用 USENIX NSDI '26 MAE 官方码控栈（`mae_rate_control: true`：100 ms 短窗 Trendline、`aggressive_state` 瞬时 VBV 收紧、10–20 包 RobustThroughput、WebRTC AIMD 与线缆/丢包开销预留）。
-- [configs/native_risk_aware.yaml](configs/native_risk_aware.yaml)：**对称风险感知单体消融基线（`Native-RiskAware`）**——Live 内核非队头阻塞 UDP（无 XOR-FEC），`native_ld` Dense-QP（`8..63`），与 `Sumi` 共享完全相同的无参数 Cantelli + P 帧链式几何 NACK 效用函数（`risk_aware_qp: true`）。
 - [configs/default.yaml](configs/default.yaml)：默认 VOD / TCP 基准配置（可选直播开关均关闭）。
 - [configs/ld_p1.yaml](configs/ld_p1.yaml)：Live TCP，启用 `joint_reference` 与 `compact_ld`。
 - [configs/ld_p2.yaml](configs/ld_p2.yaml)：Live TCP，在 P1 基础上启用 `selective_prefix_split` 与 `defer_periodic_intra`。
@@ -103,7 +102,7 @@ Live 动态 QP 与统一联合 `(QP, k_ref)` 规划需要覆盖候选 QP 与 `k_
 # 真实内核 UDP（主方案 Sumi，需准备对应权重、BI 扩展与 kref8 stage-prior.json）
 python -m sumi socket-demo --config configs/sumi.yaml \
   --prepared artifacts/video \
-  --prior artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_kref8_l8/stage-prior.json \
+  --prior artifacts/bi_s1s5_experiment/calibration/pht_ld_bi_split_v1_kref8_l8/stage-prior.json \
   --output artifacts/udp_sumi_demo
 
 # 持久 TCP（VOD 示例）

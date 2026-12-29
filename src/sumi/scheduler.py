@@ -126,7 +126,6 @@ class AdaptiveScheduler:
                  adaptive_suffix: bool = False,
                  leaky_bucket_budget: bool = False,
                  unified_rd_planner: bool = False,
-                 risk_aware_qp: bool = False,
                  mae_rate_control: bool = False,
                  suffix_probe: bool = False,
                  opportunistic_suffix: bool = False,
@@ -149,7 +148,6 @@ class AdaptiveScheduler:
         self.adaptive_suffix = adaptive_suffix
         self.leaky_bucket_budget = leaky_bucket_budget
         self.unified_rd_planner = unified_rd_planner
-        self.risk_aware_qp = risk_aware_qp
         self.mae_rate_control = mae_rate_control
         self.suffix_probe = suffix_probe
         self.opportunistic_suffix = opportunistic_suffix
@@ -298,33 +296,6 @@ class AdaptiveScheduler:
                 frame_period_s=duration,
                 effective_bytes_s=eff_rate_bps,
             )
-        if (
-            self.risk_aware_qp
-            and not unit_intra
-            and self.policy in (Policy.QP_ONLY, Policy.FULL_ONLY)
-        ):
-            eff_cands = (
-                tuple(q for q in caps.qp_candidates if q <= max_qp_slew)
-                if max_qp_slew is not None else caps.qp_candidates
-            ) or caps.qp_candidates
-            qp = self.prior.choose_risk_aware_qp(
-                count=count,
-                budget_bytes=allocation.budget_bytes,
-                sustained_budget_bytes=allocation.sustained_budget_bytes,
-                candidates=eff_cands,
-                reference_stage=caps.reference_stage,
-                full=True,
-                complexity_scale=state.complexity_scale,
-                compact_ld=compact_ld,
-                rttvar_ms=state.rttvar_ms,
-                queue_ms=state.queue_ms,
-                loss_ewma=state.loss_ewma,
-                one_way_s=state.one_way,
-                slack_s=allocation.slack_s,
-                frame_period_s=duration,
-                effective_bytes_s=allocation.effective_bytes_s,
-            )
-            return qp, default_ref
         if (
             progressive_opt_qp
             and not unit_intra
@@ -496,7 +467,7 @@ class AdaptiveScheduler:
         # Never overdrive measured bottleneck delivery rate with unreliable scavenger suffixes.
         # Under MAE rate control on a clean zero-queue link, allow unreliable 0-NACK TIER_OPT
         # to scavenge spare physical delivery headroom above conservative AIMD target_bps so
-        # Sumi-MAE recovers displayed VMAF and feeds clean acknowledged packets to MAE BWE.
+        # Sumi recovers displayed VMAF and feeds clean acknowledged packets to MAE BWE.
         clean_agg_cap = 1.0 if self.opt_continuous_throttle else 1.2
         if (
             self.mae_rate_control
@@ -533,7 +504,7 @@ class AdaptiveScheduler:
             routine_enh *= trend_scale * queue_scale
         probe_enh = (
             float(state.probe_credit_bytes)
-            if (self.suffix_probe and dq_s == 0.0 and loss == 0.0 and not state.recent_rtx)
+            if (self.suffix_probe and dq_s == 0.0 and loss < 0.06 and not state.recent_rtx)
             else 0.0
         )
         allowed_suffix = max(routine_enh, probe_enh)

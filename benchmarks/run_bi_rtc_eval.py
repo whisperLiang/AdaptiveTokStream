@@ -1,13 +1,12 @@
-"""Paired 150 ms Live Kernel-UDP Evaluation of Sumi vs Native-MAE & Native-RiskAware.
+"""Paired 150 ms Live Kernel-UDP Evaluation of Sumi vs Native-MAE.
 
 Compares strictly matched configurations on live Linux veth + tc/netem UDP:
   1. Native-MAE                (Monolithic DCVC-UF LD + USENIX NSDI '26 MAE rate control)
-  2. Native-RiskAware          (Monolithic DCVC-UF LD + symmetric Cantelli/chain-NACK QP planner)
-  3. Sumi                      (Primary Band-Interleaved L8 method: leaky-bucket phase-aware rate
-                                control, parameter-free Cantelli + stateful P-frame chain-NACK
-                                joint (QP, k_ref) planner, Little's-Law zero-queue unreliable
-                                TIER_OPT scavenger with mandatory-first cancellation, zero-sync
-                                Pass-1 overlap, self-tuning suffix coalescing, and FP16 display suffix)
+  2. Sumi                      (Default BI-Split-L8 dual-regime method on NSDI '26 MAE rate
+                                control + zero-threshold continuous closed-loop E_cl(q,r)
+                                Cantelli joint (QP, k_ref) planner, continuous TIER_OPT
+                                throttling, 0-RTT TIER_OPT preemption, zero-sync Pass-1
+                                overlap, and FP16 display suffix)
 """
 
 from __future__ import annotations
@@ -34,13 +33,11 @@ from benchmarks import run_rtc_v3_overlap_eval as v3ov
 DEFAULT_OUT = ROOT / "artifacts/bi_s1s5_experiment/rtc_eval_sumi"
 DEFAULT_METHODS = (
     "Native-MAE",
-    "Native-RiskAware",
     "Sumi",
 )
 
 METHOD_REF_STAGE = {
     "Native-MAE": 1,
-    "Native-RiskAware": 1,
     "Sumi": 2,
 }
 
@@ -261,8 +258,6 @@ def summarize(title: str, records: list[dict[str, Any]], methods: tuple[str, ...
     pairs: dict[str, Any] = {}
     pair_candidates = [
         ("Sumi - Native-MAE", "Sumi", "Native-MAE"),
-        ("Sumi - Native-RiskAware", "Sumi", "Native-RiskAware"),
-        ("Native-RiskAware - Native-MAE", "Native-RiskAware", "Native-MAE"),
     ]
     for lbl, m1, m0 in pair_candidates:
         if m1 in methods and m0 in methods:

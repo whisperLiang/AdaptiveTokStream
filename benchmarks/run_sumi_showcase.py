@@ -1,10 +1,9 @@
-"""Run 3-way high-stress interactive RTC comparison: Sumi vs Native-MAE vs Native-RiskAware.
+"""Run 2-way high-stress interactive RTC comparison: Sumi vs Native-MAE.
 
 Evaluates 6 realistic, physically distinct high-stress real-time streaming scenarios
-using the 3 canonical configurations (`METHOD_SPECS['Sumi']`, `METHOD_SPECS['Native-MAE']`,
-and `METHOD_SPECS['Native-RiskAware']`) across the standard 3-clip 1080p@30fps cohort
-(`ReadySteadyGo`, `Beauty`, `mae_lecture`) on real Linux Kernel-UDP (`veth + tc/netem`)
-over H100 GPU (24 paired blocks / 72 randomized sessions):
+using the 2 canonical configurations (`METHOD_SPECS['Sumi']` and `METHOD_SPECS['Native-MAE']`)
+across the standard 3-clip 1080p@30fps cohort (`ReadySteadyGo`, `Beauty`, `mae_lecture`)
+on real Linux Kernel-UDP (`veth + tc/netem`) over H100 GPU (24 paired blocks / 48 randomized sessions):
 
   S1_leo_sat_lossy_155ms          LEO satellite / cross-continent lossy RTC (3.8 Mbps, 60ms RTT, 5.5% loss, 155ms SLA)
   S2_lte_edge_burst_155ms         LTE/5G cell-edge fading + GE burst loss (3.8<->0.90 Mbps, 58ms RTT, GE(2.6,38), 155ms, 3x repeats)
@@ -38,12 +37,9 @@ from benchmarks import run_rtc_phase2_verify as p2v
 from benchmarks import run_rtc_v3_overlap_eval as v3ov
 
 DEFAULT_OUT = ROOT / "artifacts/sumi_showcase"
-METHODS = ("Sumi-MAE", "Sumi", "Native-MAE", "Native-RiskAware")
+METHODS = ("Sumi", "Native-MAE")
 PAIR_SPECS = (
-    ("Sumi-MAE", "Native-MAE"),
-    ("Sumi-MAE", "Sumi"),
     ("Sumi", "Native-MAE"),
-    ("Sumi", "Native-RiskAware"),
 )
 SHOWCASE_VIDEOS = ("ReadySteadyGo", "Beauty", "mae_lecture")
 
@@ -305,11 +301,11 @@ def analyze(out_root: Path, blocks: list[dict[str, Any]]) -> dict[str, Any]:
         })
 
     if missing:
-        raise RuntimeError(f"Missing {missing} incomplete 3-way blocks in {out_root}")
+        raise RuntimeError(f"Missing {missing} incomplete paired blocks in {out_root}")
 
     ordered_scs = [s for s in SCENARIO_ORDER if any(r["scenario"] == s for r in records)]
 
-    # 3-way absolute metrics per scenario + overall + macro mean
+    # Paired absolute metrics per scenario + overall + macro mean
     abs_by_sc: dict[str, dict[str, dict[str, Any]]] = {}
     for sc in ordered_scs:
         recs_sc = [r for r in records if r["scenario"] == sc]
@@ -376,38 +372,24 @@ def analyze(out_root: Path, blocks: list[dict[str, Any]]) -> dict[str, Any]:
             "by_scenario": sc_sum,
         }
 
-    # Flat per-block 4-way CSV
+    # Flat per-block 2-way CSV
     csv_rows: list[dict[str, Any]] = []
     for rec in records:
-        smae = rec["methods"]["Sumi-MAE"]
         sm = rec["methods"]["Sumi"]
         mm = rec["methods"]["Native-MAE"]
-        rm = rec["methods"]["Native-RiskAware"]
         csv_rows.append({
             "scenario": rec["scenario"],
             "group": rec["group"],
             "video": rec["video"],
-            "SumiMAE_QoE": round(smae["qoe"], 4),
             "Sumi_QoE": round(sm["qoe"], 4),
             "NativeMAE_QoE": round(mm["qoe"], 4),
-            "NativeRiskAware_QoE": round(rm["qoe"], 4),
-            "dQoE_SumiMAE_vs_NatMAE": round(smae["qoe"] - mm["qoe"], 4),
-            "dQoE_SumiMAE_vs_Sumi": round(smae["qoe"] - sm["qoe"], 4),
-            "dQoE_Sumi_vs_RiskAware": round(sm["qoe"] - rm["qoe"], 4),
-            "SumiMAE_VMAF": round(smae["vmaf"], 2),
+            "dQoE_Sumi_vs_NatMAE": round(sm["qoe"] - mm["qoe"], 4),
             "Sumi_VMAF": round(sm["vmaf"], 2),
             "NativeMAE_VMAF": round(mm["vmaf"], 2),
-            "NativeRiskAware_VMAF": round(rm["vmaf"], 2),
-            "SumiMAE_DMR_pct": round(100.0 * smae["dmr"], 2),
             "Sumi_DMR_pct": round(100.0 * sm["dmr"], 2),
             "NativeMAE_DMR_pct": round(100.0 * mm["dmr"], 2),
-            "NativeRiskAware_DMR_pct": round(100.0 * rm["dmr"], 2),
-            "SumiMAE_base_B": smae["base_B"],
             "Sumi_base_B": sm["base_B"],
             "NativeMAE_base_B": mm["base_B"],
-            "NativeRiskAware_base_B": rm["base_B"],
-            "SumiMAE_rxSuf_pct": smae["rx_suffix_pct"],
-            "SumiMAE_cancel_kB": smae["cancelled_opt_kb"],
             "Sumi_rxSuf_pct": sm["rx_suffix_pct"],
             "Sumi_cancel_kB": sm["cancelled_opt_kb"],
         })
@@ -435,16 +417,16 @@ def analyze(out_root: Path, blocks: list[dict[str, Any]]) -> dict[str, Any]:
         w.writerows(csv_rows)
 
     md_lines = [
-        "# Sumi-MAE vs Sumi vs Native-MAE vs Native-RiskAware 四方对照实验报告（H100 真实 Kernel-UDP）",
+        "# Sumi vs Native-MAE 高压交互场景对照实验报告（H100 真实 Kernel-UDP）",
         "",
         (
             f"- **实验规模**：{len(ordered_scs)} 类高压力交互场景 × {len(SHOWCASE_VIDEOS)} 段 1080p@30fps 视频 = "
             f"**{len(records)} 个配对 block（{len(METHODS) * len(records)} 次真实 H100 Linux `veth + tc/netem` UDP 会话）**。"
         ),
-        "- **对比方案**：`Sumi-MAE`（基于 MAE 100ms Trendline + AIMD + 0-RTT TIER_OPT 抢占与空闲探测的渐进式 Sumi）、`Sumi`（风险感知 Cantelli + P帧链式 NACK）、`Native-MAE`（USENIX NSDI '26 MAE 单片基线）、`Native-RiskAware`（对称风险感知单片消融）；无 XOR-FEC。",
+        "- **对比方案**：`Sumi`（BI-Split-L8 双档渐进编码 + MAE 100ms Trendline + AIMD + 无阈值连续闭环 Cantelli 联合规划 + 0-RTT TIER_OPT 抢占与空闲探测）、`Native-MAE`（USENIX NSDI '26 MAE 单片基线）；无 XOR-FEC。",
         f"- **审计状态**：`audit_zero_reads={audit_all_ok}`，`max_pass3_rerenders={max_r3}`，`any_fec_field={any_fec}`，`max_clock_skew={max_skew:.1f}ms`，`s4_min_burst_bytes={s4_burst_min}`。",
         "",
-        "## 一、四方绝对指标总览",
+        "## 一、绝对指标总览",
         "",
         "| 方法 | 6场景宏平均 QoE | 24-block池化 QoE | VMAF (宏/池化) | DMR (宏/池化) | FPS (宏/池化) | Age95 (宏/池化) | Base B (池化) | Wire kB | RTX包 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -493,18 +475,19 @@ def analyze(out_root: Path, blocks: list[dict[str, Any]]) -> dict[str, Any]:
 
     md_lines += [
         "",
-        "## 六、逐 Block 四方明细",
+        "## 三、逐 Block 配对明细",
         "",
-        "| 场景 | 视频 | Sumi-MAE | Sumi | Nat-MAE | Nat-RA | Δ(S-MAE vs N-MAE) | Δ(S-MAE vs Sumi) | VMAF (SM/S/NM) | DMR% (SM/S/NM) |",
+        "| 场景 | 视频 | Sumi QoE | Native-MAE QoE | ΔQoE | VMAF (Sumi/Nat) | DMR% (Sumi/Nat) | Base B (Sumi/Nat) | rxSuf% | Cancel kB |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in csv_rows:
         md_lines.append(
-            f"| {r['scenario']} | {r['video']} | {r['SumiMAE_QoE']:+.3f} | {r['Sumi_QoE']:+.3f} | "
-            f"{r['NativeMAE_QoE']:+.3f} | {r['NativeRiskAware_QoE']:+.3f} | "
-            f"{r['dQoE_SumiMAE_vs_NatMAE']:+.3f} | {r['dQoE_SumiMAE_vs_Sumi']:+.3f} | "
-            f"{r['SumiMAE_VMAF']:.1f}/{r['Sumi_VMAF']:.1f}/{r['NativeMAE_VMAF']:.1f} | "
-            f"{r['SumiMAE_DMR_pct']:.1f}/{r['Sumi_DMR_pct']:.1f}/{r['NativeMAE_DMR_pct']:.1f} |"
+            f"| {r['scenario']} | {r['video']} | {r['Sumi_QoE']:+.3f} | {r['NativeMAE_QoE']:+.3f} | "
+            f"{r['dQoE_Sumi_vs_NatMAE']:+.3f} | "
+            f"{r['Sumi_VMAF']:.1f}/{r['NativeMAE_VMAF']:.1f} | "
+            f"{r['Sumi_DMR_pct']:.1f}/{r['NativeMAE_DMR_pct']:.1f} | "
+            f"{r['Sumi_base_B']:.0f}/{r['NativeMAE_base_B']:.0f} | "
+            f"{r['Sumi_rxSuf_pct']:.1f}% | {r['Sumi_cancel_kB']:.1f} |"
         )
     md_lines.append("")
 

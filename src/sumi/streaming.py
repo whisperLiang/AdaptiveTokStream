@@ -690,7 +690,7 @@ class StreamSender:
         max_qp_slew = (
             self._last_encoded_qp + 6
             if (
-                (self.config.streaming.unified_rd_planner or self.config.streaming.risk_aware_qp)
+                self.config.streaming.unified_rd_planner
                 and not intra
                 and self.config.streaming.qp is None
                 and self._last_encoded_qp is not None

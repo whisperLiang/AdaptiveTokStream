@@ -1,7 +1,7 @@
 """Unit tests for the primary Sumi scheme and matched Native baseline.
 
 Covers:
-  - configs/sumi.yaml, configs/native_mae.yaml, and configs/native_risk_aware.yaml preset validation & config invariants
+  - configs/sumi.yaml and configs/native_mae.yaml preset validation & config invariants
   - Scheme 1a: Leaky-bucket amortization + strict congestion revert + phase-aware scaling
   - Scheme 1b: Unified joint (QP, k_ref in {1, 2, 4, 8}) RD planner with suffix energy
     scaling (gamma), jitter-adjusted enhancement capacity, switching hysteresis, and slew cap
@@ -93,6 +93,7 @@ def test_sumi_and_native_config_presets_validate() -> None:
     assert sumi_cfg.codec.variant == "drec"
     assert sumi_cfg.codec.layers == 8
     assert sumi_cfg.codec.reference_stage == 8
+    assert sumi_cfg.codec.checkpoint.name == "pht_tok_ld_bi_split_v1"
     assert sumi_cfg.network.transport == "udp"
     assert sumi_cfg.streaming.mode == "live"
     assert sumi_cfg.streaming.policy == "deadline_mpc"
@@ -103,12 +104,17 @@ def test_sumi_and_native_config_presets_validate() -> None:
     assert sumi_cfg.streaming.adaptive_suffix is True
     assert sumi_cfg.streaming.leaky_bucket_budget is True
     assert sumi_cfg.streaming.unified_rd_planner is True
+    assert sumi_cfg.streaming.mae_rate_control is True
     assert sumi_cfg.streaming.suffix_probe is True
     assert sumi_cfg.streaming.opportunistic_suffix is True
+    assert sumi_cfg.streaming.decoupled_ref_planner is True
+    assert sumi_cfg.streaming.opt_continuous_throttle is True
     assert sumi_cfg.streaming.max_reference_stage is None
     assert sumi_cfg.streaming.ref_budget_share is None
 
     assert not (ROOT / "configs/native.yaml").exists()
+    assert not (ROOT / "configs/sumi_mae.yaml").exists()
+    assert not (ROOT / "configs/native_risk_aware.yaml").exists()
     mae_cfg = load_config(ROOT / "configs/native_mae.yaml")
     assert mae_cfg.codec.backend == "native_ld"
     assert mae_cfg.network.transport == "udp"
@@ -116,20 +122,8 @@ def test_sumi_and_native_config_presets_validate() -> None:
     assert mae_cfg.streaming.policy == "qp_only"
     assert mae_cfg.streaming.leaky_bucket_budget is True
     assert mae_cfg.streaming.mae_rate_control is True
-    assert mae_cfg.streaming.risk_aware_qp is False
     assert mae_cfg.streaming.unified_rd_planner is False
     assert mae_cfg.streaming.opportunistic_suffix is False
-
-    ra_cfg = load_config(ROOT / "configs/native_risk_aware.yaml")
-    assert ra_cfg.codec.backend == "native_ld"
-    assert ra_cfg.network.transport == "udp"
-    assert ra_cfg.streaming.mode == "live"
-    assert ra_cfg.streaming.policy == "qp_only"
-    assert ra_cfg.streaming.leaky_bucket_budget is True
-    assert ra_cfg.streaming.risk_aware_qp is True
-    assert ra_cfg.streaming.mae_rate_control is False
-    assert ra_cfg.streaming.unified_rd_planner is False
-    assert ra_cfg.streaming.opportunistic_suffix is False
 
     with pytest.raises(ValueError, match="suffix_probe requires adaptive_suffix"):
         Config(
@@ -333,22 +327,25 @@ def test_suffix_probe_credit_delivery_unlock_and_scheduler_options() -> None:
 
 
 def test_benchmark_specs_promote_sumi_and_native_and_drop_transitional_variants() -> None:
-    assert "pht_ld_bi_kref8" in p2v.CODEC_WORKERS
+    assert "pht_ld_bi_split_kref8" in p2v.CODEC_WORKERS
     assert "native_ld" in p2v.CODEC_WORKERS
+    assert "pht_ld_bi_kref8" not in p2v.CODEC_WORKERS
     assert "pht_ld_v3_kref5" not in p2v.CODEC_WORKERS
     assert "Sumi" in p2v.METHOD_SPECS
     assert "Native-MAE" in p2v.METHOD_SPECS
-    assert "Native-RiskAware" in p2v.METHOD_SPECS
+    assert p2v.METHOD_SPECS["Sumi"]["codec_key"] == "pht_ld_bi_split_kref8"
     assert p2v.METHOD_SPECS["Sumi"]["unified_rd_planner"] is True
+    assert p2v.METHOD_SPECS["Sumi"]["mae_rate_control"] is True
     assert p2v.METHOD_SPECS["Sumi"]["leaky_bucket_budget"] is True
     assert p2v.METHOD_SPECS["Sumi"]["suffix_probe"] is True
     assert p2v.METHOD_SPECS["Sumi"]["opportunistic_suffix"] is True
+    assert p2v.METHOD_SPECS["Sumi"]["decoupled_ref_planner"] is True
+    assert p2v.METHOD_SPECS["Sumi"]["opt_continuous_throttle"] is True
     assert p2v.METHOD_SPECS["Native-MAE"]["mae_rate_control"] is True
-    assert p2v.METHOD_SPECS["Native-MAE"]["risk_aware_qp"] is False
-    assert p2v.METHOD_SPECS["Native-RiskAware"]["risk_aware_qp"] is True
-    assert p2v.METHOD_SPECS["Native-RiskAware"]["mae_rate_control"] is False
 
     for removed in (
+        "Sumi-MAE",
+        "Native-RiskAware",
         "Native",
         "Sumi-Seq (r=5)",
         "Sumi-Full",
@@ -372,7 +369,7 @@ def test_benchmark_specs_promote_sumi_and_native_and_drop_transitional_variants(
         assert removed not in bi_eval.DEFAULT_METHODS
         assert removed not in bi_eval.METHOD_REF_STAGE
 
-    assert set(bi_eval.DEFAULT_METHODS) == {"Sumi", "Native-MAE", "Native-RiskAware"}
+    assert set(bi_eval.DEFAULT_METHODS) == {"Sumi", "Native-MAE"}
     assert bi_eval.DEFAULT_OUT.name == "rtc_eval_sumi"
 
 
@@ -645,83 +642,6 @@ def test_opportunistic_r2_budget_split_and_playback_suffix_coalescing() -> None:
     assert nj1 is not None and nj1.render is True
 
 
-def test_monolithic_risk_aware_qp_matches_cantelli_nack_physics():
-    """Verify Native-RiskAware uses the exact same Cantelli + geometric-NACK utility equation."""
-    rows = [
-        {"intra": True, "qp": 48, "stage": 1, "quality": 38.0, "vmaf": 92.0, "decode_ms": 40.0, "wire_bytes_per_frame": 30000.0},
-        {"intra": False, "qp": 16, "stage": 1, "quality": 30.0, "vmaf": 72.0, "decode_ms": 14.0, "wire_bytes_per_frame": 1600.0},
-        {"intra": False, "qp": 32, "stage": 1, "quality": 34.0, "vmaf": 84.0, "decode_ms": 14.0, "wire_bytes_per_frame": 3400.0},
-        {"intra": False, "qp": 48, "stage": 1, "quality": 37.0, "vmaf": 91.5, "decode_ms": 14.0, "wire_bytes_per_frame": 7200.0},
-        {"intra": False, "qp": 63, "stage": 1, "quality": 38.5, "vmaf": 95.0, "decode_ms": 14.0, "wire_bytes_per_frame": 11800.0},
-    ]
-    prior = StagePriorEstimator(rows)
-    cands = (16, 32, 48, 63)
-
-    # Clean link (0% loss, low jitter, ample slack): picks highest feasible QP (63)
-    qp_clean = prior.choose_risk_aware_qp(
-        count=1,
-        budget_bytes=14000.0,
-        sustained_budget_bytes=14000.0,
-        candidates=cands,
-        reference_stage=1,
-        full=True,
-        rttvar_ms=1.0,
-        queue_ms=0.0,
-        loss_ewma=0.0,
-        one_way_s=0.015,
-        slack_s=0.120,
-        frame_period_s=1.0 / 30.0,
-        effective_bytes_s=500_000.0,
-    )
-    assert qp_clean == 63
-
-    # Lossy high-RTT link (6% loss, 60 ms RTT, tight 60 ms slack): risk-aware planner must back off
-    # from huge multi-packet QP=63 while deterministic choose_qp would still pick QP=63.
-    qp_det = prior.choose_qp(
-        intra=False,
-        count=1,
-        budget_bytes=12500.0,
-        candidates=cands,
-        reference_stage=1,
-        full=True,
-    )
-    qp_lossy = prior.choose_risk_aware_qp(
-        count=1,
-        budget_bytes=12500.0,
-        sustained_budget_bytes=12500.0,
-        candidates=cands,
-        reference_stage=1,
-        full=True,
-        rttvar_ms=6.0,
-        queue_ms=8.0,
-        loss_ewma=0.06,
-        one_way_s=0.030,
-        slack_s=0.060,
-        frame_period_s=1.0 / 30.0,
-        effective_bytes_s=450_000.0,
-    )
-    assert qp_det == 63
-    assert qp_lossy < qp_det
-
-    # Scheduler wiring + config validation guard
-    caps = CodecCapabilities(1, 1, reference_stage=1, qp_candidates=cands)
-    sched = AdaptiveScheduler(
-        Policy.QP_ONLY, prior, prior, vod=False, leaky_bucket_budget=True, risk_aware_qp=True,
-    )
-    st = SendState(
-        now=1.0, available=1.0, decoder_available=1.0, goodput=450_000.0, one_way=0.030,
-        unconfirmed_bytes=0, offered_credit=100_000, observed_decode_ms=15.0,
-        loss_ewma=0.06, queue_ms=8.0, rttvar_ms=6.0,
-    )
-    chosen_qp, chosen_ref = sched.choose_encoding_plan(
-        caps, None, intra=False, count=1, state=st, deadline=1.105, duration=1.0 / 30.0,
-    )
-    assert chosen_qp == qp_lossy and chosen_ref == 1
-
-    with pytest.raises(ValueError, match="risk_aware_qp"):
-        Config(streaming=StreamingConfig(mode="live", policy="deadline_mpc", risk_aware_qp=True)).validate()
-
-
 def test_native_mae_rate_control_components_and_validation():
     """Verify NSDI'26 MAE Trendline + RobustThroughput + AIMD + config validation."""
     from sumi.mae_rc import (
@@ -756,22 +676,22 @@ def test_native_mae_rate_control_components_and_validation():
     packed = MAE_FB_HDR.pack(b"M", trend.hypothesis, float(trend.hypothesis_aggressive), 1_500_000.0)
     assert len(packed) == MAE_FB_HDR.size and packed.startswith(b"M")
 
-    # Config validation: allowed on live qp_only & deadline_mpc (Sumi-MAE), rejected with risk_aware_qp
+    # Config validation: allowed on live qp_only & deadline_mpc (Sumi), rejected on VOD
     cfg_ok = Config(streaming=StreamingConfig(mode="live", policy="qp_only", mae_rate_control=True)).validate()
     assert cfg_ok.streaming.mae_rate_control is True
-    sumi_mae_cfg = load_config(ROOT / "configs/sumi_mae.yaml")
-    assert sumi_mae_cfg.streaming.mae_rate_control is True
-    assert sumi_mae_cfg.streaming.opportunistic_suffix is True
-    assert sumi_mae_cfg.streaming.unified_rd_planner is True
-    assert sumi_mae_cfg.streaming.decoupled_ref_planner is True
-    assert sumi_mae_cfg.streaming.opt_continuous_throttle is True
-    assert sumi_mae_cfg.codec.checkpoint.name == "pht_tok_ld_bi_split_v1"
-    assert "Sumi-MAE" in p2v.METHOD_SPECS
-    assert p2v.METHOD_SPECS["Sumi-MAE"]["codec_key"] == "pht_ld_bi_split_kref8"
+    sumi_cfg = load_config(ROOT / "configs/sumi.yaml")
+    assert sumi_cfg.streaming.mae_rate_control is True
+    assert sumi_cfg.streaming.opportunistic_suffix is True
+    assert sumi_cfg.streaming.unified_rd_planner is True
+    assert sumi_cfg.streaming.decoupled_ref_planner is True
+    assert sumi_cfg.streaming.opt_continuous_throttle is True
+    assert sumi_cfg.codec.checkpoint.name == "pht_tok_ld_bi_split_v1"
+    assert "Sumi" in p2v.METHOD_SPECS
+    assert p2v.METHOD_SPECS["Sumi"]["codec_key"] == "pht_ld_bi_split_kref8"
     assert "pht_ld_bi_split_kref8" in p2v.CODEC_WORKERS
     with pytest.raises(ValueError, match="mae_rate_control"):
         Config(
-            streaming=StreamingConfig(mode="live", policy="qp_only", risk_aware_qp=True, mae_rate_control=True)
+            streaming=StreamingConfig(mode="vod", policy="qp_only", mae_rate_control=True)
         ).validate()
 
     # Verify MAE aggressive_state > 1.5 immediately blocks new TIER_OPT admission in scheduler,
@@ -1025,4 +945,104 @@ def test_symmetric_periodic_intra_deferral_uses_clock_exact_deadline() -> None:
     tx_400._intra_encode_s = 0.055
     defer_400, _ = tx_400._should_defer_periodic_intra(129, t129, t129)
     assert defer_400 is False
+
+
+def test_mae_probe_controller_prober_and_udp_probe_id() -> None:
+    """Verify WebRTC/MAE ProbeController + BitrateProber + ProbeBitrateEstimator + UdpPacket probe_id."""
+    from sumi.mae_rc import (
+        BW_OVERUSING,
+        MAE_PROBE_FB_HDR,
+        MaeAimdRateController,
+        MaeAlrDetector,
+        MaeBitrateProber,
+        MaeProbeBitrateEstimator,
+        MaeProbeController,
+    )
+    from sumi.udp_transport import (
+        PKT_DATA,
+        PKT_PROBE_PAD,
+        TIER_BASE,
+        TIER_OPT,
+        UDP_HDR_SIZE,
+        UdpPacket,
+    )
+
+    # 1. UdpPacket probe_id bit-packing preserves tier and zero extra header bytes
+    for tier in (TIER_BASE, TIER_OPT):
+        for pid in (0, 1, 17, 63):
+            raw = UdpPacket(PKT_DATA, tier, 7, 3, 0, 1, 0, 12345, b"abc", probe_id=pid).pack()
+            assert len(raw) == UDP_HDR_SIZE + 3
+            p = UdpPacket.unpack(raw)
+            assert p.tier == tier and p.probe_id == pid and p.payload == b"abc"
+    pad_raw = UdpPacket(PKT_PROBE_PAD, TIER_OPT, 0, 0, 0, 1, 0, 99, b"\x00" * 300, probe_id=5).pack()
+    pad_p = UdpPacket.unpack(pad_raw)
+    assert pad_p.kind == PKT_PROBE_PAD and pad_p.tier == TIER_OPT and pad_p.probe_id == 5
+
+    # 2. MaeAlrDetector enters ALR when sending well below 65% of target bitrate, exits under full load
+    alr = MaeAlrDetector()
+    alr.set_estimated_bitrate(4_000_000.0)
+    alr.on_bytes_sent(100, 0.0)
+    for step in range(1, 20):
+        alr.on_bytes_sent(100, step * 0.05)  # ~16 kbps << 65% of 4 Mbps
+    assert alr.alr_start_s is not None
+    t_now = 1.0
+    for step in range(1, 20):
+        alr.on_bytes_sent(25_000, t_now + step * 0.05)  # 4 Mbps
+    assert alr.alr_start_s is None
+
+    # 3. MaeProbeBitrateEstimator accurately measures unsaturated vs saturated bottlenecks
+    est = MaeProbeBitrateEstimator()
+    # Unsaturated 4 Mbps probe (5 packets x 1000 B spaced 2 ms -> send_rate == recv_rate == 4 Mbps)
+    for i in range(5):
+        est.handle_probe(1, 1.0 + i * 0.002, 1.02 + i * 0.002, 1000)
+    res1 = est.fetch_latest()
+    assert res1 is not None
+    cid1, n1, sat1, b1, bps1 = res1
+    assert cid1 == 1 and n1 == 5 and sat1 is False and b1 == 5000
+    assert abs(bps1 - 4_000_000.0) < 1e-3
+
+    # Saturated 1 Mbps bottleneck (sent at 4 Mbps = 2 ms spacing, received at 1 Mbps = 8 ms spacing)
+    for i in range(5):
+        est.handle_probe(2, 2.0 + i * 0.002, 2.02 + i * 0.008, 1000)
+    res2 = est.fetch_latest()
+    assert res2 is not None and res2[2] is True and abs(res2[4] - 950_000.0) < 1e-3  # 0.95 * 1.0 Mbps
+
+    # 4. MaeProbeController + MaeBitrateProber post-drop rapid recovery + further exponential chain
+    aimd = MaeAimdRateController(5_000_000.0)
+    ctrl = MaeProbeController(5_000_000.0, max_bps=12_000_000.0)
+    prober = MaeBitrateProber()
+    aimd.update(1.0, BW_OVERUSING, 900_000.0, 0.0, rtt_s=0.03)
+    assert aimd.target_bps < 1_000_000.0 and aimd.link_cap_kbps is not None
+    ctrl.set_estimated_bitrate(aimd.target_bps, 1.0)
+
+    # Blocked while congested/lossy
+    assert ctrl.request_probe(1.5, delay_increased=True, loss_limited=False) == []
+    assert ctrl.request_probe(1.5, delay_increased=False, loss_limited=True) == []
+
+    # Fires cleanly once queue drains
+    clusters = ctrl.request_probe(1.6, delay_increased=False, loss_limited=False)
+    assert len(clusters) == 1
+    c1 = clusters[0]
+    assert aimd.target_bps < c1.target_bps <= 2.5 * aimd.target_bps + 1.0
+    prober.create_cluster(c1)
+    prober.on_incoming_packet(1000, 1.6)
+    assert prober.is_probing(1.6)
+    for i in range(c1.min_probes + 2):
+        if not prober.is_probing(1.6 + i * 0.004):
+            break
+        prober.probe_sent(1.6 + i * 0.004, max(600, c1.min_bytes // c1.min_probes + 100))
+
+    # Validating probe feedback lifts AIMD estimate, clears stale link_cap_kbps, and chains further probe
+    valid = prober.validate_feedback(c1.cluster_id, c1.min_probes, c1.min_bytes, c1.target_bps, 1.7)
+    assert valid is not None
+    # Deduplicated on duplicate feedback
+    assert prober.validate_feedback(c1.cluster_id, c1.min_probes, c1.min_bytes, c1.target_bps, 1.71) is None
+    new_t = aimd.set_estimate(valid, 1.7)
+    assert new_t > 1_500_000.0 and aimd.link_cap_kbps is None
+    chained = ctrl.set_estimated_bitrate(new_t, 1.7, is_probe_result=True)
+    assert len(chained) == 1 and chained[0].target_bps > new_t
+
+    packed_q = MAE_PROBE_FB_HDR.pack(b"Q", c1.cluster_id, 5, 0, 4500, 2_000_000.0)
+    assert len(packed_q) == MAE_PROBE_FB_HDR.size and packed_q.startswith(b"Q")
+
 

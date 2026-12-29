@@ -17,8 +17,14 @@ from .config import Config
 from .mae_rc import (
     BW_NORMAL,
     BW_OVERUSING,
+    BW_UNDERUSING,
     MAE_FB_HDR,
+    MAE_PROBE_FB_HDR,
     MaeAimdRateController,
+    MaeAlrDetector,
+    MaeBitrateProber,
+    MaeProbeBitrateEstimator,
+    MaeProbeController,
     MaeShortWindowBitrateEstimator,
     MaeTrendlineEstimator,
 )
@@ -46,6 +52,7 @@ from .udp_transport import (
     PKT_FEEDBACK,
     PKT_HELLO,
     PKT_HELLO_ACK,
+    PKT_PROBE_PAD,
     TIER_BASE,
     TIER_OPT,
     FeedbackPayload,
@@ -138,6 +145,7 @@ class UdpReceiverRuntime:
         self._wake_w: int | None = None
         self._mae_trend = MaeTrendlineEstimator() if cfg.streaming.mae_rate_control else None
         self._mae_bwe = MaeShortWindowBitrateEstimator() if cfg.streaming.mae_rate_control else None
+        self._mae_probe_est = MaeProbeBitrateEstimator() if cfg.streaming.mae_rate_control else None
 
     def now(self) -> float:
         return time.monotonic() - self.start
@@ -267,7 +275,12 @@ class UdpReceiverRuntime:
                 and not any(len(m) >= 5 and m[4:5] == STATUS for m in rev)
             ):
                 rev.append(self.feedback._status(playback, now))
-            if rev or self.reasm.should_send_nack(now) or (now - self._last_fb_at >= 0.025 and self.reasm.highest_seq > 0):
+            if (
+                rev
+                or self.reasm.should_send_nack(now)
+                or (self._mae_probe_est is not None and self._mae_probe_est._latest is not None)
+                or (now - self._last_fb_at >= 0.025 and self.reasm.highest_seq > 0)
+            ):
                 has_ack = any(len(m) >= 5 and m[4:5] == ACK for m in rev)
                 if not has_ack and now - self._last_ack_snapshot_at >= 0.05 and self.receiver.states:
                     snap = tuple(
@@ -312,10 +325,13 @@ class UdpReceiverRuntime:
                 except OSError:
                     pass
                 continue
-            if self._mae_trend is not None and pkt.kind == PKT_DATA:
-                send_ms = self._mae_trend.observe_packet(pkt.ts_us, now)
+            if self._mae_trend is not None and pkt.kind in (PKT_DATA, PKT_PROBE_PAD):
+                send_ms = self._mae_trend.observe_packet(pkt.ts_us, now, is_probe=(pkt.probe_id > 0))
                 assert self._mae_bwe is not None
-                self._mae_bwe.observe(now, len(raw), send_ms / 1000.0 if send_ms is not None else None)
+                send_s = send_ms / 1000.0 if send_ms is not None else None
+                self._mae_bwe.observe(now, len(raw), send_s)
+                if pkt.probe_id > 0 and send_s is not None and self._mae_probe_est is not None:
+                    self._mae_probe_est.handle_probe(pkt.probe_id, send_s, now, len(raw))
             _, ready_units, ready_data, eos_now = self.reasm.observe_packet(pkt, len(raw), now)
             if ready_units:
                 self._try_announce_units(playback, now)
@@ -408,6 +424,15 @@ class UdpReceiverRuntime:
                     float(short_bps),
                 )
             )
+            if self._mae_probe_est is not None:
+                pe = self._mae_probe_est.fetch_latest()
+                if pe is not None:
+                    cid, n_pkts, saturated, n_bytes, p_bps = pe
+                    out_rev.append(
+                        MAE_PROBE_FB_HDR.pack(
+                            b"Q", cid, min(255, n_pkts), 1 if saturated else 0, n_bytes, float(p_bps)
+                        )
+                    )
         fb = self.reasm.build_feedback(now, out_rev)
         raw = UdpPacket(
             PKT_FEEDBACK, TIER_BASE, self._fb_seq, 0, 0, 1, 0, encode_ts_us(now), fb.pack()
@@ -497,11 +522,21 @@ class UdpSenderRuntime:
         self._timeseries: list[dict[str, float | int]] = []
         self._unit_timings: dict[int, dict[str, float | int | None]] = {}
         self._inflight_encode_timing: dict[str, float | int] | None = None
+        init_mae_bps = cfg.network.initial_estimate_mbps * 1e6
         self._mae_aimd = (
-            MaeAimdRateController(cfg.network.initial_estimate_mbps * 1e6)
+            MaeAimdRateController(init_mae_bps)
             if cfg.streaming.mae_rate_control
             else None
         )
+        self._mae_alr = MaeAlrDetector() if cfg.streaming.mae_rate_control else None
+        self._mae_probe_ctrl = (
+            MaeProbeController(init_mae_bps, max_bps=max(5_500_000.0, 1.15 * init_mae_bps))
+            if cfg.streaming.mae_rate_control
+            else None
+        )
+        self._mae_prober = MaeBitrateProber() if cfg.streaming.mae_rate_control else None
+        if self._mae_alr is not None and self._mae_aimd is not None:
+            self._mae_alr.set_estimated_bitrate(self._mae_aimd.target_bps)
         self._mae_next_send_at = 0.0
         self._mae_bw_state = BW_NORMAL
         self._mae_aggressive_state = 1.0
@@ -511,6 +546,10 @@ class UdpSenderRuntime:
         self._mae_last_probe_recover = -1.0
         self._mae_last_loss_at = -10.0
         self._mae_last_overuse_at = -10.0
+        self._mae_saw_overuse = False
+        self._mae_probe_applied = 0
+        self._mae_probe_pad_bytes = 0
+        self._mae_probe_media_bytes = 0
         self._mae_loss_slow = 0.0
         self._mae_last_fb_at = -1.0
         self._mae_prev_retrans = 0
@@ -601,6 +640,12 @@ class UdpSenderRuntime:
                 "tight_vbv_frames": int(self._mae_tight_vbv_frames),
                 "encoded_frames": int(self._mae_enc_frames),
                 "probe_recover_events": int(self._mae_probe_recover_events),
+                "probe_clusters_created": (
+                    int(self._mae_probe_ctrl.clusters_created) if self._mae_probe_ctrl is not None else 0
+                ),
+                "probe_estimates_applied": int(self._mae_probe_applied),
+                "probe_media_bytes": int(self._mae_probe_media_bytes),
+                "probe_pad_bytes": int(self._mae_probe_pad_bytes),
             }
         write_json(self.output / "sender.json", report)
         return report
@@ -621,9 +666,15 @@ class UdpSenderRuntime:
                 # Decouple cancelable low-priority suffixes from mandatory backlog accounting U.
                 ti["inflight_bytes"] = self.udp.mandatory_inflight_bytes()
             if self.cfg.streaming.suffix_probe:
-                ti["probe_credit_bytes"] = self.cc.probe_credit_bytes(
+                base_credit = self.cc.probe_credit_bytes(
                     now, queued_bytes=queued, inflight_bytes=full_inf
                 )
+                mae_credit = (
+                    self._mae_prober.pending_credit_bytes(now)
+                    if self._mae_prober is not None
+                    else 0
+                )
+                ti["probe_credit_bytes"] = max(base_credit, mae_credit)
             if self._mae_aimd is not None:
                 loss_active = self.cc.loss_ewma >= 0.025
                 wire_overhead = 1.05 * (1.25 if loss_active else 1.0)
@@ -793,6 +844,8 @@ class UdpSenderRuntime:
     def _enqueue_data_packet(
         self, pkt: ProgressivePacket, d, *, progressive: bool, cancel_opt: bool
     ) -> None:
+        if self._mae_prober is not None:
+            self._mae_prober.on_incoming_packet(len(pkt.payload), time.monotonic() - self.start)
         start = pkt.byte_offset
         end = start + len(pkt.payload)
         if d is not None and not d.is_intra and d.reference_stage < d.full_stage and (cancel_opt or progressive):
@@ -841,6 +894,63 @@ class UdpSenderRuntime:
         if now - self._last_pto_check >= 0.010:
             self.udp.schedule_timeouts(now, self.cc.srtt_ms, self.cc.rttvar_ms)
             self._last_pto_check = now
+        if self._mae_aimd is not None and self._mae_prober is not None:
+            mae_cwnd = min(
+                self.cc.max_inflight_bytes(),
+                max(
+                    14.0 * MAX_CHUNK_BYTES,
+                    1.25
+                    * (self._mae_aimd.target_bps / 8.0)
+                    * (max(0.020, self.cc.min_rtt_ms / 1000.0) + 0.020),
+                ),
+            )
+            for _ in range(16):
+                cluster = self._mae_prober.current_cluster(now)
+                if cluster is None or now < self._mae_prober.next_probe_time(now):
+                    break
+                if cluster.sent_probes == 0 and self.udp.inflight_bytes() > mae_cwnd:
+                    break
+                while self.udp._heap and (self.udp._heap[0][-1].acked or self.udp._heap[0][-1].cancelled):
+                    self.udp.pop_next(now)
+                if self.udp._heap and self.udp._heap[0][-1].priority != self.udp.PRIO_CTRL:
+                    item = self.udp.pop_next(now, probe_id=cluster.cluster_id)
+                    if item is not None:
+                        try:
+                            self.sock.send(item.wire_bytes)
+                        except OSError:
+                            break
+                        if item.pkt.kind == PKT_DATA and item.unit_id in self._unit_timings:
+                            ut = self._unit_timings[item.unit_id]
+                            if ut["t_first_send"] is None:
+                                ut["t_first_send"] = round(now, 6)
+                            ut["t_last_send"] = round(now, 6)
+                        wlen = len(item.wire_bytes)
+                        self.cc.on_sent(wlen, now, is_retrans=item.is_retrans)
+                        if self._mae_alr is not None:
+                            self._mae_alr.on_bytes_sent(wlen, now)
+                        self._mae_prober.probe_sent(now, wlen)
+                        self._mae_probe_media_bytes += wlen
+                        self._mae_next_send_at = max(self._mae_next_send_at, now)
+                        now = time.monotonic() - self.start
+                        continue
+                pad_len = self._mae_prober.recommended_pad_bytes(MAX_CHUNK_BYTES)
+                pad_wire = UdpPacket(
+                    PKT_PROBE_PAD, TIER_OPT, 0, 0, 0, 1, 0, encode_ts_us(now),
+                    b"\x00" * pad_len, probe_id=cluster.cluster_id,
+                ).pack()
+                try:
+                    self.sock.send(pad_wire)
+                except OSError:
+                    break
+                wlen = len(pad_wire)
+                self.udp.wire_bytes_sent += wlen
+                self.cc.on_sent(wlen, now, is_retrans=False)
+                if self._mae_alr is not None:
+                    self._mae_alr.on_bytes_sent(wlen, now)
+                self._mae_prober.probe_sent(now, wlen)
+                self._mae_probe_pad_bytes += wlen
+                self._mae_next_send_at = max(self._mae_next_send_at, now)
+                now = time.monotonic() - self.start
         for _ in range(16):
             if not self.udp._heap:
                 break
@@ -881,6 +991,8 @@ class UdpSenderRuntime:
                     ut["t_first_send"] = round(now, 6)
                 ut["t_last_send"] = round(now, 6)
             self.cc.on_sent(len(item.wire_bytes), now, is_retrans=item.is_retrans)
+            if self._mae_alr is not None:
+                self._mae_alr.on_bytes_sent(len(item.wire_bytes), now)
             if self._mae_aimd is not None:
                 pace_Bps = max(
                     180_000.0 / 8.0,
@@ -895,7 +1007,10 @@ class UdpSenderRuntime:
         )
 
     def _read_feedback(self, now: float) -> None:
-        ready, _, _ = select.select([self.sock], [], [], 0.0015)
+        wait_s = 0.0015
+        if self._mae_prober is not None and self._mae_prober.is_probing(now):
+            wait_s = min(0.0005, max(0.00005, self._mae_prober.next_probe_time(now) - now))
+        ready, _, _ = select.select([self.sock], [], [], wait_s)
         if not ready:
             return
         for _ in range(32):
@@ -923,10 +1038,49 @@ class UdpSenderRuntime:
             for frame in fb.reverse_frames:
                 if (
                     self._mae_aimd is not None
+                    and self._mae_prober is not None
+                    and self._mae_probe_ctrl is not None
+                    and len(frame) == MAE_PROBE_FB_HDR.size
+                    and frame.startswith(b"Q")
+                ):
+                    _, cid, n_pkts, pflags, n_bytes, raw_probe_bps = MAE_PROBE_FB_HDR.unpack(frame)
+                    _saturated = bool(pflags & 1)
+                    valid_bps = self._mae_prober.validate_feedback(cid, n_pkts, n_bytes, raw_probe_bps, now)
+                    if valid_bps is not None and self._mae_bw_state != BW_OVERUSING:
+                        # Upward recovery probes never cut an already-working BW_NORMAL rate on
+                        # netem jitter; still report the measured value to ProbeController for backoff.
+                        if valid_bps <= self._mae_aimd.target_bps:
+                            self._mae_probe_ctrl.set_estimated_bitrate(
+                                valid_bps, now, is_probe_result=True, allow_chain=False
+                            )
+                            self._mae_probe_ctrl.estimated_bitrate = self._mae_aimd.target_bps
+                            continue
+                        new_t = self._mae_aimd.set_estimate(valid_bps, now)
+                        self._mae_probe_applied += 1
+                        if self._mae_alr is not None:
+                            self._mae_alr.set_estimated_bitrate(new_t)
+                        jitter_guard = self.cc._jitter_guard_ms()
+                        q_ms = max(0.0, self.cc.srtt_ms - (self.cc.min_rtt_ms + 1.8 * jitter_guard))
+                        fb_loss = fb.loss_permille / 1000.0
+                        delay_inc = self._mae_aggressive_state > 1.25 or q_ms >= 8.0
+                        loss_lim = fb_loss >= 0.10 or (now - self._mae_aimd.last_loss_cut_t) < 0.60
+                        for c in self._mae_probe_ctrl.set_estimated_bitrate(
+                            new_t,
+                            now,
+                            is_probe_result=True,
+                            delay_increased=delay_inc,
+                            loss_limited=loss_lim,
+                            allow_chain=(self.cc.loss_ewma < 0.020),
+                        ):
+                            self._mae_prober.create_cluster(c)
+                    continue
+                if (
+                    self._mae_aimd is not None
                     and len(frame) == MAE_FB_HDR.size
                     and frame.startswith(b"M")
                 ):
                     _, bw_st, agg_st, short_bps = MAE_FB_HDR.unpack(frame)
+                    prev_bw = self._mae_bw_state
                     self._mae_bw_state = int(bw_st)
                     self._mae_aggressive_state = float(agg_st)
                     self._mae_max_aggressive = max(self._mae_max_aggressive, self._mae_aggressive_state)
@@ -934,6 +1088,11 @@ class UdpSenderRuntime:
                     inst_loss = max(self.cc.loss_ewma, fb_loss)
                     rtt_s = max(0.010, self.cc.srtt_ms / 1000.0)
                     eff_acked = short_bps if short_bps > 0.0 else None
+                    if bw_st == BW_OVERUSING or self._mae_aggressive_state > 1.5:
+                        self._mae_last_overuse_at = now
+                        self._mae_saw_overuse = True
+                    jitter_guard = self.cc._jitter_guard_ms()
+                    q_ms = max(0.0, self.cc.srtt_ms - (self.cc.min_rtt_ms + 1.8 * jitter_guard))
                     clean_probe_ok = False
                     deliv_bps = self.cc.delivery_bps * 8.0
                     if self.cfg.streaming.suffix_probe:
@@ -954,10 +1113,6 @@ class UdpSenderRuntime:
                         self._mae_loss_slow = (
                             (1.0 - alpha_slow) * self._mae_loss_slow + alpha_slow * loss_sample
                         )
-                        if bw_st == BW_OVERUSING or self._mae_aggressive_state > 1.5:
-                            self._mae_last_overuse_at = now
-                        jitter_guard = self.cc._jitter_guard_ms()
-                        q_ms = max(0.0, self.cc.srtt_ms - (self.cc.min_rtt_ms + 1.8 * jitter_guard))
                         clean_probe_ok = (
                             bw_st == BW_NORMAL
                             and self._mae_aggressive_state <= 1.2
@@ -995,6 +1150,54 @@ class UdpSenderRuntime:
                             )
                             self._mae_last_probe_recover = now
                             self._mae_probe_recover_events += 1
+                    if self._mae_probe_ctrl is not None and self._mae_prober is not None:
+                        if self._mae_alr is not None:
+                            self._mae_alr.set_estimated_bitrate(self._mae_aimd.target_bps)
+                            self._mae_probe_ctrl.set_alr_state(self._mae_alr.alr_start_s, now)
+                        delay_inc = (
+                            bw_st == BW_OVERUSING
+                            or self._mae_aggressive_state > 1.25
+                            or q_ms >= 8.0
+                        )
+                        loss_lim = (
+                            fb_loss >= 0.10
+                            or (now - self._mae_aimd.last_loss_cut_t) < 0.60
+                        )
+                        for c in self._mae_probe_ctrl.set_estimated_bitrate(
+                            self._mae_aimd.target_bps,
+                            now,
+                            is_probe_result=False,
+                            delay_increased=delay_inc,
+                            loss_limited=loss_lim,
+                        ):
+                            self._mae_prober.create_cluster(c)
+                        recovered = (prev_bw == BW_UNDERUSING and bw_st == BW_NORMAL) or (
+                            self._mae_saw_overuse
+                            and bw_st == BW_NORMAL
+                            and not delay_inc
+                            and (now - self._mae_last_overuse_at) >= max(0.25, 2.0 * rtt_s)
+                        )
+                        probe_loss_scale = (
+                            1.4 if self.cc.loss_ewma >= 0.030 else (1.5 if self.cc.loss_ewma >= 0.015 else None)
+                        )
+                        if recovered:
+                            self._mae_saw_overuse = False
+                            for c in self._mae_probe_ctrl.request_probe(
+                                now,
+                                delay_increased=delay_inc,
+                                loss_limited=loss_lim,
+                                loss_scale=probe_loss_scale,
+                            ):
+                                self._mae_prober.create_cluster(c)
+                        for c in self._mae_probe_ctrl.process(
+                            now,
+                            has_link_cap=(self._mae_aimd.link_cap_kbps is not None),
+                            last_overuse_at=self._mae_last_overuse_at,
+                            delay_increased=delay_inc,
+                            loss_limited=loss_lim,
+                            loss_scale=probe_loss_scale,
+                        ):
+                            self._mae_prober.create_cluster(c)
                     continue
                 if len(frame) < 5:
                     continue

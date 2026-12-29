@@ -24,6 +24,5 @@ streaming:
   live_catch_up: true
   defer_periodic_intra: true
   leaky_bucket_budget: true
-  risk_aware_qp: false
   mae_rate_control: true
 seed: 272026

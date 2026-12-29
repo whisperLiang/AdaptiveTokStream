@@ -29,6 +29,7 @@ PKT_DATA = 3
 PKT_EOS = 5
 PKT_FEEDBACK = 6
 PKT_HELLO_ACK = 7
+PKT_PROBE_PAD = 8
 
 TIER_BASE = 0  # Control, I-frame, Stage-1 base prefix, or atomic frame
 TIER_ENH = 1  # Stage 2..k_ref reference completion
@@ -65,13 +66,15 @@ class UdpPacket:
     payload_offset: int
     ts_us: int
     payload: bytes
+    probe_id: int = 0
 
     def pack(self) -> bytes:
+        tier_byte = ((self.probe_id & 0x3F) << 2) | (self.tier & 0x03)
         return (
             UDP_HDR.pack(
                 UDP_MAGIC,
                 self.kind,
-                self.tier,
+                tier_byte,
                 self.seq & 0xFFFFFFFF,
                 self.unit_id & 0xFFFFFFFF,
                 self.frag_idx,
@@ -86,14 +89,14 @@ class UdpPacket:
     def unpack(cls, raw: bytes) -> UdpPacket:
         if len(raw) < UDP_HDR_SIZE:
             raise ValueError("truncated UDP packet")
-        magic, kind, tier, seq, unit_id, frag_idx, frag_count, offset, ts_us = (
+        magic, kind, tier_byte, seq, unit_id, frag_idx, frag_count, offset, ts_us = (
             UDP_HDR.unpack_from(raw)
         )
         if magic != UDP_MAGIC:
             raise ValueError("invalid UDP magic")
         return cls(
             kind=kind,
-            tier=tier,
+            tier=tier_byte & 0x03,
             seq=seq,
             unit_id=unit_id,
             frag_idx=frag_idx,
@@ -101,6 +104,7 @@ class UdpPacket:
             payload_offset=offset,
             ts_us=ts_us,
             payload=raw[UDP_HDR_SIZE:],
+            probe_id=(tier_byte >> 2) & 0x3F,
         )
 
 
@@ -1141,7 +1145,7 @@ class UdpSendScheduler:
             result.append((uid, min_off, nbytes))
         return result
 
-    def pop_next(self, now: float) -> _QueuedUdp | None:
+    def pop_next(self, now: float, *, probe_id: int = 0) -> _QueuedUdp | None:
         while self._heap:
             _, _, _, _, _, item = heapq.heappop(self._heap)
             if item.acked or item.cancelled:
@@ -1164,6 +1168,7 @@ class UdpSendScheduler:
                 item.pkt.payload_offset,
                 encode_ts_us(now),
                 item.pkt.payload,
+                probe_id=probe_id,
             )
             item.seq = wire_seq
             item.pkt = stamped
