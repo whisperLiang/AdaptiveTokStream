@@ -256,11 +256,11 @@ def to_uint8(frame: Any) -> NDArray[np.uint8]:
     if isinstance(frame, np.ndarray):
         if frame.dtype == np.uint8:
             return np.ascontiguousarray(frame.transpose(1, 2, 0))
-        return np.rint(np.clip(frame, 0, 1).transpose(1, 2, 0) * 255).astype(np.uint8)
+        return np.ascontiguousarray(np.rint(np.clip(frame, 0, 1).transpose(1, 2, 0) * 255).astype(np.uint8))
     import torch
 
     pixels = frame.detach().clamp(0, 1).mul(255).round().to(dtype=torch.uint8)
-    return pixels.permute(1, 2, 0).cpu().numpy()
+    return pixels.permute(1, 2, 0).contiguous().cpu().numpy()
 
 
 def write_json(path: Path, value: Any) -> None:

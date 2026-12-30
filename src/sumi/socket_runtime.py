@@ -117,7 +117,7 @@ from .buffer import DecodeJob, ProgressiveReceiver
 from .config import Config
 from .media import FrameAssembler, VideoWriter, read_prepared, write_json
 from .network import TraceLink
-from .playback import Playback, default_lazy_render_lead_s, summarize_e2e_latencies
+from .playback import Playback, summarize_e2e_latencies
 from .protocol import (
     DATA,
     EOS,
@@ -187,16 +187,22 @@ class ReceiverReadAudit:
 
 
 class _AsyncFrameSink:
-    """Offload NUT/rgb24 muxing onto a bounded worker thread so TCP+GPU never stall on disk I/O."""
+    """Offload NUT/rgb24 muxing so live transport + GPU never stall on disk I/O."""
 
-    def __init__(self, writer: VideoWriter, maxsize: int = 16):
+    def __init__(self, writer: VideoWriter, maxsize: int = 128, *, defer_flush: bool = False):
         self._writer = writer
-        self._queue: queue.Queue[tuple[object, int] | None] = queue.Queue(maxsize=maxsize)
+        self._defer_flush = bool(defer_flush)
+        self._buffered: list[tuple[object, int]] = []
+        self._queue: queue.Queue[tuple[object, int] | None] | None = None
         self._error: Exception | None = None
-        self._thread = threading.Thread(target=self._run, name="codec-mux", daemon=True)
-        self._thread.start()
+        self._thread: threading.Thread | None = None
+        if not self._defer_flush:
+            self._queue = queue.Queue(maxsize=maxsize)
+            self._thread = threading.Thread(target=self._run, name="codec-mux", daemon=True)
+            self._thread.start()
 
     def _run(self) -> None:
+        assert self._queue is not None
         while True:
             item = self._queue.get()
             if item is None:
@@ -207,11 +213,21 @@ class _AsyncFrameSink:
                 self._error = exc
 
     def write(self, rgb: object, pts_us: int) -> None:
+        if self._defer_flush:
+            self._buffered.append((rgb, pts_us))
+            return
         if self._error is not None:
             raise self._error
+        assert self._queue is not None
         self._queue.put((rgb, pts_us))
 
     def close(self) -> None:
+        if self._defer_flush:
+            for rgb, pts_us in self._buffered:
+                self._writer.write(rgb, pts_us)  # type: ignore[arg-type]
+            self._buffered.clear()
+            return
+        assert self._queue is not None and self._thread is not None
         self._queue.put(None)
         self._thread.join()
         if self._error is not None:
@@ -246,22 +262,27 @@ class ReceiverRuntime:
             with (VideoWriter(self.output / "reconstruction.nut", self.hello.width,
                               self.hello.height, self.hello.fps, uncompressed=True) as writer,
                   ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-rx") as pool):
-                async_sink = _AsyncFrameSink(writer)
+                async_sink = _AsyncFrameSink(
+                    writer,
+                    defer_flush=(self.hello.mode == "live" and len(self.hello.pts_us) <= 600),
+                )
                 try:
-                    lead = default_lazy_render_lead_s(self.hello.capabilities, self.hello.mode, self.hello.delay_ms)
-                    partial_lead = (
-                        0.035
-                        if lead is None
+                    caps = self.hello.capabilities
+                    lazy_render = bool(
+                        (caps.incremental_entropy_decode and self.hello.mode != "live")
+                        or (not caps.incremental_entropy_decode and caps.layers > 1)
+                    )
+                    defer_partial = bool(
+                        not lazy_render
                         and self.hello.mode == "live"
-                        and self.hello.capabilities.incremental_entropy_decode
-                        else None
+                        and caps.incremental_entropy_decode
                     )
                     atomic_policy = (
                         self.cfg.streaming.policy
                         if self.cfg.streaming.policy in ("qp_only", "full_only", "stage5_only", "atomic_stage") else None
                     )
                     playback = Playback(self.hello, self.receiver, async_sink.write,
-                                        lazy_render_lead_s=lead, partial_prefix_lead_s=partial_lead,
+                                        lazy_render=lazy_render, defer_partial_prefix=defer_partial,
                                         atomic_policy=atomic_policy,
                                         max_useful_stage=self.cfg.streaming.max_useful_stage,
                                         overlap_pre_decode=self.cfg.streaming.overlap_pre_decode,

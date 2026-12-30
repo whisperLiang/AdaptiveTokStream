@@ -11,7 +11,7 @@ QP_GRID = (16, 32, 48, 63)
 QP_GRID_LD = tuple(range(8, 64))
 BUDGET_GRID = (1, 2, 3, 4, 5, 6, 7)
 PHT_PRECISIONS = (None, "fp16", "drec")
-NATIVE_VARIANTS = (None, "drec", "matched-drec")
+NATIVE_VARIANTS = (None, "fp16", "drec", "matched-drec")
 
 
 @dataclass(frozen=True, slots=True)

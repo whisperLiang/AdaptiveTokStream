@@ -64,7 +64,7 @@ class PHTTokBackend(PredictiveRuntime):
         drec_spec_mod = None
         orig_load_drec_spec = None
         self.band_interleaved: int = 0
-        if self.precision == "drec" and drec_spec_path.is_file():
+        if drec_spec_path.is_file():
             drec_spec_mod = upstream_import("pht_tok.drec.spec")
             orig_load_drec_spec = drec_spec_mod.load_drec_spec
             local_drec_spec = orig_load_drec_spec(drec_spec_path)
@@ -88,23 +88,24 @@ class PHTTokBackend(PredictiveRuntime):
                     bi_val = int(m.activation_bits.get("band_interleaved", 0))
                     if bi_val != 0:
                         self.band_interleaved = bi_val
-            drec_spec_mod.load_drec_spec = (
-                lambda path=None, _s=local_drec_spec, _orig=orig_load_drec_spec: _s if path is None else _orig(path)
-            )
-            if self.band_interleaved:
-                packer_mod: Any = upstream_import("pht_tok.drec.packer")
-                if not getattr(packer_mod.pack_dmc_ld_drec, "_bi_wrapped", False):
-                    _orig_pack_ld = packer_mod.pack_dmc_ld_drec
+            if self.precision == "drec":
+                drec_spec_mod.load_drec_spec = (
+                    lambda path=None, _s=local_drec_spec, _orig=orig_load_drec_spec: _s if path is None else _orig(path)
+                )
+                if self.band_interleaved:
+                    packer_mod: Any = upstream_import("pht_tok.drec.packer")
+                    if not getattr(packer_mod.pack_dmc_ld_drec, "_bi_wrapped", False):
+                        _orig_pack_ld = packer_mod.pack_dmc_ld_drec
 
-                    def _pack_ld_with_bi(sd: Any, spec: Any, skip_th: float, dev: Any) -> Any:
-                        tensors, ints = _orig_pack_ld(sd, spec, skip_th, dev)
-                        bi_val = int(spec.activation_bits.get("band_interleaved", 0))
-                        if bi_val != 0:
-                            ints["band_interleaved"] = bi_val
-                        return tensors, ints
+                        def _pack_ld_with_bi(sd: Any, spec: Any, skip_th: float, dev: Any) -> Any:
+                            tensors, ints = _orig_pack_ld(sd, spec, skip_th, dev)
+                            bi_val = int(spec.activation_bits.get("band_interleaved", 0))
+                            if bi_val != 0:
+                                ints["band_interleaved"] = bi_val
+                            return tensors, ints
 
-                    _pack_ld_with_bi._bi_wrapped = True  # type: ignore[attr-defined]
-                    packer_mod.pack_dmc_ld_drec = _pack_ld_with_bi
+                        _pack_ld_with_bi._bi_wrapped = True  # type: ignore[attr-defined]
+                        packer_mod.pack_dmc_ld_drec = _pack_ld_with_bi
         try:
             self.endpoint = api.PHTTok(
                 backend=self.mode_name,
@@ -260,6 +261,8 @@ class PHTEncoder:
         self.backend = backend
         self.lane = CudaLane(backend.torch, backend.device)
         self.peer = backend.endpoint.create_pht_encoder()
+        if backend.band_interleaved and hasattr(self.peer.adapter.proxy, "set_band_interleaved"):
+            self.peer.adapter.proxy.set_band_interleaved(int(backend.band_interleaved))
         self._layout_cache: dict[tuple[int, int], Any] = {}
         _attach_layout_cache(
             self.peer, self._layout_cache,
@@ -279,7 +282,8 @@ class PHTEncoder:
             raise ValueError("per-unit reference_stage must lie in [1, capabilities.reference_stage]")
         reference = 1 if intra else chosen_ref
         with self.lane.activate():
-            yuv = b.to_yuv(b.torch.from_numpy(frames.frames), len(frames.frame_ids), b.device)
+            rgb = b.torch.from_numpy(frames.frames).to(b.device).float().div_(255)
+            yuv = b.to_yuv(rgb, len(frames.frame_ids), b.device)
             chunk = (self.peer.encode_intra(yuv, qp, start) if intra else
                      self.peer.encode_chunk_once(yuv, qp, start, reference, mode=b.mode, reset=reset))
             self.lane.stream.synchronize()
@@ -306,6 +310,8 @@ class PHTDecoder:
         self.backend = backend
         self.lane = CudaLane(backend.torch, backend.device)
         self.peer = backend.endpoint.create_pht_decoder()
+        if backend.band_interleaved and hasattr(self.peer.adapter.proxy, "set_band_interleaved"):
+            self.peer.adapter.proxy.set_band_interleaved(int(backend.band_interleaved))
         self._layout_cache: dict[tuple[int, int], Any] = {}
         _attach_layout_cache(
             self.peer, self._layout_cache,

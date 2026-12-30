@@ -17,7 +17,7 @@ from .config import Config
 from .estimator import OfflineRDEstimator, OracleEstimator, QualityEstimator, StagePriorEstimator
 from .media import FrameAssembler, PreparedVideo, VideoWriter, write_json
 from .network import BandwidthTrace, TraceLink, Transfer
-from .playback import Playback, default_lazy_render_lead_s
+from .playback import Playback
 from .protocol import (
     DATA,
     EOS,
@@ -55,7 +55,7 @@ def scheduler_for(cfg: Config, prior_path: Path | None, rd_path: Path | None,
         quality = rd_type.load(prior, rd_path, codec, asset_key)
     if policy is Policy.ORACLE and rd_path is None:
         raise ValueError("restricted oracle requires real offline RD evidence")
-    lead = min(1.25, max(0.25, 0.60 * cfg.streaming.delay_ms / 1000)) if mode == "vod" else 0.25
+    lead = 0.60 * cfg.streaming.delay_ms / 1000 if mode == "vod" else cfg.streaming.delay_ms / 1000
     return AdaptiveScheduler(policy, quality, prior, fixed_stage=cfg.streaming.fixed_stage,
                              horizon_ms=cfg.streaming.horizon_ms, vod=mode == "vod",
                              safe_buffer_s=cfg.streaming.vod_safe_buffer_s,
@@ -118,10 +118,16 @@ class Simulation:
         max_units = self.tx.max_units
         receiver = ProgressiveReceiver(decoder, backend.identity, backend.capabilities,
                                        cfg.streaming.max_bytes, max_units)
-        lead = default_lazy_render_lead_s(backend.capabilities, hello.mode, hello.delay_ms)
+        caps = backend.capabilities
+        lazy_render = bool(
+            (caps.incremental_entropy_decode and hello.mode != "live")
+            or (not caps.incremental_entropy_decode and caps.layers > 1)
+        )
+        defer_partial = bool(not lazy_render and hello.mode == "live" and caps.incremental_entropy_decode)
         atomic_policy = cfg.streaming.policy if scheduler.policy.atomic_delivery else None
         locked = scheduler.locked_stages if scheduler.policy is Policy.ATOMIC_STAGE else None
-        self.play = Playback(hello, receiver, sink, lazy_render_lead_s=lead,
+        self.play = Playback(hello, receiver, sink, lazy_render=lazy_render,
+                             defer_partial_prefix=defer_partial,
                              atomic_policy=atomic_policy, locked_stages=locked,
                              max_useful_stage=cfg.streaming.max_useful_stage,
                              overlap_pre_decode=cfg.streaming.overlap_pre_decode,

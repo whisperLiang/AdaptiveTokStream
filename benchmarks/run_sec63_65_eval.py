@@ -21,7 +21,7 @@ Stages:
                    (complements existing Sumi & Native-MAE in artifacts/sumi_real_traces/high_headroom_8mbps)
 
 Usage:
-  SUMI_NATIVE_PYTHON=/home/whisperliang/CP-AdapTok/.venv-native/bin/python \
+  SUMI_NATIVE_PYTHON=<path-to-cuda-venv>/bin/python \
     .venv/bin/python -m benchmarks.run_sec63_65_eval --stages all
 """
 

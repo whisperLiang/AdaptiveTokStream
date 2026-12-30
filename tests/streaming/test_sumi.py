@@ -529,7 +529,7 @@ def test_opportunistic_r2_budget_split_and_playback_suffix_coalescing() -> None:
     hello = Hello(1, codec_id, caps, 16, 16, Fraction(30), (0, 33_333, 66_666, 99_999, 133_332, 166_665), "live", 150)
     rx = ProgressiveReceiver(fdec, codec_id, caps)
     pb = Playback(
-        hello, rx, lazy_render_lead_s=0.032,
+        hello, rx, lazy_render=True,
         overlap_pre_decode=True, adaptive_suffix=True, opportunistic_suffix=True,
     )
     intra = UnitDescriptor(0, (0,), (0,), 16, 16, codec_id, (PrefixPoint(1, 100),), 48, 0, 1, True, None)

@@ -29,7 +29,7 @@ from .mae_rc import (
     MaeTrendlineEstimator,
 )
 from .media import FrameAssembler, VideoWriter, write_json
-from .playback import Playback, default_lazy_render_lead_s, summarize_e2e_latencies
+from .playback import Playback, summarize_e2e_latencies
 from .protocol import (
     ACK,
     DATA,
@@ -167,21 +167,21 @@ class UdpReceiverRuntime:
                 ) as writer,
                 ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-rx") as pool,
             ):
-                async_sink = _AsyncFrameSink(writer)
+                async_sink = _AsyncFrameSink(
+                    writer,
+                    defer_flush=(self.hello.mode == "live" and len(self.hello.pts_us) <= 600),
+                )
                 try:
-                    lead = (
-                        0.032
-                        if self.cfg.streaming.cancel_post_encode_opt and self.hello.mode == "live"
-                        else default_lazy_render_lead_s(
-                            self.hello.capabilities, self.hello.mode, self.hello.delay_ms
-                        )
+                    caps = self.hello.capabilities
+                    lazy_render = bool(
+                        (self.cfg.streaming.cancel_post_encode_opt and self.hello.mode == "live")
+                        or (caps.incremental_entropy_decode and self.hello.mode != "live")
+                        or (not caps.incremental_entropy_decode and caps.layers > 1)
                     )
-                    partial_lead = (
-                        0.035
-                        if lead is None
+                    defer_partial = bool(
+                        not lazy_render
                         and self.hello.mode == "live"
-                        and self.hello.capabilities.incremental_entropy_decode
-                        else None
+                        and caps.incremental_entropy_decode
                     )
                     atomic_policy = (
                         self.cfg.streaming.policy
@@ -192,8 +192,8 @@ class UdpReceiverRuntime:
                         self.hello,
                         self.receiver,
                         async_sink.write,
-                        lazy_render_lead_s=lead,
-                        partial_prefix_lead_s=partial_lead,
+                        lazy_render=lazy_render,
+                        defer_partial_prefix=defer_partial,
                         atomic_policy=atomic_policy,
                         max_useful_stage=self.cfg.streaming.max_useful_stage,
                         overlap_pre_decode=self.cfg.streaming.overlap_pre_decode,
@@ -554,6 +554,8 @@ class UdpSenderRuntime:
         self._mae_last_fb_at = -1.0
         self._mae_prev_retrans = 0
         self._mae_probe_recover_events = 0
+        self._wake_r: int | None = None
+        self._wake_w: int | None = None
 
     def _negotiate_hello(self) -> None:
         _configure_udp_socket(self.sock)
@@ -598,10 +600,22 @@ class UdpSenderRuntime:
         self.start = time.monotonic()
         if isinstance(self.output, Path):
             write_json(self.output / "media_clock.json", {"mono_start": self.start})
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-tx") as pool:
-            self._loop(pool)
-        if self.encoder is not None:
-            self.encoder.close()
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
+        try:
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="codec-tx") as pool:
+                self._loop(pool)
+        finally:
+            if self.encoder is not None:
+                self.encoder.close()
+            for fd in (self._wake_r, self._wake_w):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            self._wake_r = self._wake_w = None
         final_ti = self.cc.telemetry_dict(
             self.udp.queued_bytes(),
             len(self.udp.unacked),
@@ -759,12 +773,13 @@ class UdpSenderRuntime:
             else (0.005 if adaptive_suffix else 0.0)
         )
         cancel_next = adaptive_suffix and (not opportunistic or multi_unit_backlog)
+        est_dec_s = self.tx.decoder_ms / 1000.0 if self.tx.decoder_ms > 0.0 else 0.5 * frame_period_s
         cancelled = self.udp.prune_expired_optional(
             deadlines,
             now,
             eff_rate,
             self.cc.srtt_ms / 2000.0,
-            max(self.tx.decoder_ms, 14.0) / 1000.0 + suffix_dec_margin,
+            est_dec_s + suffix_dec_margin,
             stage_bounds=stage_bounds,
             cancel_when_next_queued=cancel_next,
             self_slack_margin_s=(2.0 * rttvar_s) if opportunistic else (0.025 if adaptive_suffix else 0.0),
@@ -1010,8 +1025,14 @@ class UdpSenderRuntime:
         wait_s = 0.0015
         if self._mae_prober is not None and self._mae_prober.is_probing(now):
             wait_s = min(0.0005, max(0.00005, self._mae_prober.next_probe_time(now) - now))
-        ready, _, _ = select.select([self.sock], [], [], wait_s)
-        if not ready:
+        rlist = [self.sock] if self._wake_r is None else [self.sock, self._wake_r]
+        ready, _, _ = select.select(rlist, [], [], wait_s)
+        if self._wake_r is not None and self._wake_r in ready:
+            try:
+                os.read(self._wake_r, 64)
+            except OSError:
+                pass
+        if self.sock not in ready:
             return
         for _ in range(32):
             try:
@@ -1211,6 +1232,18 @@ class UdpSenderRuntime:
             self._prune_expired_opt(now)
             self._sync_telemetry(now)
 
+    def _execute_encode(self, frames, *, qp: int | None, force_intra: bool, reference_stage: int | None = None) -> EncodedUnit:
+        try:
+            if reference_stage is not None:
+                return self.encoder.encode(frames, qp=qp, force_intra=force_intra, reference_stage=reference_stage)
+            return self.encoder.encode(frames, qp=qp, force_intra=force_intra)
+        finally:
+            if self._wake_w is not None:
+                try:
+                    os.write(self._wake_w, b"\x01")
+                except OSError:
+                    pass
+
     def _offer_live(self, pool: ThreadPoolExecutor, now: float) -> None:
         if self.tx.eos:
             return
@@ -1279,7 +1312,7 @@ class UdpSenderRuntime:
             })
             if dyn_ref:
                 self.encode = pool.submit(
-                    self.encoder.encode, frames, qp=qp, force_intra=intra, reference_stage=ref_stage
+                    self._execute_encode, frames, qp=qp, force_intra=intra, reference_stage=ref_stage
                 )
             else:
-                self.encode = pool.submit(self.encoder.encode, frames, qp=qp, force_intra=intra)
+                self.encode = pool.submit(self._execute_encode, frames, qp=qp, force_intra=intra)

@@ -121,7 +121,7 @@ def test_playback_live_dead_frame_downgrades_to_commit_only_and_logs_split_queue
             pass
 
     rx = ProgressiveReceiver(StubDecoder(), _stub_identity(), caps)
-    play = Playback(hello, rx, lazy_render_lead_s=0.25)
+    play = Playback(hello, rx, lazy_render=True)
     # Seed render time tracker with 120 ms renders
     for _ in range(4):
         play.service_tracker.record(1, render=True, elapsed_ms=120.0)

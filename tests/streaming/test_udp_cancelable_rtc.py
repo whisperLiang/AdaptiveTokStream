@@ -500,7 +500,9 @@ def test_playback_lazy_render_skips_intermediate_kref1_stages() -> None:
     hello = Hello(1, backend.identity, backend.capabilities, 16, 16, Fraction(30), pts, "live", 200)
     dec = _DummyDec()
     rx = ProgressiveReceiver(dec, backend.identity, backend.capabilities)
-    pb = Playback(hello, rx, lazy_render_lead_s=0.032)
+    pb = Playback(hello, rx, lazy_render=True)
+    for _ in range(2):
+        pb.service_tracker.record(1, render=True, elapsed_ms=15.0, single_pass=True)
 
     u_intra = enc.encode(FrameBatch(np.zeros((1, 3, 16, 16), dtype=np.uint8), (0,), (0,)), qp=16, force_intra=True)
     u_inter = enc.encode(FrameBatch(np.zeros((1, 3, 16, 16), dtype=np.uint8), (1,), (33_333,)), qp=48, force_intra=False)
@@ -594,7 +596,9 @@ def test_playback_lazy_render_yields_when_rendered_and_next_unit_decodable() -> 
     hello = Hello(1, backend.identity, backend.capabilities, 16, 16, Fraction(30), pts, "live", 200)
     dec = _DummyDec()
     rx = ProgressiveReceiver(dec, backend.identity, backend.capabilities)
-    pb = Playback(hello, rx, lazy_render_lead_s=0.032)
+    pb = Playback(hello, rx, lazy_render=True)
+    for _ in range(2):
+        pb.service_tracker.record(1, render=True, elapsed_ms=15.0, single_pass=True)
 
     u0 = enc.encode(FrameBatch(np.zeros((1, 3, 16, 16), dtype=np.uint8), (0,), (0,)), qp=16, force_intra=True)
     u1 = enc.encode(FrameBatch(np.zeros((1, 3, 16, 16), dtype=np.uint8), (1,), (33_333,)), qp=48, force_intra=False)
@@ -853,7 +857,9 @@ def test_playback_lazy_render_fuses_commit_and_render_for_kref5() -> None:
     caps = CodecCapabilities(1, 8, 5, (32,), incremental_entropy_decode=True)
     hello = Hello(1, ident, caps, 16, 16, Fraction(30), (0, 33_333), "live", 200)
     rx = ProgressiveReceiver(_DummyDec(), ident, caps)
-    pb = Playback(hello, rx, lazy_render_lead_s=0.032)
+    pb = Playback(hello, rx, lazy_render=True)
+    for _ in range(2):
+        pb.service_tracker.record(5, render=True, elapsed_ms=15.0, single_pass=True)
 
     intra = UnitDescriptor(0, (0,), (0,), 16, 16, ident, (PrefixPoint(1, 10, 0),), 32, 0, 1, True, None)
     pb.begin_unit(intra)
@@ -865,7 +871,9 @@ def test_playback_lazy_render_fuses_commit_and_render_for_kref5() -> None:
     # Dynamic per-frame k_ref=1 with large slack still defers RGB render (render=False)
     hello3 = Hello(1, ident, caps, 16, 16, Fraction(30), (0, 33_333, 66_666), "live", 200)
     rx3 = ProgressiveReceiver(_DummyDec(), ident, caps)
-    pb3 = Playback(hello3, rx3, lazy_render_lead_s=0.032)
+    pb3 = Playback(hello3, rx3, lazy_render=True)
+    for _ in range(2):
+        pb3.service_tracker.record(1, render=True, elapsed_ms=15.0, single_pass=True)
     pb3.begin_unit(intra)
     pb3.begin_unit(u_k5)
     u_k1 = UnitDescriptor(2, (2,), (66_666,), 16, 16, ident, prefixes, 32, 0, 1, False, ReferenceDependency(1, 0))
@@ -1154,7 +1162,9 @@ def test_playback_lazy_render_fuses_at_max_useful_stage_and_waits_for_kref5_tail
     caps = CodecCapabilities(1, 8, 5, (32,), incremental_entropy_decode=True)
     hello = Hello(1, ident, caps, 16, 16, Fraction(30), (0, 33_333, 66_666), "live", 200)
     rx = ProgressiveReceiver(_DummyDec(), ident, caps)
-    pb = Playback(hello, rx, lazy_render_lead_s=0.032, max_useful_stage=5)
+    pb = Playback(hello, rx, lazy_render=True, max_useful_stage=5)
+    for _ in range(2):
+        pb.service_tracker.record(5, render=True, elapsed_ms=15.0, single_pass=True)
 
     intra = UnitDescriptor(0, (0,), (0,), 16, 16, ident, (PrefixPoint(1, 10, 0),), 32, 0, 1, True, None)
     prefixes = tuple(PrefixPoint(s, s * 10, 0) for s in range(1, 9))
@@ -1252,8 +1262,8 @@ def test_overlap_pre_decode_single_shot_stage5_only_and_deadline_mpc() -> None:
     u2 = UnitDescriptor(2, (2,), (66_666,), 16, 16, ident, prefixes, 32, 0, 5, False, ReferenceDependency(1, 0))
 
     for mode_kwargs in (
-        {"atomic_policy": "stage5_only", "lazy_render_lead_s": None, "partial_prefix_lead_s": 0.035},
-        {"atomic_policy": None, "lazy_render_lead_s": 0.032, "max_useful_stage": 5},
+        {"atomic_policy": "stage5_only", "lazy_render": False, "defer_partial_prefix": True},
+        {"atomic_policy": None, "lazy_render": True, "max_useful_stage": 5},
     ):
         dec = _FakeIncDec()
         rx = ProgressiveReceiver(dec, ident, caps)
@@ -1501,7 +1511,7 @@ def test_adaptive_suffix_one_shot_eval_and_playback_freeride_no_pass3() -> None:
 
     dec = _FakeIncDec()
     rx = ProgressiveReceiver(dec, ident, caps)
-    pb = Playback(hello, rx, lazy_render_lead_s=0.032, overlap_pre_decode=True, adaptive_suffix=True)
+    pb = Playback(hello, rx, lazy_render=True, overlap_pre_decode=True, adaptive_suffix=True)
     pb.begin_unit(intra)
     pb.receive(ProgressivePacket(1, 0, 0, b"a" * 10), now=0.001)
     j0 = pb.decode_ready(0.001)

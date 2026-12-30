@@ -26,6 +26,7 @@ from .predictive import CudaLane, PredictiveRuntime, PredictiveTimeline, weight_
 from .upstream import MAIN, PHT_TOK, read_json, upstream_import, verify_hash
 
 _DREC_VARIANTS = ("drec", "matched-drec")
+_PHT_TOK_VARIANTS = ("fp16", "drec", "matched-drec")
 
 
 def _official_stock_weights(root: Path, mode: str, checkpoint: Path) -> tuple[Path, tuple[str, ...]]:
@@ -41,11 +42,12 @@ class NativeDCVCBackend(PredictiveRuntime):
         self.mode = name.removeprefix("native_")
         self.variant = variant
         self.use_drec = variant in _DREC_VARIANTS
-        family = "pht_tok" if self.use_drec else "native"
+        self.use_pht_tok = variant in _PHT_TOK_VARIANTS
+        family = "pht_tok" if self.use_pht_tok else "native"
         super().__init__(family, device)
         self.capabilities = capabilities
-        if self.use_drec:
-            self._configure_drec(name, checkpoint, variant)
+        if self.use_pht_tok:
+            self._configure_pht_tok(name, checkpoint, variant)
         else:
             self.native = upstream_import("baselines.dcvc_uf.native")
             self.nal_type = upstream_import("baselines.dcvc_uf.official").NativeNAL
@@ -58,16 +60,26 @@ class NativeDCVCBackend(PredictiveRuntime):
                 raise ValueError("DCVC capability does not match the locked native unit size")
             self.identity = CodecIdentity(name, "official", MAIN, self.hashes, f"dcvc-uf-nal-s{self.skip}")
 
-    def _configure_drec(self, name: str, checkpoint: Path, variant: str | None) -> None:
+    def _configure_pht_tok(self, name: str, checkpoint: Path, variant: str | None) -> None:
         config = upstream_import("pht_tok.config")
         self.native = upstream_import("pht_tok.native.adapter")
         self.nal_type = upstream_import("pht_tok.native.wire").NativeNAL
         self.unit_type = upstream_import("pht_tok.native.units").Unit
-        spec = upstream_import("pht_tok.drec.spec").load_drec_spec()
         self.skip = config.SKIP_THRESHOLD
         self.reset_interval = config.RESET_INTERVAL
         if config.NATIVE_FRAMES[self.mode] != self.capabilities.frames_per_unit:
             raise ValueError("DCVC capability does not match the locked native unit size")
+        if variant == "fp16":
+            filename = config.official_video_filename(self.mode)
+            self.weights, self.hashes = _official_stock_weights(self.root, self.mode, checkpoint)
+            self.drec_networks = partial(
+                self.native.NativeNetworks, video_filename=filename, precision="fp16",
+                weight_hashes=self.hashes,
+            )
+            bitstream_config = f"dcvc-uf-nal-s{self.skip}-fp16"
+            self.identity = CodecIdentity(name, "fp16", PHT_TOK, self.hashes, bitstream_config)
+            return
+        spec = upstream_import("pht_tok.drec.spec").load_drec_spec()
         filename = None
         if variant == "matched-drec":
             weights = weight_directory(checkpoint, config.CHECKPOINT_FILENAMES[self.mode])
@@ -87,7 +99,7 @@ class NativeDCVCBackend(PredictiveRuntime):
         self.identity = CodecIdentity(name, variant or "drec", PHT_TOK, self.hashes, bitstream_config)
 
     def networks(self) -> Any:
-        factory = self.drec_networks if self.use_drec else self.native.NativeNetworks
+        factory = self.drec_networks if self.use_pht_tok else self.native.NativeNetworks
         return self.load_networks(factory, self.weights, self.mode, self.skip)
 
     def reference_digest(self, peer: Any, reset_or_intra: bool) -> str:
@@ -133,7 +145,7 @@ class NativeEncoder:
         if intra:
             self.nal = b.nal_type()
         with self.lane.activate():
-            rgb = b.torch.from_numpy(frames.frames).to(b.device, dtype=b.torch.float32).div_(255)
+            rgb = b.torch.from_numpy(frames.frames).to(b.device).float().div_(255)
             packet = self.peer.encode(rgb, plan, qp)
             self.lane.stream.synchronize()
         encoded = time.perf_counter()

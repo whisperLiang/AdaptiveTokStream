@@ -21,7 +21,7 @@ from sumi.estimator import StagePriorEstimator
 from sumi.media import PreparedVideo
 from sumi.metrics import compute_vmaf
 from sumi.network import BandwidthTrace
-from sumi.playback import default_lazy_render_lead_s
+from sumi.playback import Playback
 from sumi.protocol import CodecIdentity, Hello, data_wire_bytes
 from sumi.scheduler import AdaptiveScheduler, Policy
 from sumi.socket_runtime import _linux_tcp_telemetry
@@ -35,16 +35,18 @@ def test_network_config_pacing_and_bias() -> None:
 
 
 def test_linux_tcp_telemetry_on_loopback() -> None:
-    with socket.create_server(("127.0.0.1", 0)) as srv:
-        with socket.create_connection(srv.getsockname(), timeout=5) as cli:
-            acc, _ = srv.accept()
-            with acc:
-                cli.sendall(b"hello" * 2048)
-                acc.recv(10240)
-                ti = _linux_tcp_telemetry(cli)
-                assert ti is not None
-                assert ti["bytes_sent"] >= 10240
-                assert ti["rtt_ms"] >= 0.0
+    with (
+        socket.create_server(("127.0.0.1", 0)) as srv,
+        socket.create_connection(srv.getsockname(), timeout=5) as cli,
+    ):
+        acc, _ = srv.accept()
+        with acc:
+            cli.sendall(b"hello" * 2048)
+            acc.recv(10240)
+            ti = _linux_tcp_telemetry(cli)
+            assert ti is not None
+            assert ti["bytes_sent"] >= 10240
+            assert ti["rtt_ms"] >= 0.0
 
 
 def test_compute_vmaf_returns_scores() -> None:
@@ -110,9 +112,43 @@ def test_choose_encoding_plan_survival_and_no_max_qp_partial_ref() -> None:
 
 
 def test_live_incremental_decode_renders_single_pass() -> None:
+    from fractions import Fraction
+
+    from sumi.backends.contracts import CodecIdentity
+    from sumi.buffer import ByteRanges, ProgressiveReceiver, UnitState
+    from sumi.protocol import Hello
+
+    class _NoopDec:
+        def decode_prefix(self, *a, **kw):
+            raise NotImplementedError
+
+        def commit(self, *a, **kw):
+            pass
+
+        def close(self) -> None:
+            pass
+
     caps = CodecCapabilities(1, 8, 5, (16, 32, 48, 63), incremental_entropy_decode=True)
-    assert default_lazy_render_lead_s(caps, "live", 400) is None
-    assert default_lazy_render_lead_s(caps, "vod", 400) == 0.06
+    cid = CodecIdentity("pht_ld", "drec", "0" * 40, ("0" * 64,), "cfg")
+    hello_live = Hello(1, cid, caps, 1920, 1080, Fraction(30), (0, 33_333), "live", 400)
+    pb_live = Playback(hello_live, ProgressiveReceiver(_NoopDec(), cid, caps), lazy_render=True)
+    # Warmed up with 65 ms edge GPU (e.g., Orin NX) decode latency: lead adapts automatically (> 85 ms)
+    for _ in range(4):
+        pb_live.service_tracker.record(5, render=True, elapsed_ms=65.0, single_pass=True)
+    desc = UnitDescriptor(
+        unit_id=1, frame_ids=(1,), pts_us=(33_333,), codec=cid, qp=32,
+        is_intra=False, dependency=ReferenceDependency(0, 1), reference_stage=2, reference_version=1,
+        width=1920, height=1080, prefixes=(PrefixPoint(1, 2000, 0), PrefixPoint(2, 4000, 0)),
+    )
+    st = UnitState(desc, ByteRanges(4000))
+    # Cold-start: live playback never holds frames back (lead == full delay_s)
+    pb_cold = Playback(hello_live, ProgressiveReceiver(_NoopDec(), cid, caps), lazy_render=True)
+    assert pb_cold._effective_lazy_lead_s(st, 2) == 0.4
+    assert pb_cold._emergency_partial_lead_s(st) == 0.4
+    # Warmed up with 65 ms edge GPU (e.g., Orin NX): leads adapt dynamically (> 85 ms)
+    assert pb_live._effective_lazy_lead_s(st, 2) >= 0.085
+    assert pb_live._emergency_partial_lead_s(st) >= 0.075
+    assert pb_live._effective_partial_prefix_lead_s(st, 2) >= 0.085
 
 
 def test_choose_encoding_plan_decouples_min_qp_survival_from_transient_unconfirmed() -> None:

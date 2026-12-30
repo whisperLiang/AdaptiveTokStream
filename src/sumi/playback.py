@@ -41,15 +41,6 @@ def _display_status(stage: int, displayed_from: int | None, state: UnitState | N
     return "normal"
 
 
-def default_lazy_render_lead_s(caps, mode: str, delay_ms: int) -> float | None:
-    """Compute receiver lazy-render lead time from codec capabilities and playout delay."""
-    if caps.incremental_entropy_decode:
-        return None if mode == "live" else 0.06
-    if caps.layers > 1:
-        return min(1.25, max(0.25, 0.60 * delay_ms / 1000)) if mode == "vod" else 0.25
-    return None
-
-
 class DecodeServiceTracker:
     """Online service-time estimator separating Pass-1, commit_only, single-pass, and Pass-2 renders."""
 
@@ -111,12 +102,12 @@ class DecodeServiceTracker:
                 return self._quantile(bucket, q)
         return self._quantile(self._render_all, q)
 
-    def single_pass_render_ms(self, *, p95: bool = False) -> float:
+    def single_pass_render_ms(self, *, p95: bool = False, min_samples: int = 2) -> float:
         q = 0.95 if p95 else 0.50
-        if len(self._render_all) < 2:
+        if len(self._render_all) < min_samples:
             # Cold-start catch-up (e.g. f1..f5 after Frame-0 I-frame): commit_only P-frame
             # samples provide a strict lower bound on single-pass render time (never I-frames).
-            if len(self._commit) >= 2:
+            if len(self._commit) >= min_samples:
                 return self._quantile(self._commit, q)
             return 0.0
         if self._render_single:
@@ -129,8 +120,8 @@ class DecodeServiceTracker:
             return self._quantile(self._commit, q)
         return self._quantile(self._render_all, q)
 
-    def pass2_render_ms(self, *, p95: bool = False) -> float:
-        if len(self._render_all) < 2:
+    def pass2_render_ms(self, *, p95: bool = False, min_samples: int = 2) -> float:
+        if len(self._render_all) < min_samples:
             return 0.0
         q = 0.95 if p95 else 0.50
         if self._render_pass2:
@@ -141,8 +132,8 @@ class DecodeServiceTracker:
 class Playback:
     def __init__(self, hello: Hello, receiver: ProgressiveReceiver,
                  sink: Callable[[Any, int], None] | None = None, *,
-                 lazy_render_lead_s: float | None = None,
-                 partial_prefix_lead_s: float | None = None,
+                 lazy_render: bool = False,
+                 defer_partial_prefix: bool = False,
                  atomic_policy: str | None = None,
                  locked_stages: dict[int, int] | None = None,
                  max_useful_stage: int | None = None,
@@ -152,8 +143,8 @@ class Playback:
         self.hello = hello
         self.receiver = receiver
         self.sink = sink
-        self.lazy_render_lead_s = lazy_render_lead_s
-        self.partial_prefix_lead_s = partial_prefix_lead_s
+        self.lazy_render = bool(lazy_render)
+        self.defer_partial_prefix = bool(defer_partial_prefix)
         self.atomic_policy = atomic_policy
         self.locked_stages = locked_stages
         self.max_useful_stage = max_useful_stage
@@ -233,19 +224,54 @@ class Playback:
         if gap_s <= 0.0:
             return 0.0
         ref_ready = self._ref_ready_at.get(state.descriptor.unit_id, state.prefix_ready_at)
-        dec_guard = max(eff_lead, self._est_render_s(state, p95=True) + frame_period_s)
+        dec_guard = max(eff_lead, self._est_render_s(state, p95=True, min_samples=1) + frame_period_s)
         return min(due - dec_guard, ref_ready + gap_s)
 
     def _is_multi_session_progressive(self) -> bool:
         caps = self.receiver.capabilities
         return (not caps.incremental_entropy_decode) and caps.layers > 1
 
+    def _frame_period_s(self) -> float:
+        return 1.0 / max(1.0, float(self.hello.fps))
+
+    def _measured_render_lead_s(self, state: UnitState, target: int) -> float:
+        """Device-agnostic render lead derived purely from online-measured p95 decode time."""
+        c_p95_s = (
+            self.service_tracker.render_ms(target, p95=True) / 1000.0
+            if self._is_multi_session_progressive()
+            else self._est_render_s(state, p95=True, min_samples=1)
+        )
+        if c_p95_s <= 0.0:
+            return 0.0
+        return 1.25 * c_p95_s + 0.25 * self._frame_period_s()
+
+    def _emergency_partial_lead_s(self, state: UnitState) -> float:
+        c_p95_s = self._est_render_s(state, p95=True, min_samples=1)
+        if c_p95_s > 0.0:
+            return 1.20 * c_p95_s
+        return max(self._frame_period_s(), float(self.hello.delay_ms) / 1000.0)
+
+    def _effective_partial_prefix_lead_s(self, state: UnitState, target: int) -> float:
+        measured = self._measured_render_lead_s(state, target)
+        if measured > 0.0:
+            return measured
+        return max(self._frame_period_s(), float(self.hello.delay_ms) / 1000.0)
+
     def _effective_lazy_lead_s(self, state: UnitState, target: int) -> float:
-        base_lead = self.lazy_render_lead_s or 0.0
-        if not self._is_multi_session_progressive() or not self.service_tracker.has_render_samples():
+        frame_period_s = self._frame_period_s()
+        delay_s = float(self.hello.delay_ms) / 1000.0
+        if not self._is_multi_session_progressive():
+            measured = self._measured_render_lead_s(state, target)
+            if measured > 0.0:
+                return measured
+            # Cold start before online decode timing is observed: never hold live frames back.
+            return delay_s if self.hello.mode == "live" else max(2.0 * frame_period_s, 0.15 * delay_s)
+
+        base_lead = 0.60 * delay_s if self.hello.mode == "vod" else delay_s
+        if not self.service_tracker.has_render_samples():
             return base_lead
         c_p95_s = self.service_tracker.render_ms(target, p95=True) / 1000.0
-        if c_p95_s <= 0.005:
+        if c_p95_s <= 0.0:
             return base_lead
         d = state.descriptor
         chunk_dur_s = max(1e-4, d.valid_frames / float(self.hello.fps))
@@ -261,10 +287,10 @@ class Playback:
             # (rho < 0.75); otherwise preserve full pre-render headroom so VOD playout never stalls.
             if c_p95_s >= 0.75 * chunk_dur_s:
                 return base_lead
-            needed = c_p95_s * (2.0 + 0.85 * max(0, queued_ahead - 1)) + 0.12
-            return min(base_lead, max(0.35, needed))
-        needed = c_p95_s * (1.30 + 0.35 * max(0, queued_ahead - 1)) + 0.04
-        return min(max(base_lead, 0.35), max(0.18, needed))
+            needed = c_p95_s * (2.0 + 0.85 * max(0, queued_ahead - 1)) + chunk_dur_s
+            return min(base_lead, max(2.0 * chunk_dur_s, needed))
+        needed = c_p95_s * (1.30 + 0.35 * max(0, queued_ahead - 1)) + frame_period_s
+        return max(base_lead, needed)
 
     def nominal(self, frame: int) -> float:
         return self.hello.delay_ms / 1000 + (self.hello.pts_us[frame] - self.hello.pts_us[0]) / 1e6
@@ -284,8 +310,7 @@ class Playback:
         return max(d.reference_stage, min(d.full_stage, self.max_useful_stage))
 
     def _lazy_render_wakeup(self, *, now: float | None = None) -> float:
-        lead = self.lazy_render_lead_s if self.lazy_render_lead_s is not None else self.partial_prefix_lead_s
-        if lead is None or self.receiver.in_flight is not None:
+        if (not self.lazy_render and not self.defer_partial_prefix) or self.receiver.in_flight is not None:
             return inf
         wakeup = inf
         for state in self.receiver.states.values():
@@ -296,7 +321,7 @@ class Playback:
             target = state.received_stage
             if target < self._min_decodable_stage(state):
                 continue
-            if self.lazy_render_lead_s is None and (
+            if not self.lazy_render and (
                 state.descriptor.reference_stage <= 0 or target >= state.descriptor.reference_stage
             ):
                 continue
@@ -310,7 +335,7 @@ class Playback:
             ):
                 continue
             if (
-                self.lazy_render_lead_s is not None
+                self.lazy_render
                 and self.hello.mode == "live"
                 and state.descriptor.reference_stage > 0
                 and target < state.descriptor.reference_stage
@@ -320,17 +345,17 @@ class Playback:
             if target > state.decoded_stage or state.frames is None:
                 due = self.nominal(state.descriptor.frame_ids[0]) + self.stall_seconds
                 eff_lead = (
-                    min(lead, 0.018)
+                    self._emergency_partial_lead_s(state)
                     if (
-                        self.lazy_render_lead_s is not None
+                        self.lazy_render
                         and self.hello.mode == "live"
                         and state.descriptor.reference_stage > 0
                         and target < state.descriptor.reference_stage
                     )
                     else (
                         self._effective_lazy_lead_s(state, target)
-                        if self.lazy_render_lead_s is not None
-                        else lead
+                        if self.lazy_render
+                        else self._effective_partial_prefix_lead_s(state, target)
                     )
                 )
                 if (
@@ -434,11 +459,11 @@ class Playback:
             return self.locked_stages.get(state.descriptor.unit_id, state.descriptor.full_stage)
         return 1
 
-    def _est_render_s(self, state: UnitState, *, p95: bool = False) -> float:
+    def _est_render_s(self, state: UnitState, *, p95: bool = False, min_samples: int = 2) -> float:
         ms = (
-            self.service_tracker.single_pass_render_ms(p95=p95)
+            self.service_tracker.single_pass_render_ms(p95=p95, min_samples=min_samples)
             if state.decoded_stage == 0
-            else self.service_tracker.pass2_render_ms(p95=p95)
+            else self.service_tracker.pass2_render_ms(p95=p95, min_samples=min_samples)
         )
         return ms / 1000.0
 
@@ -500,7 +525,7 @@ class Playback:
 
     def _decode_eligible_at(self, state: UnitState, target: int, render: bool, now: float) -> float:
         ready_at = state.prefix_ready_at
-        if not render or self.lazy_render_lead_s is None:
+        if not render or not self.lazy_render:
             return ready_at
         d = state.descriptor
         if self.receiver.capabilities.incremental_entropy_decode and (
@@ -524,7 +549,8 @@ class Playback:
                 for uid, other in self.receiver.states.items()
             )
         )
-        if state.frames is not None and (self.adaptive_suffix or next_unit_started or (due - now) < 0.015):
+        rerender_guard = max(0.5 * self._frame_period_s(), 1.25 * self._est_render_s(state, p95=True))
+        if state.frames is not None and (self.adaptive_suffix or next_unit_started or (due - now) < rerender_guard):
             return None
         # When the mandatory reference prefix (e.g. k_ref=5) has not yet arrived in live mode,
         # decoding a partial stage cannot commit the reference or unblock unit u+1. If all useful
@@ -533,7 +559,7 @@ class Playback:
         if self.hello.mode == "live" and d.reference_stage > 0 and target < d.reference_stage:
             if d.reference_stage >= effective_full or self.adaptive_suffix:
                 return None
-            emergency_lead = min(self.lazy_render_lead_s or 0.018, 0.018)
+            emergency_lead = self._emergency_partial_lead_s(state)
             if (due - now) <= emergency_lead + 1e-9:
                 return True if (target > state.decoded_stage or state.frames is None) else None
             return None
@@ -544,7 +570,7 @@ class Playback:
             c_p95_s = self.service_tracker.render_ms(target, p95=True) / 1000.0
             # Live dead-frame guard: if even the last frame in the chunk will expire before
             # rendering can finish, downgrade to fast commit_only so the reference chain stays intact.
-            if self.hello.mode == "live" and state.frames is None and c_p50_s > 0.005:
+            if self.hello.mode == "live" and state.frames is None and c_p50_s > 0.0:
                 last_due = self.nominal(d.frame_ids[-1]) + self.stall_seconds
                 if now + 0.80 * c_p50_s > last_due:
                     return False if (needs_ref and target >= d.reference_stage) else None
@@ -558,8 +584,11 @@ class Playback:
                     and other.received_stage >= 1
                     for uid, other in self.receiver.states.items()
                 )
-                min_rerender_slack = (1.35 * c_p95_s + 0.04) if self.hello.mode == "live" else (c_p95_s + 0.05)
-                if other_pending or (c_p95_s > 0.005 and (due - now) <= min_rerender_slack):
+                frame_period_s = self._frame_period_s()
+                min_rerender_slack = (
+                    (1.35 * c_p95_s + frame_period_s) if self.hello.mode == "live" else (c_p95_s + 1.5 * frame_period_s)
+                )
+                if other_pending or (c_p95_s > 0.0 and (due - now) <= min_rerender_slack):
                     return None
         if (
             self.opportunistic_suffix
@@ -583,7 +612,7 @@ class Playback:
                 self.adaptive_suffix
                 or self.overlap_pre_decode
                 or d.reference_stage >= 5
-                or (due - now) <= (eff_lead if self._is_multi_session_progressive() else 0.045)
+                or (due - now) <= eff_lead + 1e-9
             )
         )
         if (
@@ -613,9 +642,9 @@ class Playback:
             return False if state.decoded_stage == 0 else None
         if self.adaptive_suffix and state.frames is not None:
             return None
-        if self.lazy_render_lead_s is None:
+        if not self.lazy_render:
             if (
-                self.partial_prefix_lead_s is not None
+                self.defer_partial_prefix
                 and state.descriptor.reference_stage > 0
                 and 0 < target < state.descriptor.reference_stage
             ):
@@ -627,7 +656,8 @@ class Playback:
                         for uid, other in self.receiver.states.items()
                     )
                 )
-                if not next_unit_started and (due - now) > self.partial_prefix_lead_s + 1e-9:
+                partial_lead = self._effective_partial_prefix_lead_s(state, target)
+                if not next_unit_started and (due - now) > partial_lead + 1e-9:
                     return None
             return True if target > state.decoded_stage else None
         return self._lazy_render(state, target, now)

@@ -350,7 +350,10 @@ def test_playback_partial_prefix_lead_holds_early_stage1_until_lead_or_ref() -> 
     pts = (0, 33333)
     hello = Hello(1, CODEC, CAPS, 1920, 1080, Fraction(30), pts, "live", 150)
     rx = ProgressiveReceiver(_DummyDecoder(), CODEC, CAPS)
-    pb = Playback(hello, rx, lazy_render_lead_s=None, partial_prefix_lead_s=0.035)
+    pb = Playback(hello, rx, lazy_render=False, defer_partial_prefix=True)
+    for _ in range(2):
+        pb.service_tracker.record(5, render=True, elapsed_ms=20.0, single_pass=True)
+    expected_lead = 1.25 * 0.020 + 0.25 / 30.0
     u0 = _make_unit(pts, 0, intra=True, qp=16, s1_bytes=100, s5_bytes=100)
     pb.begin_unit(u0.descriptor)
     rx.states[0].reference_committed = True
@@ -359,16 +362,18 @@ def test_playback_partial_prefix_lead_holds_early_stage1_until_lead_or_ref() -> 
     pb.begin_unit(u1.descriptor)
     pb.receive(ProgressivePacket(1, 1, 0, u1.payload[:6000]), 0.05)
     due = pb.nominal(1)
-    # 100 ms before deadline: Stage 1 (< reference_stage 5) must wait, and wakeup aligns to due - 0.035
+    # 100 ms before deadline: Stage 1 (< reference_stage 5) must wait, and wakeup aligns to measured lead
     assert pb.decode_ready(due - 0.10) is None
-    assert pb._lazy_render_wakeup() == pytest.approx(due - 0.035)
-    # Within 35 ms of deadline: Stage 1 MUST decode to rescue playback
-    job_s1 = pb.decode_ready(due - 0.035)
+    assert pb._lazy_render_wakeup() == pytest.approx(due - expected_lead)
+    # Within measured lead of deadline: Stage 1 MUST decode to rescue playback
+    job_s1 = pb.decode_ready(due - expected_lead)
     assert job_s1 is not None and job_s1.stage == 1 and job_s1.render is True
 
     # Separate receiver where Stage 5 arrives early (-95 ms): decodes Stage 5 IMMEDIATELY in one shot
     rx2 = ProgressiveReceiver(_DummyDecoder(), CODEC, CAPS)
-    pb2 = Playback(hello, rx2, lazy_render_lead_s=None, partial_prefix_lead_s=0.035)
+    pb2 = Playback(hello, rx2, lazy_render=False, defer_partial_prefix=True)
+    for _ in range(2):
+        pb2.service_tracker.record(5, render=True, elapsed_ms=20.0, single_pass=True)
     pb2.begin_unit(u0.descriptor)
     rx2.states[0].reference_committed = True
     rx2.committed = ReferenceDependency(0, 0)

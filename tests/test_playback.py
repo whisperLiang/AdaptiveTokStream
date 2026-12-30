@@ -129,7 +129,7 @@ def test_playback_lazy_render_policy() -> None:
     caps = CodecCapabilities(1, 8, 5, (32,), incremental_entropy_decode=True)
     hello = Hello(1, ident, caps, 16, 16, Fraction(30, 1), (0, 33333), "vod", 500)
     rx = ProgressiveReceiver(_DummyDecoder(), ident, caps)
-    pb = Playback(hello, rx, lazy_render_lead_s=0.06)
+    pb = Playback(hello, rx, lazy_render=True)
     intra = UnitDescriptor(0, (0,), (0,), 16, 16, ident, (PrefixPoint(1, 10, 0),), 32, 0, 1, True, None)
     pb.begin_unit(intra)
     prefixes = tuple(PrefixPoint(s, s * 10, 0) for s in range(1, 9))
