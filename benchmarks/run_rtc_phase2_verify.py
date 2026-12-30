@@ -39,7 +39,12 @@ CODEC_WORKERS = {
         "layers": None,
         "reference_stage": None,
         "checkpoint": NATIVE_WEIGHTS,
-        "prior": CAL_ROOT / "native_ld/stage-prior.json",
+        "prior": Path(
+            os.environ.get(
+                "SUMI_NATIVE_PRIOR",
+                str(CAL_ROOT / "native_ld/stage-prior.json"),
+            )
+        ),
         "ext_site": EXT_DUAL,
     },
     "pht_ld_bi_split_kref8": {
@@ -228,9 +233,11 @@ PRIMARY_METHODS = (
 CORE_NEURAL_METHODS = ("Native-MAE", "Sumi")
 
 
-def _worker_env(ext_site: str | None) -> dict[str, str]:
+def _worker_env(ext_site: str | None, *, role: str | None = None) -> dict[str, str]:
     env = os.environ.copy()
-    env["CUDA_VISIBLE_DEVICES"] = "0"
+    tx_gpu = os.environ.get("SUMI_TX_GPU", "0")
+    rx_gpu = os.environ.get("SUMI_RX_GPU", tx_gpu)
+    env["CUDA_VISIBLE_DEVICES"] = rx_gpu if role == "rx" else tx_gpu
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["OMP_NUM_THREADS"] = "4"
     if ext_site:
@@ -408,7 +415,7 @@ def build_config(job: dict[str, Any]):
     return Config(
         BackendConfig(
             backend,
-            variant="drec",
+            variant=str(job.get("variant", "drec")),
             layers=cinfo["layers"],
             reference_stage=cinfo["reference_stage"],
             checkpoint=cinfo["checkpoint"],
@@ -528,8 +535,13 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
 
         _seed(272026)
         compile_models = os.environ.get("SUMI_GRACE_COMPILE", "1") == "1"
-        bank = GraceModelBank("cuda:0", compile_models=compile_models)
-        bank.warmup(role=role)
+        fast_cudnn = os.environ.get("SUMI_GRACE_FAST_CUDNN", "1") == "1"
+        adaptive_res = os.environ.get("SUMI_GRACE_ADAPTIVE_RES", "0") == "1"
+        grace_variant = os.environ.get("SUMI_GRACE_VARIANT", "lite")
+        bank = GraceModelBank(
+            "cuda:0", compile_models=compile_models, fast_cudnn=fast_cudnn, variant=grace_variant
+        )
+        bank.warmup(role=role, adaptive_resolution=adaptive_res)
         videos: dict[str, Any] = {}
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
             listener.bind(address)
@@ -557,6 +569,8 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
                                 initial_mbps=float(job["initial_mbps"]),
                                 output_dir=folder / "sender",
                                 timeout=run_to,
+                                gop_frames=int(job.get("gop_frames", 1500)),
+                                adaptive_resolution=adaptive_res,
                             )
                         else:
                             meta = read_prepared_metadata(Path(job["video_path"]))
@@ -587,7 +601,11 @@ def worker_loop(role: str, codec_key: str, address: str) -> None:
         peer = codec.create_encoder()
         rt._warmup_live_cuda_codec(cfg0, codec, encoder=peer)
         cohort = json.loads(COHORT_MANIFEST.read_bytes())["streaming_test"]
-        videos = {r["name"]: rt.read_prepared(Path(r["path"])) for r in cohort}
+        videos = {
+            r["name"]: rt.read_prepared(Path(r["path"]))
+            for r in cohort
+            if Path(r["path"]).is_dir()
+        }
     else:
         peer = codec.create_decoder()
         rt._warmup_live_cuda_codec(cfg0, codec, decoder=peer)
@@ -641,22 +659,30 @@ def start_neural_workers(
     stack: ExitStack, scratch: Path, active_codec_keys: set[str] | None = None
 ) -> None:
     workers: dict[str, subprocess.Popen] = {}
+    start_to = max(TIMEOUT, 360.0) if (active_codec_keys is None or "grace_webrtc" in active_codec_keys) else TIMEOUT
     for ck, info in sorted(CODEC_WORKERS.items()):
         if active_codec_keys is not None and ck not in active_codec_keys:
             continue
-        env = _worker_env(info["ext_site"])
+        # Start tx & rx for one codec (on distinct GPUs when dual-GPU), wait until ready
+        # before starting the next codec so two processes never race CUDA graph capture on one GPU.
+        batch: list[tuple[str, subprocess.Popen]] = []
         for role in ("tx", "rx"):
+            env = _worker_env(info["ext_site"], role=role)
             addr = str(scratch / f"{ck}_{role}")
+            print(
+                f"[workers] starting {ck}_{role} on CUDA_VISIBLE_DEVICES={env['CUDA_VISIBLE_DEVICES']}",
+                flush=True,
+            )
             proc = subprocess.Popen([PY_NATIVE, __file__, "worker", role, ck, addr], env=env)
             stack.callback(shutdown, proc, addr)
             workers[addr] = proc
-    start_to = max(TIMEOUT, 360.0) if (active_codec_keys is None or "grace_webrtc" in active_codec_keys) else TIMEOUT
-    deadline = time.monotonic() + start_to
-    for addr, proc in workers.items():
-        while not Path(addr).exists():
-            if proc.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError(f"Worker failed to start: {addr}")
-            time.sleep(0.1)
+            batch.append((addr, proc))
+        deadline = time.monotonic() + start_to
+        for addr, proc in batch:
+            while not Path(addr).exists():
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError(f"Worker failed to start: {addr}")
+                time.sleep(0.1)
 
 
 def run_one_session(folder: Path, job: dict[str, Any], scratch: Path) -> None:
@@ -702,11 +728,7 @@ def run_one_session(folder: Path, job: dict[str, Any], scratch: Path) -> None:
         rx_env = env
         tx_env = env
 
-    media_clock_file = (
-        tx_dir / "media_clock.json"
-        if (job["runner"] == "neural" and job["codec_key"] != "grace_webrtc")
-        else None
-    )
+    media_clock_file = tx_dir / "media_clock.json" if job["runner"] == "neural" else None
     run_in_emulated_netns(
         trace_path=Path(job["trace_path"]) if job["trace_path"] else None,
         constant_mbps=float(job["constant_mbps"]),
