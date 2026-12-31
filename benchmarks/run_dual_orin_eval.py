@@ -279,6 +279,76 @@ def _fp16_worker_loop(role: str, codec_key: str, address: str) -> None:
     from sumi.cli import _seed
     from sumi.udp_runtime import UdpReceiverRuntime, UdpSenderRuntime, wait_udp_hello
 
+    if codec_key == "grace_webrtc":
+        from benchmarks.baselines.grace_webrtc import (
+            GraceModelBank,
+            run_grace_udp_receiver,
+            run_grace_udp_sender,
+        )
+        from sumi.media import read_prepared, read_prepared_metadata
+
+        _seed(272026)
+        compile_models = os.environ.get("SUMI_GRACE_COMPILE", "0") == "1"
+        fast_cudnn = os.environ.get("SUMI_GRACE_FAST_CUDNN", "1") == "1"
+        adaptive_res = os.environ.get("SUMI_GRACE_ADAPTIVE_RES", "0") == "1"
+        grace_variant = os.environ.get("SUMI_GRACE_VARIANT", "lite")
+        bank = GraceModelBank(
+            "cuda:0", compile_models=compile_models, fast_cudnn=fast_cudnn, variant=grace_variant
+        )
+        bank.warmup(role=role, adaptive_resolution=adaptive_res)
+        videos: dict[str, Any] = {}
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+            listener.bind(address)
+            listener.listen()
+            while True:
+                control, _ = listener.accept()
+                with control:
+                    data, descriptors, _, _ = socket.recv_fds(control, 65536, 1)
+                    if data == b"stop":
+                        return
+                    req = json.loads(data.decode("utf-8"))
+                    job = req["job"]
+                    out_dir = Path(req["out_dir"])
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    _seed(272026)
+                    run_to = float(job.get("timeout_s", p2v.TIMEOUT))
+                    try:
+                        with socket.socket(fileno=descriptors[0]) as sock:
+                            vpath = _resolve_local_video_path(job)
+                            if role == "tx":
+                                vkey = str(vpath)
+                                if vkey not in videos:
+                                    videos[vkey] = read_prepared(vpath)
+                                run_grace_udp_sender(
+                                    sock,
+                                    bank,
+                                    videos[vkey],
+                                    delay_ms=int(job["delay_ms"]),
+                                    initial_mbps=float(job["initial_mbps"]),
+                                    output_dir=out_dir,
+                                    timeout=run_to,
+                                    gop_frames=int(job.get("gop_frames", 129)),
+                                    adaptive_resolution=adaptive_res,
+                                )
+                            else:
+                                meta = read_prepared_metadata(vpath)
+                                run_grace_udp_receiver(
+                                    sock,
+                                    bank,
+                                    width=int(meta["width"]),
+                                    height=int(meta["height"]),
+                                    fps=float(meta["fps"]),
+                                    pts_us=[int(x) for x in meta["pts_us"]],
+                                    delay_ms=int(job["delay_ms"]),
+                                    output_dir=out_dir,
+                                    timeout=run_to,
+                                )
+                        control.sendall(b"ok")
+                    except Exception as exc:
+                        import traceback
+                        err_msg = f"err:{exc}\n{traceback.format_exc()}"
+                        control.sendall(err_msg.encode("utf-8")[:60000])
+
     audit = rt.ReceiverReadAudit() if role == "rx" else None
     sample_method = {"native_ld": "Native-MAE", "pht_ld_bi_split_kref8": "Sumi"}[codec_key]
     cfg0 = p2v.build_config({
@@ -412,7 +482,6 @@ def _start_local_workers(
     stack: ExitStack, scratch: Path, role: str, codec_keys: tuple[str, ...]
 ) -> dict[str, str]:
     addrs: dict[str, str] = {}
-    procs: list[tuple[str, subprocess.Popen]] = []
     for ck in codec_keys:
         addr = str(scratch / f"fp16_{ck}_{role}.sock")
         env = os.environ.copy()
@@ -424,7 +493,6 @@ def _start_local_workers(
             env=env,
         )
         addrs[ck] = addr
-        procs.append((addr, proc))
 
         def _stop(p: subprocess.Popen = proc, a: str = addr) -> None:
             if p.poll() is None:
@@ -443,8 +511,8 @@ def _start_local_workers(
 
         stack.callback(_stop)
 
-    deadline = time.monotonic() + 180.0
-    for addr, proc in procs:
+        # Wait sequentially per worker so CUDA graph capture / cuDNN benchmark never race on one GPU
+        deadline = time.monotonic() + 240.0
         while not Path(addr).exists():
             if proc.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError(f"FP16 worker failed to start: {addr} (rc={proc.poll()})")
@@ -906,25 +974,38 @@ def _build_stage_jobs(
         picked = sec63.stage_jobs("cliffs")
     elif stage == "ablation":
         picked = sec63.stage_jobs("ablation")
-    elif stage in ("showcase_v2", "showcase_v2_primary3"):
-        vids = show_v2.PRIMARY_VIDEOS if stage == "showcase_v2_primary3" else show_v2.ALL_VIDEOS
-        blocks = show_v2.build_blocks(out_root, videos=vids)
+    elif stage in ("showcase_v2", "showcase_v2_primary3", "showcase_v2_5m", "smoke_cat3"):
+        if stage == "smoke_cat3":
+            blocks = show_v2.build_blocks(
+                out_root,
+                scenarios_filter=("S4_shared_wifi_microburst_150ms",),
+                videos=("ReadySteadyGo",),
+            )
+        else:
+            vids = show_v2.PRIMARY_VIDEOS if stage == "showcase_v2_primary3" else show_v2.ALL_VIDEOS
+            blocks = show_v2.build_blocks(out_root, videos=vids)
         rng = random.Random(20261229 + 99)
         rng.shuffle(blocks)
+        include_grace = stage in ("showcase_v2_5m", "smoke_cat3")
         picked = []
         for b in blocks:
             ms = ["Sumi", "Native-MAE", "H264_MAE_Style", "H264_WebRTC_GCC"]
+            if include_grace:
+                ms.append("GRACE_WebRTC")
             rng.shuffle(ms)
             for m in ms:
                 spec = p2v.METHOD_SPECS[m]
-                picked.append({
+                entry = {
                     **b,
                     "stage": stage,
                     "method": m,
                     "runner": spec["runner"],
                     "codec_key": spec.get("codec_key", "h264"),
                     "variant": "fp16",
-                })
+                }
+                if m == "GRACE_WebRTC":
+                    entry["gop_frames"] = 129
+                picked.append(entry)
     else:
         raise ValueError(f"Unknown stage {stage!r}")
 
@@ -985,11 +1066,19 @@ def _start_remote_daemon(
         stderr=subprocess.DEVNULL,
     )
     peer_flag = "--rx-ip" if role == "tx" else "--tx-ip"
+    grace_variant = os.environ.get("SUMI_GRACE_VARIANT", "lite")
+    grace_adaptive_res = os.environ.get("SUMI_GRACE_ADAPTIVE_RES", "0")
+    grace_fast_cudnn = os.environ.get("SUMI_GRACE_FAST_CUDNN", "1")
+    grace_compile = os.environ.get("SUMI_GRACE_COMPILE", "0")
     remote_cmd = (
         f"set -euo pipefail; "
         f"source ~/AdaptiveTokStream/env_orin.sh; "
         f"cd ~/AdaptiveTokStream; "
         f"export {sudo_env_name}={shlex.quote(sudo_pw)}; "
+        f"export SUMI_GRACE_VARIANT={shlex.quote(grace_variant)}; "
+        f"export SUMI_GRACE_ADAPTIVE_RES={shlex.quote(grace_adaptive_res)}; "
+        f"export SUMI_GRACE_FAST_CUDNN={shlex.quote(grace_fast_cudnn)}; "
+        f"export SUMI_GRACE_COMPILE={shlex.quote(grace_compile)}; "
         f"exec .venv/bin/python -u benchmarks/run_dual_orin_eval.py {role}-daemon "
         f"--bind-ip {bind_ip} {peer_flag} {peer_ip} --ctrl-port {ctrl_port} "
         f"--iface {iface} --codecs {','.join(codecs)}"
@@ -1017,7 +1106,7 @@ def _start_remote_daemon(
 
     stack.callback(_cleanup)
 
-    deadline = time.monotonic() + 240.0
+    deadline = time.monotonic() + 420.0
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             log_f.flush()
@@ -1242,6 +1331,10 @@ def run_orchestrator(args: argparse.Namespace) -> int:
                 dec_vals = [float(r["decode_ms"]) for r in rx_j["playback"] if r.get("decode_ms") is not None]
             m["mean_encode_ms"] = round(float(np.mean(enc_vals)), 2) if enc_vals else None
             m["mean_decode_ms"] = round(float(np.mean(dec_vals)), 2) if dec_vals else None
+            if "skipped_frames" in tx_j:
+                m["skipped_frames"] = int(tx_j["skipped_frames"])
+            if "grace_telemetry" in tx_j:
+                m["grace_telemetry"] = tx_j["grace_telemetry"]
             m["testbed"] = "dual_orin_wired_fp16"
             m["stage"] = job["stage"]
             write_json(folder / "metrics.json", m)
@@ -1381,7 +1474,7 @@ def main() -> int:
     prun = sub.add_parser("run")
     prun.add_argument(
         "--stages", default="smoke",
-        help="Comma-separated: smoke,cliffs,showcase_v2_primary3,showcase_v2,ablation",
+        help="Comma-separated: smoke,smoke_cat3,cliffs,showcase_v2_primary3,showcase_v2,showcase_v2_5m,ablation",
     )
     prun.add_argument("--output", default=str(DEFAULT_OUT))
     prun.add_argument("--tx-ip", default=DEFAULT_TX_HOST)

@@ -373,6 +373,21 @@ def _ensure_grace_imports() -> tuple[Any, Any, Any]:
     for optional_mod in ("torchac", "imageio", "png"):
         if optional_mod not in sys.modules:
             sys.modules[optional_mod] = types.ModuleType(optional_mod)
+    if "torchvision" not in sys.modules:
+        try:
+            import torchvision  # noqa: F401
+        except (ImportError, RuntimeError, OSError):
+            # grace/net.py and grace/subnet/GDN.py import torchvision only for unused helpers;
+            # stub cleanly on edge platforms (e.g. Jetson JP6) if torchvision ABI mismatches torch.
+            tv = types.ModuleType("torchvision")
+            tv_models = types.ModuleType("torchvision.models")
+            tv_utils = types.ModuleType("torchvision.utils")
+            tv_utils.save_image = lambda *a, **kw: None  # type: ignore[attr-defined]
+            tv.models = tv_models  # type: ignore[attr-defined]
+            tv.utils = tv_utils  # type: ignore[attr-defined]
+            sys.modules["torchvision"] = tv
+            sys.modules["torchvision.models"] = tv_models
+            sys.modules["torchvision.utils"] = tv_utils
     if "grace.subnet.flowlib" not in sys.modules:
         _fl = types.ModuleType("grace.subnet.flowlib")
         _fl.flow_to_image = lambda *a, **kw: None  # type: ignore[attr-defined]
@@ -909,6 +924,16 @@ class GraceModelBank:
             torch.backends.cudnn.allow_tf32 = False
             torch.backends.cuda.matmul.allow_tf32 = False
         self.device = torch.device(device)
+        if compile_models:
+            from importlib.util import find_spec
+
+            if find_spec("triton") is None:
+                print(
+                    "[grace_webrtc] triton not installed; falling back to eager FP16 cuDNN mode",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                compile_models = False
         self.compile_models = compile_models
         if compile_models:
             try:
