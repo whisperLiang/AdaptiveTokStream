@@ -1,8 +1,8 @@
-"""Dual-Orin real-Ethernet tc/netem UDP live RTC evaluation suite (FP16, 1080p@30fps).
+"""Dual Jetson AGX Orin 64GB real-Ethernet tc/netem UDP live RTC evaluation suite (FP16, 1080p@30fps).
 
 Physical two-device edge testbed completely independent of the H100 in the media data path:
   - Encoder / Sender  : Jetson AGX Orin 64GB MAXN (default 192.168.66.151, eno1)
-  - Decoder / Receiver: Jetson Orin NX 16GB Super MAXN_SUPER (default 192.168.66.56, eno1)
+  - Decoder / Receiver: Jetson AGX Orin 64GB MAXN (default 192.168.66.184, eno1)
   - Link shaping      : Real Linux kernel tc prio + u32 + netem (sch_netem.ko) on BOTH eno1
                         interfaces matching ONLY experimental UDP ports (19100 media + 19101
                         competing bursts); SSH, control TCP, and archive transfers stay unshaped.
@@ -10,9 +10,9 @@ Physical two-device edge testbed completely independent of the H100 in the media
                         (`run_rtc_phase2_verify.score_session`) for exact paper metric parity.
 
 Subcommands:
-  rx-daemon  Run persistent warm FP16 decoder + reverse tc/netem daemon on receiver Orin (56).
-  tx-daemon  Run persistent warm FP16 encoder + forward tc/netem daemon on sender Orin (151).
-  run        Orchestrate dual-Orin evaluation stages (`smoke`, `cliffs`, `showcase_v2`, `ablation`).
+  rx-daemon  Run persistent warm FP16 decoder + reverse tc/netem daemon on receiver AGX Orin (184).
+  tx-daemon  Run persistent warm FP16 encoder + forward tc/netem daemon on sender AGX Orin (151).
+  run        Orchestrate dual-AGX-Orin evaluation stages (`smoke`, `smoke_cat3`, `cliffs`, `showcase_v2_5m`, `ablation`).
 """
 
 from __future__ import annotations
@@ -52,16 +52,16 @@ from sumi.media import write_json
 from sumi.network import BandwidthTrace
 
 DEFAULT_TX_HOST = "192.168.66.151"
-DEFAULT_RX_HOST = "192.168.66.56"
+DEFAULT_RX_HOST = "192.168.66.184"
 DEFAULT_TX_SSH = "fy151"
-DEFAULT_RX_SSH = "orin56"
+DEFAULT_RX_SSH = "orin184"
 DEFAULT_TX_CTRL_PORT = 19251
-DEFAULT_RX_CTRL_PORT = 19256
+DEFAULT_RX_CTRL_PORT = 19284
 DEFAULT_MEDIA_PORT = 19100
 DEFAULT_BURST_PORT = 19101
 DEFAULT_IFACE = "eno1"
 DEFAULT_BASE_RTT_MS = 0.61
-DEFAULT_OUT = ROOT / "artifacts/dual_orin_fp16_eval_15fps"
+DEFAULT_OUT = ROOT / "artifacts/dual_agx_orin_fp16_eval_30fps"
 
 TX_SHM_ROOT = Path("/dev/shm/sumi_orin_tx")
 RX_SHM_ROOT = Path("/dev/shm/sumi_orin_rx")
@@ -530,7 +530,7 @@ def _dispatch_worker_fd(addr: str, sock: socket.socket, payload: dict[str, Any])
 
 
 # ---------------------------------------------------------------------------
-# Receiver daemon (runs on Orin NX Super 192.168.66.56)
+# Receiver daemon (runs on AGX Orin 64GB 192.168.66.184)
 # ---------------------------------------------------------------------------
 
 def _burst_sink_thread(bind_ip: str, port: int, stop_ev: threading.Event, stats: dict[str, int]) -> None:
@@ -963,8 +963,6 @@ def _build_stage_jobs(
     stage: str,
     out_root: Path,
     *,
-    fps: int = 15,
-    delay_offset_ms: int = 0,
     max_blocks: int | None = None,
 ) -> list[dict[str, Any]]:
     if stage == "smoke":
@@ -1020,14 +1018,7 @@ def _build_stage_jobs(
     for j in picked:
         j["stage"] = stage
         j["variant"] = "fp16"
-        j["eval_fps"] = int(fps)
-        j["base_delay_ms"] = int(j["delay_ms"])
-        j["delay_offset_ms"] = int(delay_offset_ms)
-        j["delay_ms"] = int(j["delay_ms"]) + int(delay_offset_ms)
-        if int(fps) == 15:
-            j["video_path"] = str((ROOT / "artifacts/data_15fps" / j["video"]).resolve())
-            if j["runner"] == "neural" and j.get("gop_frames") is None:
-                j["gop_frames"] = 65
+        j["eval_fps"] = 30
     return picked
 
 
@@ -1189,9 +1180,7 @@ def _summarize_stage(out_root: Path, stage: str, jobs: list[dict[str, Any]]) -> 
         by_group[j["group"]][j["method"]] = m
 
     summary: dict[str, Any] = {"stage": stage, "methods": {}, "paired_vs_sumi": {}, "groups": len(by_group)}
-    fps_lbl = jobs[0].get("eval_fps", 15) if jobs else 15
-    off_lbl = jobs[0].get("delay_offset_ms", 0) if jobs else 0
-    print(f"\n=== DUAL-ORIN FP16 1080p@{fps_lbl}fps (delay+{off_lbl}ms) SUMMARY: {stage} ({len(by_group)} blocks) ===", flush=True)
+    print(f"\n=== DUAL-AGX-ORIN FP16 1080p@30fps SUMMARY: {stage} ({len(by_group)} blocks) ===", flush=True)
     print(f"{'Method':<18} {'N':>3} {'VMAF':>7} {'QoE':>8} {'DMR%':>7} {'SR%':>7} {'Age95':>8} {'Mbps':>6} {'EncMs':>7} {'DecMs':>7}", flush=True)
     for method in sorted(by_method):
         rows = by_method[method]
@@ -1266,9 +1255,7 @@ def run_orchestrator(args: argparse.Namespace) -> int:
     all_jobs: list[dict[str, Any]] = []
     stage_map: dict[str, list[dict[str, Any]]] = {}
     for st in stages:
-        sj = _build_stage_jobs(
-            st, out_root, fps=args.fps, delay_offset_ms=args.delay_offset_ms, max_blocks=args.max_blocks
-        )
+        sj = _build_stage_jobs(st, out_root, max_blocks=args.max_blocks)
         stage_map[st] = sj
         all_jobs.extend(sj)
 
@@ -1354,7 +1341,7 @@ def run_orchestrator(args: argparse.Namespace) -> int:
             trace_text = Path(job["trace_path"]).read_text(encoding="utf-8") if job.get("trace_path") else None
 
             t0 = time.monotonic()
-            # 1. Start receiver on Orin-56 and wait for `ready`
+            # 1. Start receiver on AGX Orin RX (184) and wait for `ready`
             rx_conn = socket.create_connection((args.rx_ip, args.rx_ctrl_port), timeout=30.0)
             try:
                 _send_json_line(rx_conn, {
@@ -1390,7 +1377,7 @@ def run_orchestrator(args: argparse.Namespace) -> int:
             if int(tx_done.get("tx_rc", 1)) != 0 or int(rx_done.get("rx_rc", 1)) != 0:
                 raise RuntimeError(f"Session failed ({job['group']}/{job['method']}): tx={tx_done}, rx={rx_done}")
 
-            # 3. Pull sender/net_ledger from 151 and receiver from 56, then free /dev/shm on both Orins
+            # 3. Pull sender/net_ledger from TX (151) and receiver from RX (184), then free /dev/shm on both Orins
             _pull_dir_zstd(args.tx_ssh, str(Path(tx_done["tx_dir"])), folder)
             _pull_dir_zstd(args.rx_ssh, str(Path(rx_done["rx_dir"])), folder / "receiver")
             # Record rx_rc into ledger
@@ -1487,8 +1474,6 @@ def main() -> int:
     prun.add_argument("--burst-port", type=int, default=DEFAULT_BURST_PORT)
     prun.add_argument("--iface", default=DEFAULT_IFACE)
     prun.add_argument("--base-rtt-ms", type=float, default=DEFAULT_BASE_RTT_MS)
-    prun.add_argument("--fps", type=int, choices=[15, 30], default=15)
-    prun.add_argument("--delay-offset-ms", type=int, default=0, help="Symmetric edge decode deadline offset (ms)")
     prun.add_argument("--max-blocks", type=int, default=None)
     prun.add_argument("--resume", action="store_true")
 

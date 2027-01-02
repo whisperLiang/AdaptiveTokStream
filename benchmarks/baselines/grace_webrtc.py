@@ -2586,11 +2586,9 @@ def run_grace_udp_receiver(
             decoded_fids.add(fid_i)
             if fid_i >= next_disp:
                 decoded_frames[fid_i] = (img_disp, tot)
-            if last_decoded_from is None or fid_i < next_disp:
-                last_decoded = img_disp
-                last_decoded_from = fid_i
-                if fid_i < next_disp:
-                    used_bytes += tot
+            else:
+                # Decoded late purely to keep temporal reference state synchronized
+                wasted_bytes += tot
             events.append({
                 "kind": "DECODE_DONE",
                 "unit": fid_i,
@@ -2681,8 +2679,8 @@ def run_grace_udp_receiver(
     dec_fut: concurrent.futures.Future[dict[str, Any] | None] | None = None
 
     def _harvest_decode() -> None:
-        nonlocal dec_fut, last_decoded_p_fid, last_decoded, last_decoded_from
-        nonlocal used_bytes, partial_decoded_frames, z_lost_frames, dec_ms_ema
+        nonlocal dec_fut, last_decoded_p_fid, wasted_bytes
+        nonlocal partial_decoded_frames, z_lost_frames, dec_ms_ema
         if dec_fut is None or not dec_fut.done():
             return
         res_d = dec_fut.result()
@@ -2704,9 +2702,8 @@ def run_grace_udp_receiver(
         if fid_r >= next_disp:
             decoded_frames[fid_r] = (res_d["img_u8"], int(res_d["bytes"]))
         else:
-            last_decoded = res_d["img_u8"]
-            last_decoded_from = fid_r
-            used_bytes += int(res_d["bytes"])
+            # Decoded late purely to keep temporal reference state synchronized
+            wasted_bytes += int(res_d["bytes"])
 
     def _is_p_complete(buf: dict[str, Any]) -> bool:
         if not buf.get("counts_known"):
@@ -2953,6 +2950,8 @@ def run_grace_udp_receiver(
         _harvest_decode()
     for buf in p_bufs.values():
         wasted_bytes += int(buf["bytes"])
+    for _img, sz in decoded_frames.values():
+        wasted_bytes += int(sz)
     if peer_addr is not None:
         fb = reasm.build_feedback(time.monotonic() - t0, [])
         fb_pkt = UdpPacket(PKT_FEEDBACK, TIER_BASE, 0, 0, 0, 1, 0, encode_ts_us(time.monotonic() - t0), fb.pack()).pack()
